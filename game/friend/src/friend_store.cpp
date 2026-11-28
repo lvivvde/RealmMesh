@@ -1,0 +1,349 @@
+#include "friend_store.hpp"
+#include "realmmesh/game/common/player_data_config.hpp"
+#include "realmmesh/game/common/player_data_mongo_uri.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <bsoncxx/builder/basic/array.hpp>
+#include <bsoncxx/builder/basic/document.hpp>
+#include <bsoncxx/builder/basic/kvp.hpp>
+#include <map>
+#include <mongocxx/client_session.hpp>
+#include <mongocxx/exception/operation_exception.hpp>
+#include <mongocxx/options/index.hpp>
+#include <mongocxx/options/transaction.hpp>
+#include <thread>
+
+namespace realm::game::friends {
+namespace {
+using namespace std::chrono;
+using namespace common::friend_wire;
+using bsoncxx::builder::basic::array;
+using bsoncxx::builder::basic::kvp;
+using bsoncxx::builder::basic::make_document;
+using common::friend_result;
+using Session = mongocxx::client_session;
+using Key = std::pair<std::uint32_t, std::uint64_t>;
+using Entries = std::map<Key, std::int64_t>;
+constexpr auto request_lifetime = duration_cast<milliseconds>(days{7}).count();
+constexpr auto replay_window = duration_cast<milliseconds>(days{1}).count();
+
+std::int64_t now_ms() {
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch())
+        .count();
+}
+
+Key key(const Character& character) {
+    return {character.realm_id(), character.character_id()};
+}
+
+bool listing(Operation op) { return op == LIST_FRIENDS || op == LIST_REQUESTS; }
+
+Status validate(const FriendRequest& request, std::int64_t now) {
+    if (request.deadline_ms() <= now) return UNAVAILABLE;
+    if (!Operation_IsValid(request.operation()) ||
+        request.operation() == OPERATION_UNSPECIFIED || !request.account_id() ||
+        !request.actor().realm_id() || !request.actor().character_id())
+        return INVALID;
+    if (listing(request.operation()))
+        return !request.has_target() && request.mutation_id().empty() &&
+                       !request.issued_at_ms()
+                   ? OK
+                   : INVALID;
+    if (!request.target().realm_id() || !request.target().character_id() ||
+        key(request.actor()) == key(request.target()) ||
+        request.mutation_id().size() != 16)
+        return INVALID;
+    if (request.issued_at_ms() <= now - replay_window ||
+        request.issued_at_ms() > now + 30000)
+        return EXPIRED;
+    return OK;
+}
+
+auto binary(const std::string& value) {
+    return bsoncxx::types::b_binary{
+        bsoncxx::binary_sub_type::k_binary,
+        static_cast<std::uint32_t>(value.size()),
+        reinterpret_cast<const std::uint8_t*>(value.data())};
+}
+
+auto owner_key(Key owner) {
+    return make_document(
+        kvp("realm", std::int64_t{owner.first}),
+        kvp("id", std::bit_cast<std::int64_t>(owner.second)));
+}
+
+struct Lists {
+    Entries friends;
+    Entries requests;
+};
+
+Entries read_entries(bsoncxx::array::view array_view, std::int64_t after) {
+    Entries entries;
+    for (auto item : array_view) {
+        auto view = item.get_document().view();
+        const auto since = view["since"].get_int64().value;
+        if (since > after)
+            entries.emplace(
+                Key{static_cast<std::uint32_t>(view["realm"].get_int64().value),
+                    std::bit_cast<std::uint64_t>(view["id"].get_int64().value)},
+                since);
+    }
+    return entries;
+}
+
+Lists load(
+    mongocxx::database& db, Session& session, Key owner, std::int64_t now) {
+    auto row = db["friend_lists"].find_one(
+        session, make_document(kvp("_id", owner_key(owner))));
+    if (!row) return {};
+    auto view = row->view();
+    return {
+        read_entries(view["friends"].get_array().value, 0),
+        read_entries(
+            view["requests"].get_array().value, now - request_lifetime)};
+}
+
+auto pack_entries(const Entries& entries) {
+    array result;
+    for (const auto& [character, since] : entries) {
+        auto row = owner_key(character);
+        bsoncxx::builder::basic::document entry;
+        entry.append(
+            bsoncxx::builder::basic::concatenate(row.view()),
+            kvp("since", since));
+        result.append(entry.view());
+    }
+    return result.extract();
+}
+
+void save(
+    mongocxx::database& db, Session& session, Key owner, const Lists& lists) {
+    mongocxx::options::update opts;
+    opts.upsert(true);
+    db["friend_lists"].update_one(
+        session,
+        make_document(kvp("_id", owner_key(owner))),
+        make_document(
+            kvp("$inc", make_document(kvp("version", 1))),
+            kvp("$set",
+                make_document(
+                    kvp("friends", pack_entries(lists.friends)),
+                    kvp("requests", pack_entries(lists.requests))))),
+        opts);
+}
+
+auto profile_filter(Key character) {
+    return make_document(
+        kvp("_id", std::bit_cast<std::int64_t>(character.second)),
+        kvp("realm_id", std::int64_t{character.first}));
+}
+
+FriendReply describe(
+    mongocxx::database& db,
+    Session& session,
+    const Entries& entries,
+    bool pending) {
+    FriendReply reply = friend_result(OK);
+    if (entries.empty()) return reply;
+    array ids;
+    for (const auto& [character, since] : entries)
+        ids.append(std::bit_cast<std::int64_t>(character.second));
+    mongocxx::options::find options;
+    options.projection(make_document(kvp("name", 1), kvp("realm_id", 1)));
+    for (auto profile : db["characters"].find(
+             session,
+             make_document(kvp("_id", make_document(kvp("$in", ids.view())))),
+             options)) {
+        const Key character{
+            static_cast<std::uint32_t>(profile["realm_id"].get_int64().value),
+            std::bit_cast<std::uint64_t>(profile["_id"].get_int64().value)};
+        const auto since = entries.at(character);
+        auto* entry = reply.add_entries();
+        entry->mutable_character()->set_realm_id(character.first);
+        entry->mutable_character()->set_character_id(character.second);
+        const auto name = profile["name"].get_string().value;
+        if (name.size() > common::friend_frame_max)
+            return friend_result(UNAVAILABLE);
+        entry->set_name(std::string(name));
+        entry->set_since_ms(since);
+        if (pending) entry->set_expires_at_ms(since + request_lifetime);
+    }
+    if (static_cast<std::size_t>(reply.entries_size()) != entries.size() ||
+        reply.ByteSizeLong() + 32 > common::friend_frame_max)
+        return friend_result(UNAVAILABLE);
+    std::sort(
+        reply.mutable_entries()->begin(),
+        reply.mutable_entries()->end(),
+        [](const Entry& a, const Entry& b) {
+            if (a.since_ms() != b.since_ms())
+                return a.since_ms() > b.since_ms();
+            return key(a.character()) < key(b.character());
+        });
+    return reply;
+}
+
+Status change(
+    Operation op,
+    Key actor,
+    Key target,
+    Lists& own,
+    Lists& other,
+    std::int64_t now,
+    std::size_t max_friends,
+    std::size_t max_requests) {
+    if (op == REMOVE) {
+        own.friends.erase(target);
+        other.friends.erase(actor);
+        return OK;
+    }
+    if (op == REJECT) {
+        own.requests.erase(target);
+        return OK;
+    }
+    if (op == APPLY && own.friends.contains(target)) return ALREADY_FRIENDS;
+    if (!own.requests.contains(target)) {
+        if (op == ACCEPT) return REQUEST_NOT_FOUND;
+        if (other.requests.contains(actor)) return REQUEST_PENDING;
+        if (other.requests.size() >= max_requests) return LIST_FULL;
+        other.requests.emplace(actor, now);
+        return REQUEST_PENDING;
+    }
+    if (own.friends.size() >= max_friends ||
+        other.friends.size() >= max_friends)
+        return LIST_FULL;
+    own.friends.emplace(target, now);
+    other.friends.emplace(actor, now);
+    own.requests.erase(target);
+    other.requests.erase(actor);
+    return FRIEND_ADDED;
+}
+
+FriendReply transact(
+    mongocxx::database& db,
+    Session& session,
+    const FriendRequest& request,
+    std::int64_t now,
+    std::size_t max_friends,
+    std::size_t max_requests) {
+    const auto actor = key(request.actor());
+    const auto target = key(request.target());
+    mongocxx::options::find owner_only;
+    owner_only.projection(make_document(kvp("account_id", 1)));
+    auto profile =
+        db["characters"].find_one(session, profile_filter(actor), owner_only);
+    if (!profile || profile->view()["account_id"].get_int64().value !=
+                        std::bit_cast<std::int64_t>(request.account_id()))
+        return friend_result(FORBIDDEN);
+    auto own = load(db, session, actor, now);
+    if (listing(request.operation())) {
+        const bool pending = request.operation() == LIST_REQUESTS;
+        return describe(
+            db, session, pending ? own.requests : own.friends, pending);
+    }
+    auto mutations = db["friend_mutations"];
+    const auto filter =
+        make_document(kvp("_id", binary(request.mutation_id())));
+    auto logical = request;
+    logical.clear_deadline_ms();
+    const std::string binding = logical.SerializeAsString();
+    if (auto previous = mutations.find_one(session, filter.view())) {
+        auto value = previous->view()["binding"].get_binary();
+        if (binding !=
+            std::string_view(
+                reinterpret_cast<const char*>(value.bytes), value.size))
+            return friend_result(ID_CONFLICT);
+        return friend_result(
+            static_cast<Status>(previous->view()["status"].get_int32().value));
+    }
+    Status status = CHARACTER_NOT_FOUND;
+    if (db["characters"].find_one(
+            session, profile_filter(target), owner_only)) {
+        auto other = load(db, session, target, now);
+        status = change(
+            request.operation(),
+            actor,
+            target,
+            own,
+            other,
+            now,
+            max_friends,
+            max_requests);
+        save(db, session, actor, own);
+        save(db, session, target, other);
+    }
+    mutations.insert_one(
+        session,
+        make_document(
+            kvp("_id", binary(request.mutation_id())),
+            kvp("binding", binary(binding)),
+            kvp("status", static_cast<int>(status)),
+            kvp("expires_at",
+                bsoncxx::types::b_date{milliseconds{
+                    std::max(now, request.issued_at_ms()) + replay_window}})));
+    return friend_result(status);
+}
+}
+
+FriendStore::FriendStore(
+    const common::PlayerDataConfig& config,
+    std::size_t max_friends,
+    std::size_t max_requests)
+    : pool_(
+          mongocxx::uri{
+              common::player_data_mongo_uri(config.uri, config.options)}),
+      database_(config.database),
+      max_friends_(max_friends),
+      max_requests_(max_requests),
+      write_timeout_(config.options.socket_timeout) {
+    auto client = pool_.acquire();
+    auto db = (*client)[database_];
+    if (!db.run_command(make_document(kvp("hello", 1))).view()["setName"])
+        throw std::invalid_argument("friend requires a MongoDB replica set");
+    mongocxx::options::index ttl;
+    ttl.expire_after(seconds{0});
+    db["friend_mutations"].create_index(
+        make_document(kvp("expires_at", 1)), ttl);
+}
+
+FriendReply FriendStore::handle(const FriendRequest& request) {
+    const auto deadline = request.deadline_ms();
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const auto now = now_ms();
+        auto status = validate(request, now);
+        if (status != OK) return friend_result(status);
+        try {
+            auto connection = pool_.try_acquire();
+            if (!connection) return friend_result(BUSY);
+            auto& client = *connection;
+            auto session = client->start_session();
+            mongocxx::read_concern snapshot;
+            snapshot.acknowledge_level(
+                mongocxx::read_concern::level::k_snapshot);
+            mongocxx::write_concern durable;
+            durable.majority(
+                std::min(write_timeout_, milliseconds{deadline - now}));
+            durable.journal(true);
+            mongocxx::options::transaction options;
+            options.read_concern(snapshot);
+            options.write_concern(durable);
+            options.max_commit_time_ms(milliseconds{deadline - now});
+            session.start_transaction(options);
+            auto db = (*client)[database_];
+            auto reply = transact(
+                db, session, request, now, max_friends_, max_requests_);
+            if (now_ms() >= deadline) break;
+            session.commit_transaction();
+            return reply;
+        } catch (const mongocxx::operation_exception& error) {
+            if (!error.has_error_label("TransientTransactionError") &&
+                error.code().value() != 11000)
+                break;
+            std::this_thread::sleep_for(milliseconds{2 << attempt});
+        } catch (const std::exception&) {
+            break;
+        }
+    }
+    return friend_result(UNAVAILABLE);
+}
+}

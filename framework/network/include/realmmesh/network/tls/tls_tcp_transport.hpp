@@ -40,6 +40,7 @@ private:
         SessionId session_id;
         TlsConnection connection;
         std::string peer_address;
+        std::string verified_client_identity{};
         std::chrono::steady_clock::time_point accepted_at;
         std::chrono::steady_clock::time_point last_activity;
         bool handshake_complete{false};

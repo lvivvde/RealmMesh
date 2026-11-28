@@ -239,3 +239,7 @@ Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact，且缺文件即失败；configure失败会写入已登记binaryDir，
 没有登记时写`.local/acceptance/chat-reference-loop/`，失败证据同样上传。阶段门禁要求两平台各
 保留三次独立完整运行，不能用报告器合成测试或单次本机通过替代。
+
+## 好友服务
+
+运行 `ctest --preset dev -R "Friend(Journey|Protocol)Test" --output-on-failure`。两个独立 Friend 进程通过 etcd 发布端点，使用每个 Realm 的证书访问隔离的 MongoDB 副本集。用例覆盖离线申请、重启回读、幂等重放、越权、竞争最后一个申请名额、过期释放容量和资料缺失。
