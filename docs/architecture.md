@@ -43,6 +43,14 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 候选端点含主机名、数字端口、
 协议与优先级,不依赖客户端隐式约定。排队号牌只用于位次查询与找回,网关不接受它。
 
+## Friend Service
+
+`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列和好友名单。Realm 的调用端可使用 `game/common` 的 `call_friend`，向已发现的好友实例发送 RPC。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+
+MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友和收到的申请。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。查询从同一快照批量读取当前角色名。好友服务对 `characters` 仅读取资料，其他服务通过 RPC 修改好友数据。
+
+每实例以四个工作线程执行数据库事务，合计最多 64 个在途操作。黑名单是规格中的后续阶段。[好友服务设计](specs/2026-11-07-friend-service.md)
+
 ## Scene 逐步业务拓扑（S1–S5）
 
 阶段 4 的逐步交付契约见 [Scene 参考业务规格](specs/2026-10-17-scene-reference-loop.md)。
@@ -390,7 +398,7 @@ Login Chain 与后续 Realm Session，使用 `game/client` 完成登录、选角
 - 配置头分两种（[#126](https://github.com/lvivvde/RealmMesh/issues/126)）：各模块的普通配置头（`player_data_config.hpp`、`gateway_config.hpp`、`login_verify_config.hpp`、`queue_config.hpp`、`realm_config.hpp`）只声明配置值，不经 include 传递 sol2；已合并 Lua 根表的解析入口是同目录的 `*_config_lua.hpp`（`parse_*_config`，只含 `<sol/forward.hpp>`），只由解析实现、服务模块的装载入口（`load_gateway_config`、`load_realm_config`、`load_login_verify_config`、`load_queue_config`）与解析测试显式包含，包含方自行链接 `RealmMesh::Scripting`。Lua 运行时与合并根表由 `LayeredConfig` 私有持有，公共头 `layered_config.hpp` 不带 sol2，越出模块装载入口的只有配置值。`training_rule.hpp` 只前置声明 `LuaRuntime`，Lua 调用与析构都在 `training_rule.cpp`，`realm_game_realm` 对 `realm_scripting` 为 PRIVATE（#127）。`config_headers_test` 在编译期守住这条边界。
 - 边缘运行时的头分层（[#128](https://github.com/lvivvde/RealmMesh/issues/128)）：`edge_event.hpp` 声明 `EdgeEvent`/`EdgeEventKind`，`edge_runtime_options.hpp` 声明运行时参数 `EdgeRuntimeOptions`，`gateway_config.hpp` 声明网关启动配置 `GatewayConfig`，它们都不带 runtime 的私有队列、线程与锁布局；`edge_runtime.hpp` 只留 `EdgeRuntime` 本身（及 `QueueResult`、`EdgeRuntimeStats`），由真正构造或驱动 runtime 的代码包含。`gateway_primary_transport.hpp` 只包含事件头并前置声明 `edge::EdgeRuntime`，完整定义留在 `gateway_primary_transport.cpp`；登录管线与准入经它同样不带 runtime。`layered_config.hpp`、`service_module.hpp`、`edge_service_module.hpp` 与 `service_host.hpp` 同样只前置声明 `edge::EdgeRuntime`，只消费配置值的服务与测试不随 runtime 布局重编。未做 runtime PIMPL，未新增虚接口；`EdgeRuntime::stop()`（IO 线程 request_stop 后 join）与 ServiceHost 的销毁顺序不变。`gateway_headers_test` 与 `config_headers_test` 在编译期断言这些头拿不到完整的 `EdgeRuntime`。
 - 网关入口拆成两半（ADR-0014 第 2、3 步，[#152](https://github.com/lvivvde/RealmMesh/issues/152)）：与游戏无关的来源地址归一化在 `framework/edge` 的 `edge_source_address.hpp`（`EdgeSourceConfig`/`EdgeSourceNormalizer`）；`game/gateway` 的 `gateway_credential_ingress.hpp` 是登录管线解码 `EdgeAttach` 前的凭据入口（`GatewayCredentialIngress`：信封与 JWS 结构上限、来源令牌桶、验签额度），依赖 `game/common` 的边缘协议。`EdgeRuntime` 只按传输配置、运行时参数与来源地址配置构造，不认识 `GatewayConfig`；`EdgeServiceModule` 从 `LayeredConfig::edge()` 取出这三项交给它，Gateway 登录额度 `conn_capacity` 也取自接入面启用传输的 `max_sessions` 之和。
-- `apps/mesh_host`：`realm_mesh` 单一入口，以 `--service` 区分服务与信号处理；拓扑经 `load_topology` 取得，入口本身不链接 Lua。`realm_mesh_modules`（`service_modules.hpp` 的 `game_service_modules()`）是唯一知道全部服务的地方：把 gateway（依赖 realm，模式 2 等待其可连）、realm（可选依赖 scene，不等待其就绪）、scene、chat、login_verify 与 queue（后四者无启动依赖）的模块工厂注册进 `ServiceModuleRegistry`，交给 `MeshHost`。
+- `apps/mesh_host`：`realm_mesh` 单一入口，以 `--service` 区分服务与信号处理；拓扑经 `load_topology` 取得，入口本身不链接 Lua。`realm_mesh_modules`（`service_modules.hpp` 的 `game_service_modules()`）是唯一知道全部服务的地方：把 gateway（依赖 realm，模式 2 等待其可连）、realm（可选依赖 scene，不等待其就绪）、scene、chat、friend、login_verify 与 queue（后五者无启动依赖）的模块工厂注册进 `ServiceModuleRegistry`，交给 `MeshHost`。
 
 ## 开发服务组的监督与停止（#143）
 
@@ -409,7 +417,7 @@ Supervisor 的管理进程仅接收 INT/TERM、记录停止请求并等待工作
 [诊断记录](research/dev-services-signal-stop.md)。
 
 完整测试构建还生成独立的 `realmmesh_mongodb_fixture`（#119），使用既有 C 驱动
-初始化真实本地 `rs0` 并确认可写 Primary。六个 `MongodProcess` 集成目标显式依赖它，
+初始化真实本地 `rs0` 并确认可写 Primary。使用 `MongodProcess` 的集成目标显式依赖它，
 DevServices 的 CTest 环境传入其路径；驱动生命周期留在辅助进程，数据回读仍用
 真实 `mongosh`。CTest 夹具依赖准备并共享一个真实副本集，每个 GTest 用例与
 DevServices 用例使用独立数据库；各测试回收自己的服务，守护进程在 CTest 正常结束
@@ -426,7 +434,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 `realm::cluster::ServiceType` 是开放字符串(ADR-0014 第 4 步),框架只用
 `is_valid_service_type` 校验字符集 `[a-z0-9_]`,不枚举具体服务;服务名即服务类型线名。
 已实现身份的权威列表是进程入口 `apps/mesh_host` 的 `game_service_modules()` 注册表,
-当前 6 个。默认配置启动四个登录服务，Scene 与 Chat 按需启用。
+当前 7 个。默认配置启动四个登录服务，Scene、Chat 与 Friend 按需启用。
 
 | 服务名(线名) | 模块 | 状态 |
 |---|---|---|
@@ -435,6 +443,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 | `login_verify` | `game/login_verify` 的 `make_login_verify_module` | 已接线,HTTPS 服务边(端口见服务配置) |
 | `queue` | `game/queue` 的 `make_queue_module` | 已接线,HTTPS 服务边,排队调度(端口见服务配置) |
 | `scene` | `game/scene` 的 `make_scene_module` | 已接线,独立 mTLS 内部服务,静态或动态分片 |
+| `friend` | `game/friend` 的 `make_friend_module` | 独立 mTLS 服务，管理好友申请与好友名单 |
 | `chat` | `game/chat` 的 `make_chat_module` | 独立mTLS服务/频道排序者；Realm异步接线、双承载与C5故障矩阵已实现 |
 
 旧 Login 链路(身份 `login`、端口 7000,以及登录票据与网关重入消息)已整体退役,
@@ -445,7 +454,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 职责由单一 Gateway Login Pipeline 承载,`GatewayFrame` 只解析 Realm 端点、驱动管线并
 上报额度;Realm 的入场兑换在 `RealmFrame`,兑换后的业务消息转交 `RealmSessions`。
 `login_verify` 与 `queue` 是第二种服务形态:独立业务库,走 HTTPS 请求循环,
-不经 EdgeRuntime 管线。Chat直接拥有独立非阻塞TLS Transport。六个服务的 `ServiceModule` 都在各自服务目录内,
+不经 EdgeRuntime 管线。Chat直接拥有独立非阻塞TLS Transport。七个服务的 `ServiceModule` 都在各自服务目录内,
 `framework/service_host` 不链接任何 `game/*`。
 
 不预先登记未实现的服务身份:新服务进入实现时才在 `game_service_modules()` 注册模块

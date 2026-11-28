@@ -1,6 +1,7 @@
 add_library(realm_game_common
     src/account_store.cpp
     src/chat_protocol.cpp
+    src/friend_rpc.cpp
     src/admission_grant.cpp
     src/admission_security_config.cpp
     src/base64url.cpp
@@ -36,6 +37,7 @@ target_link_libraries(realm_game_common PUBLIC
 # 链接 RealmMesh::Scripting;普通配置头不传递 sol2。
 target_link_libraries(realm_game_common PRIVATE
     RealmMesh::Scripting
+    realm_network
     Mongo::cxx
 )
 target_compile_features(realm_game_common PUBLIC cxx_std_20)

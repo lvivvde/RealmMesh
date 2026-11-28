@@ -13,6 +13,7 @@ target_link_libraries(realm_mesh_modules
         realm_game_realm
         realm_game_scene
         realm_game_chat
+        realm_game_friend
         realm_gateway_service
         realm_login_verify_service
         realm_queue_service

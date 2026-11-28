@@ -1,5 +1,7 @@
 #include "realmmesh/network/tls/tls_connection.hpp"
 
+#include "client_identity.hpp"
+
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
@@ -54,6 +56,14 @@ TlsIoState TlsConnection::accept_handshake() {
 
 bool TlsConnection::has_pending_input() const noexcept {
     return SSL_has_pending(ssl_.get()) == 1;
+}
+
+std::string TlsConnection::verified_client_identity(
+    const std::vector<std::string>& allowed) const {
+    if (allowed.empty() || SSL_get_verify_result(ssl_.get()) != X509_V_OK)
+        return {};
+    return std::string(
+        match_client_identity(SSL_get0_peer_certificate(ssl_.get()), allowed));
 }
 
 TlsReceiveBatch TlsConnection::receive_frames(std::size_t max_read_bytes) {

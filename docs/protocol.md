@@ -452,3 +452,30 @@ SEND、每链路1MiB出站及最多64接收者。`ChatBudget`的纯预留检查�
 证明内部mTLS/排序/回执与单帧TLS输出预算拒绝；C5另以生产1MiB上限验证真实慢端积压，且与
 参考客户端第257条通知触发的本地缓存溢出分别留证。两者都不改变Accepted仅表示在线内存受理、
 Chat重启后新Epoch不恢复旧回执的线语义。
+
+## 好友服务内部 RPC
+
+Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。调用端 `realm::game::common::call_friend` 每次调用使用一条连接，截止最长 5 秒。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
+
+请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。名单查询只认操作者，省略目标、修改编号和签发时间。
+
+| operation | 语义 |
+|---|---|
+| 1 APPLY | 发送好友申请。同向重复保留原时间；存在反向有效申请时直接建交 |
+| 2 ACCEPT | 同意收到的有效申请。双方各有名额时建立双向关系，清理双方申请 |
+| 3 REJECT | 移除收到的申请，允许对方再次申请 |
+| 4 REMOVE | 双向解除好友关系。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
+| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和建交时间 |
+| 6 LIST_REQUESTS | 返回完整收到的有效申请，每项另含到期时间 |
+
+时间字段为 Unix 毫秒。申请有效期 7 天，过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失或超出可编码上限时，整次查询返回 UNAVAILABLE。
+
+修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过 30 秒的修改返回 EXPIRED；有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重复返回最初的业务结果。
+
+| status | 含义 |
+|---|---|
+| 1 OK、2 REQUEST_PENDING、3 FRIEND_ADDED、4 ALREADY_FRIENDS | 查询或操作完成、申请待处理、已建交、原已是好友 |
+| 5 INVALID、6 FORBIDDEN、7 CHARACTER_NOT_FOUND | 参数非法、服务授权或角色归属不匹配、目标角色不存在 |
+| 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、名单或申请队列已满 |
+| 10 EXPIRED、11 ID_CONFLICT | 修改编号的时间窗或绑定校验失败 |
+| 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、有界工作池已满 |
