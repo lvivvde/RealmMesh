@@ -330,6 +330,7 @@ body.in-game main {
 .game-nav button,
 .popup button,
 .npc button,
+#partyControls button,
 .controls kbd {
   background: #2b4033;
   color: #e5e6d4;
@@ -338,13 +339,15 @@ body.in-game main {
 }
 .game-nav button,
 .popup button,
-.npc button {
+.npc button,
+#partyControls button {
   padding: 7px 11px;
   font-size: 13px;
 }
 .game-nav button:hover,
 .popup button:hover,
-.npc button:hover {
+.npc button:hover,
+#partyControls button:hover {
   background: #40553e;
 }
 .game-nav [aria-expanded="true"] {
@@ -506,6 +509,50 @@ kbd {
   color: #efdcad;
   border-bottom: 2px solid var(--gold);
 }
+#partyNotice {
+  margin-left: 4px;
+  padding: 0 4px;
+  background: #d9b779;
+  border-radius: 3px;
+  color: var(--deep);
+  font-size: 11px;
+}
+#partyControls {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+#partyTitle {
+  margin: 3px 0 8px;
+  color: #dfd0ac;
+  font: 600 16px var(--serif);
+}
+#partyStatus, #partyPending, #partyMembers small {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#partyMembers {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+#partyMembers li, #partyActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#partyMembers li {
+  justify-content: space-between;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+#partyMembers span { overflow-wrap: anywhere; }
+#partyMembers small, #partyControls button { flex: none; }
+#partyActions:not(:empty) { margin: 8px 0; }
 .npc {
   padding: 10px 0;
   display: flex;

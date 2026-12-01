@@ -21,6 +21,9 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT:
     case realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
     case realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND:
+    case realm_v1::MESSAGE_ID_S2C_PARTY_STATE:
+    case realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED:
     case realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED:
         return true;
     case realm_v1::MESSAGE_ID_UNSPECIFIED:
@@ -209,6 +212,30 @@ std::optional<TrainingTokenEquipmentResult> decode_training_token_equipment_resu
     std::span<const std::byte> payload) {
     return detail::decode_message<TrainingTokenEquipmentResult>(
         payload, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT);
+}
+
+std::vector<std::byte> encode(const PartyCommand& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND, request_id);
+}
+
+std::vector<std::byte> encode(const PartyState& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_PARTY_STATE, request_id);
+}
+
+std::vector<std::byte> encode_party_changed(const PartyState& message) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED, 0);
+}
+
+std::optional<PartyCommand> decode_party_command(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyCommand>(payload, realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND);
+}
+
+std::optional<PartyState> decode_party_state(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyState>(payload, realm_v1::MESSAGE_ID_S2C_PARTY_STATE);
+}
+
+std::optional<PartyState> decode_party_changed(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyState>(payload, realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED);
 }
 
 }  // namespace realm::game::common

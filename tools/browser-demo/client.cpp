@@ -6,12 +6,15 @@
 #include <nlohmann/json.hpp>
 #include <random>
 #include "adventure_view.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/client/wire_login_transport.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
 
 namespace client = realm::game::client;
+using realm::game::common::PartyCommand;
+using realm::game::common::PartyState;
 using Json = nlohmann::json;
 using namespace std::chrono_literals;
 
@@ -30,6 +33,7 @@ std::string realm_error(client::RealmCallStatus status, int code) {
     case edge_error_character_not_owned: return "此账号无法选择这个角色";
     case edge_error_realm_data_unavailable: return "角色数据暂时不可用，请稍后重试";
     case edge_error_expedition_letter_unavailable: return "请确认任务阶段，并走到对应的任务 NPC 身边";
+    case edge_error_party_unavailable: return "组队状态已变更或对方暂时无法组队，请查看当前队伍";
     case edge_error_equipment_unavailable: return "请先通过训练获得训练徽记";
     case edge_error_max_level: return "你已达到最高等级，可以继续探索场景";
     default: return "Realm 请求失败：" + std::to_string(code);
@@ -60,13 +64,45 @@ Json render_character(const client::RealmCharacterView& character) {
             {"inventory", std::move(inventory)}};
 }
 
-std::uint64_t character_id(const std::string& text) {
+std::uint64_t positive_id(const std::string& text) {
     std::uint64_t id = 0;
     const char* end = text.data() + text.size();
     const auto [next, error] = std::from_chars(text.data(), end, id);
     if (error != std::errc{} || next != end || id == 0)
-        throw std::runtime_error("角色编号无效");
+        throw std::runtime_error("编号必须为非零正整数");
     return id;
+}
+
+Json render_party(const PartyState& party) {
+    const char* status;
+    switch (party.status()) {
+        case PartyState::SOLO: status = "solo"; break;
+        case PartyState::INCOMING: status = "incoming"; break;
+        case PartyState::OUTGOING: status = "outgoing"; break;
+        case PartyState::GROUPED: status = "grouped"; break;
+        default: throw std::runtime_error("无法识别 Realm 返回的队伍状态");
+    }
+    return {{"status", status}, {"relationId", std::to_string(party.relation_id())},
+            {"peerId", std::to_string(party.peer_character_id())}, {"peerName", party.peer_name()}};
+}
+
+PartyCommand party_action(const Json& req) {
+    PartyCommand command;
+    const auto action = req.at("action").get<std::string>();
+    if (action == "invite") {
+        if (req.contains("relationId")) throw std::runtime_error("发出邀请只需目标角色编号");
+        command.set_action(PartyCommand::INVITE);
+        command.set_target_character_id(positive_id(req.at("targetId").get<std::string>()));
+    } else {
+        if (action == "accept") command.set_action(PartyCommand::ACCEPT);
+        else if (action == "decline") command.set_action(PartyCommand::DECLINE);
+        else if (action == "cancel") command.set_action(PartyCommand::CANCEL);
+        else if (action == "leave") command.set_action(PartyCommand::LEAVE);
+        else throw std::runtime_error("未知的组队操作");
+        if (req.contains("targetId")) throw std::runtime_error("处理队伍操作只需关系编号");
+        command.set_relation_id(positive_id(req.at("relationId").get<std::string>()));
+    }
+    return command;
 }
 
 class PlayerDirectory {
@@ -138,6 +174,7 @@ int main(int argc, char** argv) {
     PlayerDirectory directory;
     std::optional<client::RealmSelection> selected;
     realm::game::common::SceneState state;
+    PartyState party_state;
     auto next_refresh = client::Clock::now();
     for (std::string line; std::getline(std::cin, line);) try {
             auto req = Json::parse(line);
@@ -195,12 +232,17 @@ int main(int argc, char** argv) {
             } else {
                 auto* scene = session->scene();
                 if (!scene) throw std::runtime_error("场景不可用");
+                auto* party = session->party();
+                if (!party) throw std::runtime_error("组队服务不可用");
                 bool trained = false;
                 if (op == "select") {
                     selected = checked(session->select_character(
-                        character_id(req.at("id").get<std::string>()), deadline));
+                        positive_id(req.at("id").get<std::string>()), deadline));
                     state = checked(scene->get_scene_state(deadline));
                     checked(scene->enter_scene(state.last_scene_seq() + 1, deadline));
+                    PartyCommand get;
+                    get.set_action(PartyCommand::GET);
+                    party_state = checked(party->party_command(get, deadline));
                 } else if (!selected) {
                     throw std::runtime_error("请先选择角色");
                 }
@@ -210,7 +252,9 @@ int main(int argc, char** argv) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
                 }
-                if (op == "equipment") {
+                if (op == "party") {
+                    party_state = checked(party->party_command(party_action(req), deadline));
+                } else if (op == "equipment") {
                     const auto equipped = req.find("equipped");
                     if (equipped == req.end() || !equipped->is_boolean())
                         throw std::runtime_error("装备操作需要布尔值 equipped");
@@ -333,6 +377,11 @@ int main(int argc, char** argv) {
                 out["self"] = self;
                 out["adventure"] = adventure::describe(catalog, pos.shard_id(), pos.x(), pos.y());
                 out["character"] = render_character(selected->character);
+                // Scene 的轮询已分发同一连接上的推送，这里直接取最新队伍状态。
+                if (auto change = party->poll_party(client::TimePoint{})) {
+                    party_state = std::move(*change);
+                }
+                out["party"] = render_party(party_state);
                 directory.include_leaderboard(out, trained || op == "select" || op == "equipment");
                 out["members"] = Json::array();
                 for (const auto& member : state.snapshot().members()) {

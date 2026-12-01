@@ -2,6 +2,7 @@
 #include <array>
 #include <deque>
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
@@ -174,7 +175,8 @@ template <typename T>
 
 class WireRealmSession final : public RealmSession,
                                public SceneSession,
-                               public ChatSession {
+                               public ChatSession,
+                               public PartySession {
 public:
     WireRealmSession(
         std::shared_ptr<net_client::ISecureConnection> connection,
@@ -200,6 +202,28 @@ public:
     }
     [[nodiscard]] SceneSession* scene() noexcept override { return this; }
     [[nodiscard]] ChatSession* chat() noexcept override { return this; }
+    [[nodiscard]] PartySession* party() noexcept override { return this; }
+
+    RealmReply<common::PartyState> party_command(
+        const common::PartyCommand& command, TimePoint deadline) override {
+        const auto exchange = call(
+            [&](std::uint64_t id) { return common::encode(command, id); },
+            realm_v1::MESSAGE_ID_S2C_PARTY_STATE, deadline);
+        auto reply = reply_from<common::PartyState>(exchange);
+        if (!reply.ok()) return reply;
+        auto state = common::decode_party_state(exchange.payload);
+        if (!state || !valid_party_state(*state)) return malformed<common::PartyState>();
+        // 同一有序连接上，至此读到的推送都早于这份完整应答。
+        party_change_.reset();
+        reply.value = std::move(*state);
+        return reply;
+    }
+    std::optional<common::PartyState> poll_party(TimePoint deadline) override {
+        while (!party_change_ && stream_ && Clock::now() < deadline) {
+            if (!receive_notice(deadline)) break;
+        }
+        return std::exchange(party_change_, std::nullopt);
+    }
     RealmReply<common::ChatState> get_chat_state(
         ::realmmesh::protocol::chat::v1::ChannelKind kind,
         TimePoint deadline) override {
@@ -275,13 +299,7 @@ public:
     }
     std::optional<ChatNotice> poll_chat(TimePoint deadline) override {
         while (chat_notices_.empty() && stream_) {
-            const auto payload = edge().receive_frame(deadline);
-            if (!payload) return {};
-            if (common::decode_realm_session_displaced(*payload)) {
-                close();
-                return {};
-            }
-            if (!notice(*payload)) return {};
+            if (!receive_notice(deadline)) return {};
         }
         if (chat_notices_.empty()) return {};
         auto value = std::move(chat_notices_.front());
@@ -353,13 +371,7 @@ public:
     [[nodiscard]] std::optional<SceneNotice> poll_scene(
         TimePoint deadline) override {
         while (notices_.empty() && stream_) {
-            const auto payload = edge().receive_frame(deadline);
-            if (!payload) return std::nullopt;
-            if (common::decode_realm_session_displaced(*payload)) {
-                close();
-                return std::nullopt;
-            }
-            if (!notice(*payload)) return std::nullopt;
+            if (!receive_notice(deadline)) return std::nullopt;
         }
         if (notices_.empty()) return std::nullopt;
         auto value = std::move(notices_.front());
@@ -373,6 +385,7 @@ public:
     }
 
     void close() noexcept override {
+        party_change_.reset();
         notices_.clear();
         scene_bytes_ = 0;
         chat_notices_.clear();
@@ -529,6 +542,29 @@ private:
         reply.value = *result;
         return reply;
     }
+    static bool valid_party_state(const common::PartyState& state) {
+        switch (state.status()) {
+            case common::PartyState::SOLO:
+                return state.relation_id() == 0 && state.peer_character_id() == 0 &&
+                       state.peer_name().empty();
+            case common::PartyState::INCOMING:
+            case common::PartyState::OUTGOING:
+            case common::PartyState::GROUPED:
+                return state.relation_id() != 0 && state.peer_character_id() != 0 &&
+                       !state.peer_name().empty();
+            default:
+                return false;
+        }
+    }
+    bool receive_notice(TimePoint deadline) {
+        const auto payload = edge().receive_frame(deadline);
+        if (!payload) return false;
+        if (common::decode_realm_session_displaced(*payload)) {
+            close();
+            return false;
+        }
+        return notice(*payload);
+    }
     bool notice(std::span<const std::byte> payload) {
         if (const auto m = common::decode_chat_message(payload)) {
             chat_message(*m);
@@ -546,7 +582,16 @@ private:
         else if (
             const auto unavailable = common::decode_scene_unavailable(payload))
             value = *unavailable;
-        if (!value) return false;
+        if (!value) {
+            auto change = common::decode_party_changed(payload);
+            if (!change) return false;
+            if (common::realm_request_id(payload) != 0 || !valid_party_state(*change)) {
+                close();
+                return true;
+            }
+            party_change_ = std::move(*change);
+            return true;
+        }
         const auto bytes = std::visit(
             [](const auto& message) {
                 return common::encode(message).size();
@@ -685,6 +730,7 @@ private:
             chat_message(m);
         }
     }
+    std::optional<common::PartyState> party_change_;
     std::deque<SceneNotice> notices_;
     std::size_t scene_bytes_{0};
     std::deque<ChatNotice> chat_notices_;

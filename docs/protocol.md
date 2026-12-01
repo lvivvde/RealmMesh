@@ -63,6 +63,9 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1411 | S2C | `ExpeditionLetterResult` |
 | 1412 | C2S | `SetTrainingTokenEquipped` |
 | 1413 | S2C | `TrainingTokenEquipmentResult` |
+| 1414 | C2S | `PartyCommand` |
+| 1415 | S2C | `PartyState`，指令应答 |
+| 1416 | S2C | `PartyChanged`，使用 `PartyState` 载荷推送，`request_id = 0` |
 | 1501 | C2S | `EnterScene`（已接线） |
 | 1502 | S2C | `SceneCommandResult` |
 | 1503 | C2S | `MoveInScene`（已接线） |
@@ -82,7 +85,7 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1803 | Chat→Realm | `ChatInternalPush`（仅内部线，C2独立监听） |
 | 1999 | S2C | `EdgeError` |
 
-1101–1305 定义在 `edge/v1/edge.proto`，1401–1413 定义在 `realm/v1/realm.proto`。两者共用
+1101–1305 定义在 `edge/v1/edge.proto`，1401–1416 定义在 `realm/v1/realm.proto`。两者共用
 `common/v1/Envelope`（协议版本不变）与 1999 `EdgeError`。
 
 已退役的 ID（1001、1002、1101、1102、1103、1104、1201、1202）永久作废、不得复用：
@@ -130,7 +133,7 @@ Session 进入选角阶段。
 ## Realm Session 业务
 
 Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` / `CreateCharacter` /
-`SelectCharacter`）→ 选定角色后进入**游戏中**（如训练、送信、穿戴饰品）。请求按会话串行处理，回包回显
+`SelectCharacter`）→ 选定角色后进入**游戏中**（如训练、送信、穿戴饰品和组队）。请求按会话串行处理，回包回显
 请求的 `request_id`；拒绝统一用 `EdgeError`（1999），除下表注明外会话保持可用。
 
 | 消息 | 成功回包 | 规则 |
@@ -141,6 +144,10 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `Train{seq}` | `TrainResult{character_id, exp, level, seq, replayed, training_tokens}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
 | `ExpeditionLetterRequest{action}` | `ExpeditionLetterResult{character}` | 仅游戏中。1 为领取，2 为交付。Realm 要求角色已在目标 NPC 的分片内激活，且确认位置距其最多两格（曼哈顿距离）。 |
 | `SetTrainingTokenEquipped{equipped}` | `TrainingTokenEquipmentResult{character}` | 仅游戏中。显式传 `true` 穿戴训练徽记，传 `false` 摘下。穿戴要求当前角色至少持有一枚，重复设置同一状态仍返回当前摘要。 |
+
+`PartyCommand` 仅在选角后受理。双方先各发一次 `GET` 读取当前状态并订阅推送。`INVITE` 只携带非零的 `target_character_id`，目标须为本 Realm 上另一名已订阅、未参与邀请或队伍的在线角色。受邀者可 `ACCEPT` 或 `DECLINE`，邀请者可 `CANCEL`，成队后任一方可 `LEAVE`。这四种操作只携带当前非零的 `relation_id`。`GET` 不带目标或关系号。编号在线格式中为 uint64。
+
+1415 回显请求号。1416 在对方改变关系或结束会话时送达，载荷同样是接收方的完整状态。`SOLO` 的关系号和对端角色号均为 0。`OUTGOING`、`INCOMING` 和 `GROUPED` 携带关系号、对端角色号及名字。每次新邀请分配新关系号，接受时保留此号。转场保留队伍，断开或顶替角色会话会撤销邀请或解散队伍。
 
 `CharacterSummary.training_token_equipped`（字段 7）返回当前佩戴状态，早期摘要中缺省为 `false`。
 
@@ -168,6 +175,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `3010` | 玩家数据源不可用，或训练规则执行出错；持久提交结果可能不确定，不能据此认定未生效。训练按原序号重试，建角先按原名字查询已提交角色 |
 | `3011` | 送信动作无效、角色尚未携信就要求交付，或角色没有可用于与目标 NPC 交互的确认位置 |
 | `3012` | 穿戴请求缺少目标状态，或角色没有可佩戴的训练徽记 |
+| `3013` | 组队动作或字段无效、目标当前无法组队、关系号已过期，或当前角色无权执行该动作 |
 | `429` | 本会话排队请求过多或 Realm 数据访问满载，带 `retry_after_seconds`，请求未执行 |
 
 同一账号在一个 Realm 内至多一个 Realm Session。新会话兑换成功后，Realm 向旧会话推送

@@ -70,16 +70,29 @@ function notifyObservers(sender, before, after) {
     }
   }
 }
-function rememberView(ws, message) {
-  if (!Array.isArray(message.members) || !message.adventure) return;
-  const me = message.members.find(member => member.id === message.self);
-  if (!me) return;
+function sendNativeReply(ws, message, line) {
+  const me = message.adventure && Array.isArray(message.members) &&
+    message.members.find(member => member.id === message.self);
+  if (!me) {
+    ws.send(line);
+    return;
+  }
   const before = views.get(ws);
   const after = {
     self: me.id, x: me.x, y: me.y, sceneId: message.adventure.sceneId,
+    name: message.character?.id === me.id ? message.character.name : undefined,
     members: new Set(message.members.map(member => member.id)),
   };
   views.set(ws, after);
+  // 名字来自同分片角色自己的回包。只有观察者的 Scene 已列出的成员才能补名。
+  const names = new Map();
+  for (const view of views.values()) {
+    if (view.sceneId === after.sceneId && view.name) names.set(view.self, view.name);
+  }
+  for (const member of message.members) {
+    if (!Object.hasOwn(member, "name") && names.has(member.id)) member.name = names.get(member.id);
+  }
+  ws.send(JSON.stringify(message));
   if (!before || before.sceneId !== after.sceneId ||
       before.x !== after.x || before.y !== after.y) {
     notifyObservers(ws, before, after);
@@ -120,8 +133,7 @@ sockets.on("connection", (ws) => {
     try {
       const message = JSON.parse(line);
       if (!Object.hasOwn(message, "position")) pending = false;
-      ws.send(line);
-      rememberView(ws, message);
+      sendNativeReply(ws, message, line);
     } catch {
       ws.close(1011);
     }
