@@ -450,7 +450,8 @@ int main(int argc, char** argv) {
                     party_state = std::move(*change);
                 }
                 out["party"] = render_party(party_state);
-                directory.include_leaderboard(out, trained || op == "select" || op == "equipment");
+                directory.include_leaderboard(out, trained || op == "select" || op == "equipment" ||
+                    req.value("refreshLeaderboard", false));
                 out["members"] = Json::array();
                 for (const auto& member : state.snapshot().members()) {
                     const auto id = std::to_string(member.character_id());
