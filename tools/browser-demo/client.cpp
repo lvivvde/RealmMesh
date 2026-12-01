@@ -90,6 +90,23 @@ Json render_party(const PartyState& party) {
     return result;
 }
 
+PartyState current_party(client::PartySession& session, client::TimePoint deadline) {
+    PartyCommand get;
+    get.set_action(PartyCommand::GET);
+    return checked(session.party_command(get, deadline));
+}
+
+std::uint64_t meeting_destination(const Json& req, const PartyState& party) {
+    if (party.status() != PartyState::GROUPED ||
+        req.value("relationId", Json{}) != std::to_string(party.relation_id()))
+        throw std::runtime_error("队伍已变更，请查看当前队伍");
+    const auto destination = party.peer_shard_id();
+    if (destination == 0 ||
+        req.value("peerSceneId", Json{}) != std::to_string(destination))
+        throw std::runtime_error("队友所在场景已变更或待确认，请查看当前队伍");
+    return destination;
+}
+
 PartyCommand party_action(const Json& req) {
     PartyCommand command;
     const auto action = req.at("action").get<std::string>();
@@ -244,14 +261,12 @@ int main(int argc, char** argv) {
                         positive_id(req.at("id").get<std::string>()), deadline));
                     state = checked(scene->get_scene_state(deadline));
                     checked(scene->enter_scene(state.last_scene_seq() + 1, deadline));
-                    PartyCommand get;
-                    get.set_action(PartyCommand::GET);
-                    party_state = checked(party->party_command(get, deadline));
+                    party_state = current_party(*party, deadline);
                 } else if (!selected) {
                     throw std::runtime_error("请先选择角色");
                 }
                 const bool refresh_snapshot = op == "select" || op == "interact" ||
-                    op == "travel" || client::Clock::now() >= next_refresh;
+                    op == "travel" || op == "meetParty" || client::Clock::now() >= next_refresh;
                 if (refresh_snapshot) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
@@ -279,7 +294,7 @@ int main(int argc, char** argv) {
                     out["dialogue"] = result.expedition_letter_stage == 2
                         ? "书信已交付，星图拓片已收入背包。"
                         : "已领取营地书信，书信已放入背包。";
-                } else if (op == "interact" || op == "travel") {
+                } else if (op == "interact" || op == "travel" || op == "meetParty") {
                     if (!state.has_snapshot()) throw std::runtime_error("场景尚未就绪");
                     const auto& position = state.confirmed_location();
                     std::uint64_t destination = 0;
@@ -300,9 +315,14 @@ int main(int argc, char** argv) {
                         destination = npc.destination;
                         out["dialogue"] = std::move(dialogue);
                     } else {
-                        if (!req.at("sceneId").is_number_unsigned())
-                            throw std::runtime_error("场景编号无效");
-                        destination = req.at("sceneId").get<std::uint64_t>();
+                        if (op == "meetParty") {
+                            party_state = current_party(*party, deadline);
+                            destination = meeting_destination(req, party_state);
+                        } else {
+                            if (!req.at("sceneId").is_number_unsigned())
+                                throw std::runtime_error("场景编号无效");
+                            destination = req.at("sceneId").get<std::uint64_t>();
+                        }
                         catalog.require_destination(position.shard_id(), destination);
                     }
                     if (destination != 0) {

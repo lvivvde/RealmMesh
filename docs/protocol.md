@@ -27,6 +27,8 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 
 同一 WebSocket 子协议支持在 `select` 请求中显式传入 `"partyHints":true`。选角成功后，受邀窗口可收到 `{"partyChanged":true}`。桥接进程只在原生邀请应答确认目标角色后发出此提醒。网页通过自己的普通 `state` 请求读取 Realm 的组队推送，取得邀请人和关系号。省略该选项的窗口仍可通过原有刷新流程查看邀请。
 
+网页通过本机 WebSocket 发送一次会合请求，例如 `{"op":"meetParty","relationId":"17","peerSceneId":"2"}`。两个编号均为非零的十进制字符串。原生客户端通过当前 Realm Session 的 `PartyCommand.GET` 核对队伍与队友所在分片，并使用 `TransferScene` 前往目标入口。关系或目标已变化时返回错误，网页重新读取状态。
+
 ## 端点候选
 
 `ServiceEndpoint` 包含：
