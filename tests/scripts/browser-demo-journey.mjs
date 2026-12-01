@@ -232,6 +232,52 @@ try {
   bridge.kill();
 }
 
+// 固定页面时钟，逐条释放观察端回包，使通知的顺序和查询上限可重复验证。
+async function checkHintBudget(browser, frame) {
+  const page = await browser.newPage();
+  try {
+    await page.clock.install({time: new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.addInitScript(() => {
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        requests = [];
+        constructor(url, protocol) {
+          this.protocol = protocol;
+          window.testSocket = this;
+        }
+        send(data) { this.requests.push(JSON.parse(data)); }
+      };
+    });
+    await page.goto('http://'+host+'/');
+    const deliver = packet => page.evaluate(msg => {
+      window.testSocket.onmessage({data:JSON.stringify(msg)});
+    }, packet);
+    const requests = () => page.evaluate(() => window.testSocket.requests.splice(0));
+    const hint = {sceneChanged:true};
+    const read = {op:'state', waitForSceneChange:true};
+    await deliver(frame);
+    assert.deepEqual(await requests(), [{op:'state'}]);
+    await deliver(frame);
+    await deliver(hint);
+    await deliver(hint);
+    assert.deepEqual(await requests(), [read], '普通校准后可立即读取，在途仍只有一个请求');
+    await deliver(frame);
+    assert.deepEqual(await requests(), [read], '第二条提醒可在首个应答后立即读取');
+    await deliver(hint);
+    await deliver(hint);
+    await deliver(frame);
+    await page.clock.runFor(99);
+    assert.deepEqual(await requests(), [], '连续提醒耗尽突发配额后须等待');
+    await page.clock.runFor(1);
+    assert.deepEqual(await requests(), [read]);
+    await deliver(frame);
+    await page.clock.runFor(100);
+    assert.deepEqual(await requests(), [], '积压的重复通知只触发一次读取');
+  } finally { await page.close(); }
+}
+
 async function runBrowserJourney() {
   const { chromium } = createRequire(import.meta.url)(process.env.REALMMESH_DEMO_PLAYWRIGHT);
   const browser = await chromium.launch({
@@ -375,5 +421,6 @@ async function runBrowserJourney() {
     await a.page.getByRole('button',{name:'物品栏'}).click();
     await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
     assert.deepEqual(a.errors,[]);
+    await checkHintBudget(browser, a.state());
   } finally { await browser.close(); }
 }
