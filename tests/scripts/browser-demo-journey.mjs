@@ -84,12 +84,13 @@ async function observe(send, id, x, y, firstRequest = {}) {
 }
 
 // 观察窗口通过自己的快照读取已提交装备，允许已有排行缓存自然到期。
-async function observeEquipment(send, id, exp, equipped) {
+async function observeEquipment(send, id, exp, tokenEquipped, rubbingEquipped = false) {
   for (let attempt = 0; attempt < 40; attempt++) {
     const state = await send('state');
     assert.equal(state.leaderboardAvailable, true);
     const row = state.leaderboard.find(entry => entry.id === id);
-    if (row?.exp === exp && row.trainingTokenEquipped === equipped) return row;
+    if (row?.exp === exp && row.trainingTokenEquipped === tokenEquipped &&
+        row.starChartRubbingEquipped === rubbingEquipped) return row;
     await delay(100);
   }
   assert.fail('另一窗口未观察到目标角色的排行与装备');
@@ -142,6 +143,11 @@ async function checkLetterQuest(courier, observer) {
     assertQuest(accepted.character, 1, 'expedition_letter');
   }
   assertQuest((await rejoin()).character, 1, 'expedition_letter');
+  const wearRubbing = {itemId:'star_chart_rubbing', equipped:true};
+  await assert.rejects(() => courier('equipment', wearRubbing), /星图拓片/);
+  const stillCarrying = (await courier('state')).character;
+  assertQuest(stillCarrying, 1, 'expedition_letter');
+  assert.equal(stillCarrying.starChartRubbingEquipped, false);
 
   // 从营地出生点走到老舟身边，通过渡船进入遗迹。
   await courier('move', {dx:2, dy:2});
@@ -155,10 +161,29 @@ async function checkLetterQuest(courier, observer) {
   assertQuest(keeper.character, 1, 'expedition_letter');
   const delivered = await courier('quest', {action:'deliver'});
   assertQuest(delivered.character, 2, 'star_chart_rubbing');
+  assert.equal(delivered.character.starChartRubbingEquipped, false);
+  const equipped = (await courier('equipment', wearRubbing)).character;
+  assertQuest(equipped, 2, 'star_chart_rubbing');
+  assert.equal(equipped.starChartRubbingEquipped, true);
+  assert.equal(equipped.trainingTokenEquipped, false);
   const resumed = await rejoin();
   assert.equal(resumed.adventure.sceneId, 2);
-  assertQuest(resumed.character, 2, 'star_chart_rubbing');
+  assert.deepEqual(resumed.character, equipped);
   assertQuest((await courier('quest', {action:'deliver'})).character, 2, 'star_chart_rubbing');
+  await courier('move', {dx:2, dy:2});
+  const trained = (await courier('interact', {npcId:'sentinel'})).character;
+  assert.deepEqual(trained.inventory.map(({id, quantity}) => [id, quantity]),
+                   [['training_token', 1], ['star_chart_rubbing', 1]]);
+  // 旧的徽记请求可以换下拓片。随后到达的摘拓片请求应保留新佩戴的徽记。
+  const badge = (await courier('equipment', {equipped:true})).character;
+  assert.equal(badge.trainingTokenEquipped, true);
+  assert.equal(badge.starChartRubbingEquipped, false);
+  assert.deepEqual((await courier('equipment', {...wearRubbing, equipped:false})).character, badge);
+  const rubbed = (await courier('equipment', wearRubbing)).character;
+  assert.equal(rubbed.trainingTokenEquipped, false);
+  assert.equal(rubbed.starChartRubbingEquipped, true);
+  assert.deepEqual(rubbed.inventory, trained.inventory);
+  await observeEquipment(observer, id, trained.exp, false, true);
   assert.deepEqual((await observer('state')).character, before, '交付只影响送信角色');
 }
 try {
@@ -644,6 +669,30 @@ async function runBrowserJourney() {
     await a.page.getByRole('button',{name:'物品栏'}).click();
     await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
     assert.deepEqual(a.errors,[]);
+    const courier = await joinPage('camp_courier', 'courier-password', 'CampCourier');
+    const accessory = courier.page.locator('#equippedAccessory');
+    await accessory.filter({hasText:'星图拓片'}).click();
+    const rubbing = courier.page.locator('#slots button[data-item-id="star_chart_rubbing"]');
+    await courier.page.locator('#bagDetail').filter({hasText:'星图拓片'}).waitFor();
+    assert.equal(await rubbing.locator('.item-quantity').innerText(), '×1');
+    const courierRank = b.page.locator(`#ranks .rank-row[data-character-id="${courier.state().self}"]`);
+    const rankedRubbing = courierRank.getByRole('img', {name:'已佩戴星图拓片'});
+    await rankedRubbing.waitFor();
+    await courier.page.locator('#slots button[data-item-id="training_token"]').click();
+    await courier.page.getByRole('button',{name:'佩戴徽记',exact:true}).click();
+    await accessory.filter({hasText:'训练徽记'}).waitFor();
+    await courierRank.getByRole('img', {name:'已佩戴训练徽记'}).waitFor();
+    await rubbing.click();
+    await courier.page.getByRole('button',{name:'佩戴拓片',exact:true}).click();
+    await accessory.filter({hasText:'星图拓片'}).waitFor();
+    await rankedRubbing.waitFor();
+    assert.equal(await courierRank.locator('.rank-accessory').count(), 1);
+    await courier.page.getByRole('button',{name:'摘下拓片',exact:true}).click();
+    await accessory.filter({hasText:'空'}).waitFor();
+    await courierRank.locator('.rank-accessory').waitFor({state:'detached'});
+    assert.ok(await courierRank.isVisible());
+    assert.equal(await rubbing.locator('.item-quantity').innerText(), '×1');
+    assert.deepEqual(courier.errors,[]);
     await checkHintBudget(browser, a.state());
   } finally { await browser.close(); }
 }

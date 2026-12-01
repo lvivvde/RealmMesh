@@ -143,6 +143,12 @@ private:
     net_client::EdgeClientConnection edge_;
 };
 
+[[nodiscard]] bool valid_accessory(const common::CharacterSummary& character) {
+    if (character.star_chart_rubbing_equipped())
+        return character.expedition_letter_stage() == 2 && !character.training_token_equipped();
+    return !character.training_token_equipped() || character.training_tokens() > 0;
+}
+
 [[nodiscard]] RealmCharacterView to_character_view(
     const common::CharacterSummary& summary) {
     return RealmCharacterView{
@@ -153,6 +159,7 @@ private:
         .training_tokens = summary.training_tokens(),
         .expedition_letter_stage = summary.expedition_letter_stage(),
         .training_token_equipped = summary.training_token_equipped(),
+        .star_chart_rubbing_equipped = summary.star_chart_rubbing_equipped(),
     };
 }
 
@@ -426,6 +433,7 @@ public:
         const auto list = common::decode_character_list(exchange.payload);
         if (!list.has_value()) return malformed<RealmRoster>();
         for (const auto& summary : list->characters()) {
+            if (!valid_accessory(summary)) return malformed<RealmRoster>();
             reply.value.characters.push_back(to_character_view(summary));
         }
         reply.value.last_selected_character_id =
@@ -447,7 +455,8 @@ public:
         if (!reply.ok()) return reply;
         const auto created =
             common::decode_character_created(exchange.payload);
-        if (!created.has_value()) return malformed<RealmCharacterView>();
+        if (!created || !valid_accessory(created->character()))
+            return malformed<RealmCharacterView>();
         reply.value = to_character_view(created->character());
         return reply;
     }
@@ -466,7 +475,8 @@ public:
         if (!reply.ok()) return reply;
         const auto selected =
             common::decode_character_selected(exchange.payload);
-        if (!selected.has_value()) return malformed<RealmSelection>();
+        if (!selected || !valid_accessory(selected->character()))
+            return malformed<RealmSelection>();
         reply.value.character = to_character_view(selected->character());
         reply.value.training_seq = selected->training_seq();
         return reply;
@@ -514,7 +524,7 @@ public:
         if (!result || !result->has_character() || !result->character().character_id())
             return malformed<RealmCharacterView>();
         const auto stage = result->character().expedition_letter_stage();
-        if (stage != 2 && (deliver || stage != 1))
+        if (!valid_accessory(result->character()) || (stage != 2 && (deliver || stage != 1)))
             return malformed<RealmCharacterView>();
         reply.value = to_character_view(result->character());
         return reply;
@@ -522,27 +532,40 @@ public:
 
     [[nodiscard]] RealmReply<RealmCharacterView> set_training_token_equipped(
         bool equipped, TimePoint deadline) override {
-        const auto exchange = call(
-            [equipped](std::uint64_t id) {
-                common::SetTrainingTokenEquipped request;
-                request.set_equipped(equipped);
-                return common::encode(request, id);
-            },
-            realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT,
-            deadline);
-        auto reply = reply_from<RealmCharacterView>(exchange);
-        if (!reply.ok()) return reply;
-        const auto result = common::decode_training_token_equipment_result(exchange.payload);
-        if (!result || !result->has_character()) return malformed<RealmCharacterView>();
-        const auto& character = result->character();
-        if (!character.character_id() || character.training_token_equipped() != equipped ||
-            (equipped && character.training_tokens() == 0))
-            return malformed<RealmCharacterView>();
-        reply.value = to_character_view(character);
-        return reply;
+        common::SetTrainingTokenEquipped request;
+        request.set_equipped(equipped);
+        return set_equipment(request, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT,
+                             common::decode_training_token_equipment_result,
+                             &RealmCharacterView::training_token_equipped, deadline);
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> set_star_chart_rubbing_equipped(
+        bool equipped, TimePoint deadline) override {
+        common::SetStarChartRubbingEquipped request;
+        request.set_equipped(equipped);
+        return set_equipment(request, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT,
+                             common::decode_star_chart_rubbing_equipment_result,
+                             &RealmCharacterView::star_chart_rubbing_equipped, deadline);
     }
 
 private:
+    template <typename Request, typename Decode>
+    RealmReply<RealmCharacterView> set_equipment(
+        const Request& request, common::RealmMessageId response_id, Decode decode,
+        bool RealmCharacterView::*equipped_flag, TimePoint deadline) {
+        const auto exchange = call(
+            [&](std::uint64_t id) { return common::encode(request, id); }, response_id, deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = decode(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id() ||
+            !valid_accessory(result->character()))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
+        if (reply.value.*equipped_flag != request.equipped()) return malformed<RealmCharacterView>();
+        return reply;
+    }
+
     RealmReply<common::SceneCommandResult> send_transfer(
         std::uint64_t seq, std::uint64_t shard, bool include_snapshot,
         TimePoint deadline) {

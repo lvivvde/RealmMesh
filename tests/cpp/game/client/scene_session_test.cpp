@@ -40,6 +40,7 @@ common::SceneState destination_state() {
 
 class SceneSessionTest : public ::testing::Test {
 protected:
+    enum class RubbingReply { Confirmed, StillEmpty, Unowned, BothEquipped };
     enum class TransferReply { Attached, Missing, OtherMember, Replayed, Rejected };
     void reply_to_transfer(const network::TransportEvent& event) {
         const auto id = *common::scene_request_id(event.payload);
@@ -116,6 +117,21 @@ protected:
                         state.mutable_last_result()->set_replayed(true);
                         static_cast<void>(server_->send(event.session_id, common::encode(
                             state, *common::scene_request_id(event.payload))));
+                        continue;
+                    }
+                    if (const auto request = common::decode_set_star_chart_rubbing_equipped(event.payload)) {
+                        EXPECT_TRUE(request->has_equipped());
+                        common::StarChartRubbingEquipmentResult result;
+                        auto* character = result.mutable_character();
+                        const auto mode = rubbing_reply_.load();
+                        character->set_character_id(42);
+                        character->set_expedition_letter_stage(mode == RubbingReply::Unowned ? 1 : 2);
+                        character->set_training_tokens(1);
+                        character->set_training_token_equipped(mode == RubbingReply::BothEquipped);
+                        character->set_star_chart_rubbing_equipped(
+                            request->equipped() && mode != RubbingReply::StillEmpty);
+                        static_cast<void>(server_->send(event.session_id, common::encode(
+                            result, *common::realm_request_id(event.payload))));
                         continue;
                     }
                     if (common::decode_party_command(event.payload)) {
@@ -195,10 +211,31 @@ protected:
     std::uint16_t port_{0};
     std::atomic_int burst_{0};
     std::atomic_bool invalid_invitation_shard_{false};
+    std::atomic<RubbingReply> rubbing_reply_{RubbingReply::Confirmed};
     std::atomic<TransferReply> transfer_reply_{TransferReply::Attached};
     std::atomic_int state_reads_{0};
     std::jthread server_thread_;
 };
+TEST_F(SceneSessionTest, RubbingEquipmentRequiresConfirmedOwnedExclusiveSlot) {
+    auto session = connect();
+    ASSERT_TRUE(session);
+    for (const bool equipped : {true, false}) {
+        const auto reply = session->set_star_chart_rubbing_equipped(equipped, Clock::now() + 2s);
+        ASSERT_TRUE(reply.ok());
+        EXPECT_EQ(reply.value.star_chart_rubbing_equipped, equipped);
+        EXPECT_FALSE(reply.value.training_token_equipped);
+        EXPECT_EQ(reply.value.expedition_letter_stage, 2U);
+    }
+    for (const auto mode : {RubbingReply::StillEmpty, RubbingReply::Unowned, RubbingReply::BothEquipped}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        rubbing_reply_ = mode;
+        auto invalid = connect();
+        ASSERT_TRUE(invalid);
+        EXPECT_EQ(invalid->set_star_chart_rubbing_equipped(true, Clock::now() + 2s).status,
+                  RealmCallStatus::Malformed);
+    }
+}
+
 TEST_F(SceneSessionTest, TransferUsesAttachedSnapshotOrReadsDestinationOnce) {
     for (const auto mode : {TransferReply::Attached, TransferReply::Missing,
                             TransferReply::OtherMember, TransferReply::Replayed}) {

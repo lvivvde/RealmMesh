@@ -110,8 +110,9 @@ constexpr int duplicate_key_code = 11000;
     return std::string(element.get_string().value);
 }
 
-[[nodiscard]] bool training_token_equipped_from(bsoncxx::document::view view) {
-    const auto equipped = view["training_token_equipped"];
+enum class Accessory { TrainingToken, StarChartRubbing };
+
+[[nodiscard]] bool equipped_from(const bsoncxx::document::element& equipped) {
     return equipped && domain_flag(equipped);
 }
 
@@ -129,7 +130,8 @@ constexpr int duplicate_key_code = 11000;
         .last_training_seq = domain_counter(view["last_training_seq"]),
         .training_tokens = tokens ? domain_counter(tokens) : 0,
         .expedition_letter_stage = static_cast<std::uint32_t>(stage),
-        .training_token_equipped = training_token_equipped_from(view),
+        .training_token_equipped = equipped_from(view["training_token_equipped"]),
+        .star_chart_rubbing_equipped = equipped_from(view["star_chart_rubbing_equipped"]),
     };
 }
 
@@ -765,7 +767,8 @@ public:
             mongocxx::options::find options;
             options.sort(make_document(kvp("exp", -1), kvp("name", 1)));
             options.projection(make_document(
-                kvp("name", 1), kvp("exp", 1), kvp("training_token_equipped", 1)));
+                kvp("name", 1), kvp("exp", 1), kvp("training_token_equipped", 1),
+                kvp("star_chart_rubbing_equipped", 1)));
             options.limit(20);
             auto cursor = collection(*client, characters_collection)
                               .find(make_document(kvp("realm_id", realm)), options);
@@ -776,7 +779,8 @@ public:
                     ? rows.back().rank : rows.size() + 1;
                 rows.push_back({rank, domain_id(document["_id"]),
                                 domain_string(document["name"]), exp,
-                                training_token_equipped_from(document)});
+                                equipped_from(document["training_token_equipped"]),
+                                equipped_from(document["star_chart_rubbing_equipped"])});
             }
             return rows;
         });
@@ -907,6 +911,7 @@ public:
                                                 kvp("training_tokens", std::int64_t{0}),
                                                 kvp("expedition_letter_stage", std::int64_t{0}),
                                                 kvp("training_token_equipped", false),
+                                                kvp("star_chart_rubbing_equipped", false),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -1006,21 +1011,31 @@ public:
         return update_owned_character(owner.view(), filter.view(), update.view());
     }
 
-    [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
+    [[nodiscard]] std::optional<RealmCharacter> set_accessory_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
-        bool equipped) {
+        Accessory accessory, bool equipped) {
         const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        const bool token = accessory == Accessory::TrainingToken;
+        const std::string field = token ? "training_token_equipped" : "star_chart_rubbing_equipped";
         bsoncxx::builder::basic::document filter;
         filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        bsoncxx::builder::basic::document fields;
+        fields.append(kvp(field, equipped));
         if (equipped) {
-            // $ne 包括没有装备字段的旧角色；徽记数量和状态在同一次写入中检查。
-            filter.append(kvp("training_tokens", make_document(kvp("$gte", std::int64_t{1}))),
-                          kvp("training_token_equipped", make_document(kvp("$ne", true))));
+            if (token) {
+                filter.append(kvp("training_tokens", make_document(kvp("$gte", std::int64_t{1}))));
+                fields.append(kvp("star_chart_rubbing_equipped", false));
+            } else {
+                filter.append(kvp("expedition_letter_stage", std::int64_t{2}));
+                fields.append(kvp("training_token_equipped", false));
+            }
+            // $ne 同样匹配尚无佩戴字段的旧角色。
+            filter.append(kvp(field, make_document(kvp("$ne", true))));
         } else {
-            filter.append(kvp("training_token_equipped", true));
+            filter.append(kvp(field, true));
         }
         const auto update = make_document(
-            kvp("$set", make_document(kvp("training_token_equipped", equipped))),
+            kvp("$set", fields.view()),
             kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
         return update_owned_character(owner.view(), filter.view(), update.view());
     }
@@ -1565,6 +1580,7 @@ public:
                                         kvp("training_tokens", std::int64_t{0}),
                                         kvp("expedition_letter_stage", std::int64_t{0}),
                                         kvp("training_token_equipped", false),
+                                        kvp("star_chart_rubbing_equipped", false),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1645,6 +1661,7 @@ public:
                 kvp("training_tokens", std::int64_t{0}),
                 kvp("expedition_letter_stage", std::int64_t{0}),
                 kvp("training_token_equipped", false),
+                kvp("star_chart_rubbing_equipped", false),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }
@@ -1985,7 +2002,15 @@ std::optional<RealmCharacter> MongoPlayerDataStore::update_expedition_letter(
 std::optional<RealmCharacter> MongoPlayerDataStore::set_training_token_equipped(
     std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
     bool equipped) {
-    return impl_->set_training_token_equipped(account_id, realm_id, character_id, equipped);
+    return impl_->set_accessory_equipped(account_id, realm_id, character_id,
+                                         Accessory::TrainingToken, equipped);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::set_star_chart_rubbing_equipped(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool equipped) {
+    return impl_->set_accessory_equipped(account_id, realm_id, character_id,
+                                         Accessory::StarChartRubbing, equipped);
 }
 
 std::optional<TrainingWriteResult> MongoPlayerDataStore::record_training(

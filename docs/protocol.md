@@ -70,6 +70,8 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1414 | C2S | `PartyCommand` |
 | 1415 | S2C | `PartyState`，指令应答 |
 | 1416 | S2C | `PartyChanged`，使用 `PartyState` 载荷推送，`request_id = 0` |
+| 1417 | C2S | `SetStarChartRubbingEquipped` |
+| 1418 | S2C | `StarChartRubbingEquipmentResult` |
 | 1501 | C2S | `EnterScene`（已接线） |
 | 1502 | S2C | `SceneCommandResult` |
 | 1503 | C2S | `MoveInScene`（已接线） |
@@ -89,7 +91,7 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1803 | Chat→Realm | `ChatInternalPush`（仅内部线，C2独立监听） |
 | 1999 | S2C | `EdgeError` |
 
-1101–1305 定义在 `edge/v1/edge.proto`，1401–1416 定义在 `realm/v1/realm.proto`。两者共用
+1101–1305 定义在 `edge/v1/edge.proto`，1401–1418 定义在 `realm/v1/realm.proto`。两者共用
 `common/v1/Envelope`（协议版本不变）与 1999 `EdgeError`。
 
 已退役的 ID（1001、1002、1101、1102、1103、1104、1201、1202）永久作废、不得复用：
@@ -148,6 +150,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `Train{seq}` | `TrainResult{character_id, exp, level, seq, replayed, training_tokens}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
 | `ExpeditionLetterRequest{action}` | `ExpeditionLetterResult{character}` | 仅游戏中。1 为领取，2 为交付。Realm 要求角色已在目标 NPC 的分片内激活，且确认位置距其最多两格（曼哈顿距离）。 |
 | `SetTrainingTokenEquipped{equipped}` | `TrainingTokenEquipmentResult{character}` | 仅游戏中。显式传 `true` 穿戴训练徽记，传 `false` 摘下。穿戴要求当前角色至少持有一枚，重复设置同一状态仍返回当前摘要。 |
+| `SetStarChartRubbingEquipped{equipped}` | `StarChartRubbingEquipmentResult{character}` | 仅游戏中。显式传 `true` 佩戴已取得的拓片，传 `false` 摘下。重复设置返回当前角色摘要。 |
 
 `PartyCommand` 仅在选角后受理。双方先各发一次 `GET` 读取当前状态并订阅推送。`INVITE` 只携带非零的 `target_character_id`，目标须为本 Realm 上另一名已订阅、未参与邀请或队伍的在线角色。受邀者可 `ACCEPT` 或 `DECLINE`，邀请者可 `CANCEL`，成队后任一方可 `LEAVE`。这四种操作只携带当前非零的 `relation_id`。`GET` 不带目标或关系号。编号在线格式中为 uint64。
 
@@ -155,7 +158,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 
 `PartyState.peer_shard_id`（字段 5，uint64）表示队友已激活的场景分片。只有 `GROUPED` 可以携带非零值。分片暂时无法确认时字段为 0，旧版本未发送该字段时也按 0 处理。Realm 以当前队伍关系号向另一名成员推送场景变化；同一分片内移动沿用已有的场景同步。
 
-`CharacterSummary.training_token_equipped`（字段 7）返回当前佩戴状态，早期摘要中缺省为 `false`。
+`CharacterSummary.training_token_equipped`（字段 7）和 `star_chart_rubbing_equipped`（字段 8）分别表示训练徽记和星图拓片的佩戴状态。缺省值均为 `false`。角色一次只佩戴一件。佩戴会替换原饰品，摘下指定物品会保留另一件的状态。
 
 `CharacterSummary.expedition_letter_stage`（字段 6）在创建、列表、选角和送信确认中表示未领取（0）、携信（1）或已交付（2）。旧版摘要缺省为 0。同一角色在正确地点重复提交已完成的动作，返回当前阶段。处于阶段 1 的背包中有一封营地书信，阶段 2 的背包中有一张星图拓片。
 
@@ -180,7 +183,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `3009` | 训练序号非法（既不是 `training_seq + 1` 也不是 `training_seq`） |
 | `3010` | 玩家数据源不可用，或训练规则执行出错；持久提交结果可能不确定，不能据此认定未生效。训练按原序号重试，建角先按原名字查询已提交角色 |
 | `3011` | 送信动作无效、角色尚未携信就要求交付，或角色没有可用于与目标 NPC 交互的确认位置 |
-| `3012` | 穿戴请求缺少目标状态，或角色没有可佩戴的训练徽记 |
+| `3012` | 穿戴请求缺少目标状态，或角色尚未获得指定饰品 |
 | `3013` | 组队动作或字段无效、目标当前无法组队、关系号已过期，或当前角色无权执行该动作 |
 | `429` | 本会话排队请求过多或 Realm 数据访问满载，带 `retry_after_seconds`，请求未执行 |
 

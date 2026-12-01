@@ -45,6 +45,10 @@ public:
         bool, client::TimePoint) override {
         return {};
     }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> set_star_chart_rubbing_equipped(
+        bool, client::TimePoint) override {
+        return {};
+    }
 
 private:
     bool closed_{false};

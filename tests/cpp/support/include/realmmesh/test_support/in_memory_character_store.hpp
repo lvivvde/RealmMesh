@@ -144,16 +144,23 @@ public:
     [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool equipped) override {
-        std::unique_lock lock(mutex_);
-        enter(lock);
-        const auto found = characters_.find(character_id);
-        if (found == characters_.end() || found->second.account_id != account_id ||
-            found->second.realm_id != realm_id) return std::nullopt;
-        auto& character = found->second.character;
-        if (!equipped || character.training_tokens > 0) {
-            character.training_token_equipped = equipped;
-        }
-        return character;
+        return update_accessory(account_id, realm_id, character_id,
+            [equipped](RealmCharacter& character) {
+                if (equipped && character.training_tokens == 0) return;
+                character.training_token_equipped = equipped;
+                if (equipped) character.star_chart_rubbing_equipped = false;
+            });
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> set_star_chart_rubbing_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool equipped) override {
+        return update_accessory(account_id, realm_id, character_id,
+            [equipped](RealmCharacter& character) {
+                if (equipped && character.expedition_letter_stage != 2) return;
+                character.star_chart_rubbing_equipped = equipped;
+                if (equipped) character.training_token_equipped = false;
+            });
     }
 
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
@@ -178,6 +185,19 @@ public:
     }
 
 private:
+    template <typename Update>
+    std::optional<RealmCharacter> update_accessory(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        Update update) {
+        std::unique_lock lock(mutex_);
+        enter(lock);
+        const auto found = characters_.find(character_id);
+        if (found == characters_.end() || found->second.account_id != account_id ||
+            found->second.realm_id != realm_id) return std::nullopt;
+        update(found->second.character);
+        return found->second.character;
+    }
+
     void enter(std::unique_lock<std::mutex>& lock) const {
         ++calls_;
         gate_.wait(lock, [this] { return gate_open_; });

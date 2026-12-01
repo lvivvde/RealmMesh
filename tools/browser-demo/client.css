@@ -475,7 +475,18 @@ kbd {
 }
 #equippedAccessory {
   margin-left: 3px;
-  font-weight: 500;
+  border: 0;
+  padding: 2px 3px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+#equippedAccessory:enabled:hover {
+  text-decoration: underline;
+}
+#equippedAccessory:disabled {
+  opacity: 1;
+  cursor: default;
 }
 #equippedAccessory[data-equipped="true"], .rank-accessory {
   color: #efd097;
@@ -483,6 +494,9 @@ kbd {
 #equippedAccessory[data-equipped="true"]::before {
   content: "✥";
   margin-right: 4px;
+}
+#equippedAccessory[data-item-id="star_chart_rubbing"]::before {
+  content: "✧";
 }
 .rank-accessory {
   flex: none;

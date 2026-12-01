@@ -30,6 +30,7 @@ TEST(RealmProtocolTest, CharacterListRoundTripsItemsAndLastSelected) {
     EXPECT_EQ(decoded->characters(0).exp(), 30U);
     EXPECT_EQ(decoded->characters(0).training_tokens(), 0U);
     EXPECT_FALSE(decoded->characters(0).training_token_equipped());
+    EXPECT_FALSE(decoded->characters(0).star_chart_rubbing_equipped());
     EXPECT_EQ(decoded->last_selected_character_id(), 7U);
 }
 
@@ -74,6 +75,36 @@ TEST(RealmProtocolTest, EquipmentRequestDistinguishesExplicitRemovalFromMissingS
     EXPECT_TRUE(removal->has_equipped());
     EXPECT_FALSE(removal->equipped());
     EXPECT_FALSE(decode_training_token_equipment_result(wire));
+}
+
+TEST(RealmProtocolTest, RubbingEquipmentUsesDistinctIdsAndPreservesExplicitFalse) {
+    SetStarChartRubbingEquipped request;
+    const auto absent = decode_set_star_chart_rubbing_equipped(encode(request, 4));
+    ASSERT_TRUE(absent);
+    EXPECT_FALSE(absent->has_equipped());
+
+    request.set_equipped(false);
+    const auto removal = encode(request, 5);
+    EXPECT_EQ(realm_message_id(removal), RealmMessageId::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED);
+    EXPECT_EQ(realm_request_id(removal), 5U);
+    const auto decoded = decode_set_star_chart_rubbing_equipped(removal);
+    ASSERT_TRUE(decoded && decoded->has_equipped());
+    EXPECT_FALSE(decoded->equipped());
+    EXPECT_FALSE(decode_set_training_token_equipped(removal));
+    EXPECT_FALSE(decode_set_star_chart_rubbing_equipped(encode(SetTrainingTokenEquipped{}, 5)));
+
+    StarChartRubbingEquipmentResult result;
+    auto* character = result.mutable_character();
+    character->set_expedition_letter_stage(2);
+    character->set_star_chart_rubbing_equipped(true);
+    const auto response = encode(result, 6);
+    EXPECT_EQ(realm_message_id(response), RealmMessageId::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT);
+    EXPECT_EQ(realm_request_id(response), 6U);
+    EXPECT_FALSE(decode_training_token_equipment_result(response));
+    const auto confirmed = decode_star_chart_rubbing_equipment_result(response);
+    ASSERT_TRUE(confirmed && confirmed->has_character());
+    EXPECT_TRUE(confirmed->character().star_chart_rubbing_equipped());
+    EXPECT_FALSE(confirmed->character().training_token_equipped());
 }
 
 TEST(RealmProtocolTest, PartyCommandsPreserveTargetAndRelationIds) {
