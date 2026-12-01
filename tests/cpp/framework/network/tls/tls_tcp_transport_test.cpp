@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
@@ -135,6 +136,30 @@ void read_all(SSL* ssl, std::span<std::byte> bytes) {
     }
 }
 
+void expect_server_tcp_no_delay(int client_socket) {
+    sockaddr_in client{};
+    socklen_t size = sizeof(client);
+    ASSERT_EQ(::getsockname(client_socket, reinterpret_cast<sockaddr*>(&client), &size), 0);
+
+    // 测试双方在同一进程。用客户端实际地址找服务端连接，生产传输无需公开 fd。
+    for (const auto& entry : std::filesystem::directory_iterator("/dev/fd")) {
+        const int fd = std::stoi(entry.path().filename().string());
+        sockaddr_in peer{};
+        size = sizeof(peer);
+        if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size) != 0 ||
+            peer.sin_family != AF_INET || peer.sin_port != client.sin_port ||
+            peer.sin_addr.s_addr != client.sin_addr.s_addr) {
+            continue;
+        }
+        int no_delay = 0;
+        size = sizeof(no_delay);
+        ASSERT_EQ(::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, &size), 0);
+        EXPECT_EQ(no_delay, 1);
+        return;
+    }
+    FAIL() << "accepted TLS connection not found";
+}
+
 TEST(TlsTcpTransportTest, NegotiatesTls13AndAlpnBeforeExchangingFrames) {
     TemporaryLogFile log_file;
     observability::LoggerConfig logger_config;
@@ -249,6 +274,7 @@ TEST(TlsTcpTransportTest, NegotiatesTls13AndAlpnBeforeExchangingFrames) {
     server.join();
     EXPECT_TRUE(received.load());
     ASSERT_NE(session_id.load(), invalid_session_id);
+    expect_server_tcp_no_delay(socket.get());
     ASSERT_TRUE(transport.close(session_id.load()));
     ASSERT_TRUE(logger.flush(std::chrono::seconds(2)));
 

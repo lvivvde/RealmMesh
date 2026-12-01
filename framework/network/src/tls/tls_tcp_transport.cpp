@@ -2,6 +2,10 @@
 
 #include "realmmesh/observability/logger.hpp"
 
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <cerrno>
 #include <stdexcept>
 #include <utility>
 #include <unordered_set>
@@ -146,6 +150,16 @@ void TlsTcpTransport::accept_connections() {
         }
         if (connections_.size() >= config_.max_sessions) {
             continue;
+        }
+        // 相邻的回复和推送各自写为一个 TLS 记录；后一个应能在前一个获 ACK 前发出。
+        const int no_delay = 1;
+        if (::setsockopt(socket->native_handle(), IPPROTO_TCP, TCP_NODELAY,
+                         &no_delay, sizeof(no_delay)) != 0 && logger_ != nullptr) {
+            const int error = errno;
+            static_cast<void>(logger_->warn(
+                "tcp_nodelay_failed", "tls transport using default TCP buffering",
+                {observability::field("transport_name", config_.name),
+                 observability::field("errno", error)}));
         }
         const EventLoopHandle handle =
             to_event_loop_handle(socket->native_handle());

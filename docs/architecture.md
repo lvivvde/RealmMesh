@@ -219,6 +219,7 @@ Scene 首版的设计由 Scene 判定移动、Realm 条件持久写入 MongoDB �
 场景记录；暂不引入 Redis，理由及对 ADR-0011 的修订见
 [ADR-0015](adr/0015-scene-confirmed-location-and-binding.md)。Realm 与 Scene 的内部链路
 使用独立 TLS/TCP 监听、双向服务身份校验及 `realmmesh-scene/1`；客户端继续只连 Realm。
+长度帧 TLS/TCP 服务端在接入连接时启用 `TCP_NODELAY`，使连续写出的短回复和推送可以在前一段收到 TCP 确认之前发出。
 
 六种已注册服务身份（含 `chat`）都应能独立进程部署和扩容，
 开发环境可同机合并运行。账号、角色和落点的持久数据由对应业务边界持有并复用存储接口，
