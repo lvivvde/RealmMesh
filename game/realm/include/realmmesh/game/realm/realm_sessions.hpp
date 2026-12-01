@@ -155,6 +155,7 @@ private:
     struct PendingData {
         edge::EdgeConnectionId session;
         std::uint64_t account_id{0};
+        std::uint64_t equipment_character_id{0};
         Request request;
     };
 

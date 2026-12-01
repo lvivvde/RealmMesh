@@ -252,7 +252,7 @@ Edge Connection 的唯一 primary transport 与阶段(pending/established);网�
 `game::realm::RealmSessions`(#93)。Realm Session 单向经历选角 → 游戏中两个阶段:
 选角阶段只受理角色列表、创建与选择,选定后进入游戏中,可训练，并在启用相应服务后执行场景或聊天指令；角色业务阶段不符回
 `3003`,会话保留。在线表按账号唯一,同账号新会话入场时,旧会话收到
-`RealmSessionDisplaced`(1409)后关闭,其在途写仍会落库、回包丢弃。
+`RealmSessionDisplaced`(1409)后关闭,其在途写仍会落库、回包丢弃。旧连接已有换装操作进入工作线程时，新连接选择同一角色须等该操作结束，再从 MongoDB 读取角色摘要。等待发生在该会话的请求队列里，其他账号和角色仍可选角。
 角色数据访问(`RealmCharacterStore`)在有界工作者上执行,不阻塞 Realm 帧,同一会话的
 请求按到达顺序逐个处理;工作者在途数或单会话未决数达上限回 `429` 加
 `retry_after_seconds`,数据源故障或训练规则运行时出错回 `3010`,会话都保留。训练规则是 Lua 脚本

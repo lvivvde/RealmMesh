@@ -10,6 +10,7 @@
 #include "realmmesh/game/realm/training_rule.hpp"
 #include "realmmesh/observability/logger.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <exception>
 #include <type_traits>
@@ -262,6 +263,10 @@ void RealmSessions::complete(std::size_t max_completions) {
         const auto found = sessions_.find(data.session);
         if (found == sessions_.end() ||
             found->second.account_id != data.account_id) {
+            if (data.equipment_character_id != 0) {
+                const auto current = online_.find(data.account_id);
+                if (current != online_.end()) process_next(current->second, sessions_.at(current->second));
+            }
             continue;
         }
         auto& session = found->second;
@@ -276,6 +281,13 @@ void RealmSessions::complete(std::size_t max_completions) {
 
 void RealmSessions::process_next(edge::EdgeConnectionId id, Session& session) {
     while (!session.busy && !session.waiting.empty()) {
+        // 顶替或断线不取消旧写。选中同一角色前等写完成，再由正常选角读取库中摘要。
+        const auto* select = std::get_if<SelectRequest>(&session.waiting.front().body);
+        if (select && select->character_id != 0 && session.phase == RealmSessionPhase::Selecting &&
+            std::ranges::any_of(pending_, [&](const auto& entry) {
+                return entry.second.account_id == session.account_id &&
+                       entry.second.equipment_character_id == select->character_id;
+            })) return;
         const auto request = std::move(session.waiting.front());
         session.waiting.pop_front();
         session.busy = guarded(
@@ -483,6 +495,8 @@ bool RealmSessions::submit(
                 PendingData{
                     .session = id,
                     .account_id = session.account_id,
+                    .equipment_character_id = std::holds_alternative<EquipmentRequest>(request.body)
+                        ? session.character->character_id : 0,
                     .request = request});
             return true;
         case concurrency::WorkSubmitResult::Full:

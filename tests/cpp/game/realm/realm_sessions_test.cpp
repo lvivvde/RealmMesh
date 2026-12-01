@@ -625,6 +625,68 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     EXPECT_EQ(for_session(first).size(), 3U);
 }
 
+TEST_F(RealmSessionsTest, ReplacementSelectSeesPriorEquipmentWriteAndReportsItToParty) {
+    RealmConfig config;
+    config.data_workers = 2;
+    auto& realm = sessions(config);
+    store_.add(account, {.character_id = 5, .name = "Ranger", .training_tokens = 1});
+    store_.add(43, {.character_id = 6, .name = "Scout"});
+    realm.enter(first, account);
+    common::SelectCharacter select;
+    select.set_character_id(5);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first)));
+
+    common::SetTrainingTokenEquipped equip;
+    equip.set_equipped(true);
+    store_.pause_next_call();
+    request(first, equip, 2);
+    if (!store_.wait_for_paused_call(5s)) {
+        store_.open_gate();
+        FAIL() << "equipment write did not enter the store";
+    }
+
+    realm.enter(second, account);
+    request(second, select, 3);
+    const EdgeConnectionId replacement{4};
+    realm.enter(replacement, account);
+    request(replacement, select, 4);
+    // 第一条写仍占一个 worker。另一账号选角已由另一个 worker 完成时，
+    // FIFO 中更早的同角色选角若越过旧写，此时就已读到了旧饰品。
+    const EdgeConnectionId peer{3};
+    realm.enter(peer, 43);
+    select.set_character_id(6);
+    request(peer, select, 5);
+    const auto healthy = common::decode_character_selected(reply(peer));
+    const bool selected_early = !for_session(replacement).empty();
+    store_.open_gate();
+    ASSERT_TRUE(healthy);
+    EXPECT_FALSE(selected_early);
+    const auto selected = common::decode_character_selected(reply(replacement));
+    ASSERT_TRUE(selected);
+    EXPECT_TRUE(selected->character().training_token_equipped());
+
+    common::PartyCommand party;
+    party.set_action(common::PartyCommand::GET);
+    request(peer, party, 6);
+    ASSERT_TRUE(common::decode_party_state(reply(peer, 2)));
+    request(replacement, party, 7);
+    ASSERT_TRUE(common::decode_party_state(reply(replacement, 2)));
+    party.set_action(common::PartyCommand::INVITE);
+    party.set_target_character_id(6);
+    request(replacement, party, 8);
+    const auto incoming = common::decode_party_changed(reply(peer, 3));
+    ASSERT_TRUE(incoming);
+    party.set_action(common::PartyCommand::ACCEPT);
+    party.clear_target_character_id();
+    party.set_relation_id(incoming->relation_id());
+    request(peer, party, 9);
+    const auto grouped = common::decode_party_state(reply(peer, 4));
+    ASSERT_TRUE(grouped);
+    EXPECT_EQ(grouped->peer_character_id(), 5U);
+    EXPECT_EQ(grouped->peer_accessory(), common::PartyState::TRAINING_TOKEN);
+}
+
 TEST_F(RealmSessionsTest, UnavailableDataKeepsSessionOpen) {
     auto& realm = sessions();
     realm.enter(first, account);

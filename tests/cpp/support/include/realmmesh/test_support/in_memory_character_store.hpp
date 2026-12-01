@@ -2,6 +2,7 @@
 
 #include "realmmesh/game/common/player_data_store.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -57,10 +58,20 @@ public:
         const std::scoped_lock lock(mutex_);
         gate_open_ = false;
     }
+    // 只暂停下一次存储访问，让另一工作线程处理后来的请求。
+    void pause_next_call() {
+        const std::scoped_lock lock(mutex_);
+        paused_call_ = calls_ + 1;
+    }
+    [[nodiscard]] bool wait_for_paused_call(std::chrono::milliseconds timeout) const {
+        std::unique_lock lock(mutex_);
+        return gate_.wait_for(lock, timeout, [this] { return paused_call_ && calls_ >= paused_call_; });
+    }
     void open_gate() {
         {
             const std::scoped_lock lock(mutex_);
             gate_open_ = true;
+            paused_call_ = 0;
         }
         gate_.notify_all();
     }
@@ -199,8 +210,9 @@ private:
     }
 
     void enter(std::unique_lock<std::mutex>& lock) const {
-        ++calls_;
-        gate_.wait(lock, [this] { return gate_open_; });
+        const int call = ++calls_;
+        if (call == paused_call_) gate_.notify_all();
+        gate_.wait(lock, [this, call] { return gate_open_ && call != paused_call_; });
         if (unavailable_) {
             throw PlayerDataError("player data unavailable");
         }
@@ -209,6 +221,7 @@ private:
     mutable std::mutex mutex_;
     mutable std::condition_variable gate_;
     mutable int calls_{0};
+    int paused_call_{0};
     bool gate_open_{true};
     bool unavailable_{false};
     std::uint64_t next_id_{9001};
