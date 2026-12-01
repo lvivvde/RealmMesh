@@ -149,6 +149,7 @@ private:
         .name = summary.name(),
         .exp = summary.exp(),
         .level = summary.level(),
+        .training_tokens = summary.training_tokens(),
     };
 }
 
@@ -465,6 +466,7 @@ public:
             .level = result->level(),
             .seq = result->seq(),
             .replayed = result->replayed(),
+            .training_tokens = result->training_tokens(),
         };
         return reply;
     }

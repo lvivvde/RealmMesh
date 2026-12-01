@@ -121,10 +121,67 @@ for (const id of ["map", "bag"]) el(id + "Btn").onclick = () => popup(id);
 document
   .querySelectorAll("[data-close]")
   .forEach((b) => (b.onclick = () => popup(b.dataset.close, false)));
-for (let i = 0; i < 18; i++) el("slots").append(document.createElement("span"));
+const bagSlots = Array.from({ length: 18 }, () => {
+  const slot = node("span", null, "bag-slot");
+  el("slots").append(slot);
+  return slot;
+});
+let bagSignature = "",
+  bagOwnerId = null,
+  selectedItem = null;
+function inspectItem(item) {
+  selectedItem = item?.id;
+  el("bagDetail").hidden = !item;
+  if (!item) return;
+  for (const button of el("slots").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", button.dataset.itemId === item.id);
+  }
+  el("itemName").textContent = item.name;
+  el("itemCount").textContent = "持有 " + item.quantity + " 枚";
+  el("itemPurpose").textContent =
+    item.id === "training_token"
+      ? "在松风营地或星落遗迹完成教官训练后获得的纪念徽记。"
+      : "";
+}
+function showInventory(character) {
+  const inventory = character?.inventory ?? [];
+  const owner = character?.id ?? null;
+  const signature = JSON.stringify([owner, inventory]);
+  if (bagSignature === signature) return;
+  bagSignature = signature;
+  if (bagOwnerId !== owner) selectedItem = null;
+  bagOwnerId = owner;
+  el("bagOwner").textContent = character?.name ?? "";
+  el("bagUsage").textContent =
+    inventory.length + " / " + bagSlots.length + " 格";
+  el("bagEmpty").hidden = inventory.length > 0;
+  const focused = document.activeElement?.dataset?.itemId;
+  for (const [i, slot] of bagSlots.entries()) {
+    const item = inventory[i];
+    slot.replaceChildren();
+    if (!item) continue;
+    const button = node("button", null, "bag-item");
+    button.dataset.itemId = item.id;
+    button.setAttribute("aria-label", item.name + "，数量 " + item.quantity);
+    const icon = node(
+      "i",
+      null,
+      item.id === "training_token" ? "token-medal" : "generic-item",
+    );
+    icon.setAttribute("aria-hidden", "true");
+    button.append(icon, node("b", "×" + item.quantity, "item-quantity"));
+    button.onclick = () => inspectItem(item);
+    slot.append(button);
+    if (item.id === focused) button.focus({ preventScroll: true });
+  }
+  inspectItem(
+    inventory.find((item) => item.id === selectedItem) ?? inventory[0],
+  );
+}
 el("leaveBtn").onclick = () => {
   cancelMovement();
   pause();
+  showInventory(null);
   playing = false;
   snapshot = null;
   me = null;
@@ -300,6 +357,7 @@ function showMap(msg) {
 }
 function update(msg) {
   const previous = snapshot?.adventure?.sceneId;
+  const previousCharacter = snapshot?.character;
   snapshot = msg;
   me = msg.members.find((m) => m.id === msg.self);
   const info = msg.adventure,
@@ -317,6 +375,7 @@ function update(msg) {
     message("已抵达" + place + "。");
   }
   if (msg.character) {
+    showInventory(msg.character);
     el("hero").textContent = msg.character.name;
     el("level").textContent = "等级 " + msg.character.level;
     el("exp").textContent = "经验 " + msg.character.exp;
@@ -329,7 +388,14 @@ function update(msg) {
   showRanks(msg);
   showMap(msg);
   draw(msg, el("hero").textContent);
-  if (msg.dialogue) message(msg.dialogue);
+  if (msg.dialogue) {
+    let feedback = msg.dialogue;
+    if (previousCharacter && previousCharacter.id === msg.character?.id) {
+      const gained = msg.character.exp - previousCharacter.exp;
+      if (gained > 0) feedback += " 经验 +" + gained + "。";
+    }
+    message(feedback);
+  }
 }
 function connect(rejoin = false) {
   sceneHintPending = false;

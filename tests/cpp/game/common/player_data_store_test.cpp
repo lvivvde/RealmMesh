@@ -635,6 +635,7 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     EXPECT_TRUE(first->committed);
     EXPECT_EQ(first->character.exp, 10U);
     EXPECT_EQ(first->character.last_training_seq, 1U);
+    EXPECT_EQ(first->character.training_tokens, 1U);
     EXPECT_EQ(stored_character_field(id, "revision"), "2");
 
     // 同一 seq 再写一次:条件不满足,不改状态,返回当前已确认状态。
@@ -644,11 +645,13 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     EXPECT_FALSE(again->committed);
     EXPECT_EQ(again->character.exp, 10U);
     EXPECT_EQ(again->character.last_training_seq, 1U);
+    EXPECT_EQ(again->character.training_tokens, 1U);
 
     const auto skipped = store.record_training(TrainingWrite{
         .account_id = 42, .realm_id = 1, .character_id = id, .seq = 3, .exp = 20});
     ASSERT_TRUE(skipped.has_value());
     EXPECT_FALSE(skipped->committed);
+    EXPECT_EQ(skipped->character.training_tokens, 1U);
     EXPECT_EQ(stored_character_field(id, "revision"), "2");
 
     EXPECT_FALSE(store
@@ -659,6 +662,17 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
                          .seq = 2,
                          .exp = 20})
                      .has_value());
+    // 同一训练序号由两个连接同时提交，两个调用都应看到同一份奖励。
+    auto other = open_store();
+    TrainingWrite next{.account_id = 42, .realm_id = 1, .character_id = id,
+                       .seq = 2, .exp = 20};
+    auto pending = std::async(std::launch::async, [&] { return other.record_training(next); });
+    const auto left = store.record_training(next);
+    const auto right = pending.get();
+    ASSERT_TRUE(left && right);
+    EXPECT_NE(left->committed, right->committed);
+    EXPECT_EQ(left->character.training_tokens, 2U);
+    EXPECT_EQ(right->character.training_tokens, 2U);
 }
 
 /// schema 1 的角色没有经验与训练序号;打开 v2 存储时补 0 并升级标记。
@@ -678,6 +692,7 @@ TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
     ASSERT_TRUE(veteran.has_value());
     EXPECT_EQ(veteran->exp, 0U);
     EXPECT_EQ(veteran->last_training_seq, 0U);
+    EXPECT_EQ(veteran->training_tokens, 0U);
     EXPECT_EQ(
         mongod_.eval(
             database_,
@@ -692,6 +707,9 @@ TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
                         .seq = 1,
                         .exp = 10})
                     ->committed);
+    const auto roster = open_store().list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_EQ(roster.characters.front().training_tokens, 1U);
 }
 
 TEST_F(PlayerDataStoreTest, RefusesSchemaNewerThanThisBinary) {

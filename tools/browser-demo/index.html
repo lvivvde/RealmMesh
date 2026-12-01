@@ -115,7 +115,9 @@
           </div>
           <nav class="game-nav" aria-label="角色工具">
             <button id="mapBtn" aria-expanded="false">地图</button
-            ><button id="bagBtn" aria-expanded="false">物品栏</button>
+            ><button id="bagBtn" aria-controls="bag" aria-expanded="false">
+              物品栏
+            </button>
             <button id="leaveBtn">切换角色</button>
           </nav>
         </div>
@@ -170,13 +172,22 @@
               <div class="map-key">金色 · 自己　蓝色 · 队友　白色 · NPC</div>
               <div id="destinations"></div>
             </section>
-            <section id="bag" class="popup" hidden>
+            <section id="bag" class="popup" aria-labelledby="bagTitle" hidden>
               <div class="panel-title">
-                <h2>随身物品</h2>
+                <h2 id="bagTitle">随身物品</h2>
                 <button data-close="bag" aria-label="关闭物品栏">×</button>
               </div>
-              <div id="slots"></div>
-              <p class="muted">行囊为空</p>
+              <div class="bag-summary">
+                <b id="bagOwner"></b><small id="bagUsage"></small>
+              </div>
+              <div id="slots" aria-label="随身物品格"></div>
+              <p class="bag-empty" id="bagEmpty">
+                行囊为空。完成一次教官训练，可获得训练徽记。
+              </p>
+              <div id="bagDetail" hidden>
+                <div><strong id="itemName"></strong><b id="itemCount"></b></div>
+                <p id="itemPurpose"></p>
+              </div>
             </section>
           </div>
           <aside class="sidebar">

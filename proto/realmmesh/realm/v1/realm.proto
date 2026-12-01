@@ -31,6 +31,8 @@ message CharacterSummary {
   string name = 2;
   uint64 exp = 3;
   uint32 level = 4;
+  // 已持久化的训练徽记总数，早期角色与早期服务端回包缺省为 0。
+  uint64 training_tokens = 5;
 }
 
 message ListCharacters {}
@@ -70,6 +72,8 @@ message TrainResult {
   uint64 seq = 4;
   // seq 等于已确认序号时为 true:未重复执行规则,只回当前状态。
   bool replayed = 5;
+  // 本次确认后的总数；幂等重放返回相同数量。
+  uint64 training_tokens = 6;
 }
 
 message RealmSessionDisplaced {}

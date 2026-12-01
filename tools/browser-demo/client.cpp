@@ -38,8 +38,14 @@ T checked(client::RealmReply<T> reply) {
 }
 
 Json render_character(const client::RealmCharacterView& character) {
+    auto inventory = Json::array();
+    if (character.training_tokens != 0) {
+        inventory.push_back({{"id", "training_token"}, {"name", "训练徽记"},
+                             {"quantity", character.training_tokens}});
+    }
     return {{"id", std::to_string(character.character_id)}, {"name", character.name},
-            {"level", character.level}, {"exp", character.exp}};
+            {"level", character.level}, {"exp", character.exp},
+            {"inventory", std::move(inventory)}};
 }
 
 std::uint64_t character_id(const std::string& text) {
@@ -197,15 +203,19 @@ int main(int argc, char** argv) {
                     if (op == "interact") {
                         const auto& npc = catalog.interact(position.shard_id(),
                             position.x(), position.y(), req.at("npcId").get<std::string>());
+                        std::string dialogue = npc.name + "：" + npc.dialogue;
                         if (npc.action == adventure::NpcAction::train) {
                             const auto result = checked(session->train(selected->training_seq + 1, deadline));
                             selected->training_seq = result.seq;
                             selected->character.level = result.level;
                             selected->character.exp = result.exp;
+                            selected->character.training_tokens = result.training_tokens;
+                            if (!result.replayed && result.training_tokens > 0)
+                                dialogue += " 获得训练徽记 ×1。";
                             trained = true;
                         }
                         destination = npc.destination;
-                        out["dialogue"] = npc.name + "：" + npc.dialogue;
+                        out["dialogue"] = std::move(dialogue);
                     } else {
                         if (!req.at("sceneId").is_number_unsigned())
                             throw std::runtime_error("场景编号无效");
