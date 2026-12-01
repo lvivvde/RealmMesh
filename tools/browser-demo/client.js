@@ -51,7 +51,7 @@ function send(op, args = {}) {
   if (pendingOp || ws.readyState !== WebSocket.OPEN) return false;
   pendingOp = op;
   if (op === "equipment") showEquipmentAction();
-  if (op === "party") updatePartyControls();
+  updatePartyControls();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
     partyHintPending = false;
@@ -77,7 +77,7 @@ function act(op, args = {}) {
     const replaced = queued?.op;
     queued = { op, args };
     if (op === "equipment" || replaced === "equipment") showEquipmentAction();
-    if (op === "party" || replaced === "party") updatePartyControls();
+    updatePartyControls();
   }
 }
 function message(text, inviteId) {
@@ -434,9 +434,12 @@ function showRanks(msg) {
   el("ranks").replaceChildren(...rows);
 }
 function updatePartyControls() {
-  const busy = pendingOp === "party" || queued?.op === "party";
+  if (el("partyPanel").hidden) return;
+  const busy = [pendingOp, queued?.op].some(op => op === "party" || op === "meetParty");
   el("partyControls").disabled = !playing || busy;
   el("partyPending").hidden = !busy;
+  const meet = el("partyMeet");
+  if (meet) meet.disabled = Boolean(pendingOp || queued);
 }
 function showParty(msg) {
   const party = msg?.party;
@@ -457,6 +460,7 @@ function showParty(msg) {
   if (el("partyPanel").hidden) return;
   const {status, relationId, peerId, peerName, peerSceneId = "0"} = party;
   const members = [];
+  let meetDestination;
   if (status === "solo") {
     for (const m of msg.members) {
       if (m.id === msg.self) continue;
@@ -469,13 +473,19 @@ function showParty(msg) {
     if (scene) {
       const sameScene = scene.id === msg.adventure.sceneId;
       location = (sameScene ? "同场 · " : "异场 · ") + scene.name;
+      if (!sameScene && msg.adventure.sceneId > 0 &&
+          typeof relationId === "string" && /^[1-9]\d*$/.test(relationId))
+        meetDestination = scene.name;
     } else if (peerSceneId !== "0") {
       location = "场景 #" + peerSceneId;
     }
     members.push([msg.self, msg.character.name], [peerId, peerName, location]);
   }
-  const key = JSON.stringify([party, members]);
-  if (key === partyKey) return;
+  const key = JSON.stringify([party, members, meetDestination]);
+  if (key === partyKey) {
+    updatePartyControls();
+    return;
+  }
   partyKey = key;
   el("partyPanel").dataset.status = status;
   el("partyTitle").textContent = status === "solo" ? "附近玩家" :
@@ -513,6 +523,18 @@ function showParty(msg) {
   actions.replaceChildren();
   if (status === "incoming") actions.append(actionButton("accept", "接受"), actionButton("decline", "拒绝"));
   if (status === "outgoing") actions.append(actionButton("cancel", "撤回邀请"));
+  if (meetDestination) {
+    const meet = node("button", "前往会合");
+    meet.type = "button";
+    meet.id = "partyMeet";
+    meet.dataset.partyAction = "meet";
+    meet.setAttribute("aria-label", "前往" + meetDestination + "与" + peerName + "会合");
+    meet.onclick = () => {
+      cancelMovement();
+      act("meetParty", {relationId, peerSceneId});
+    };
+    actions.append(meet);
+  }
   if (status === "grouped") actions.append(actionButton("leave", "离开队伍"));
   updatePartyControls();
 }
@@ -690,8 +712,9 @@ function connect(rejoin = false) {
         message(msg.character.trainingTokenEquipped ? "已佩戴训练徽记。" : "已摘下训练徽记。");
       }
     }
-    if (repliedOp === "party") updatePartyControls();
+    updatePartyControls();
     peersBeforeHint = null;
+    if (repliedOp === "meetParty" && msg.error && send("state")) return;
     if (queued) {
       const { op, args } = queued;
       queued = null;

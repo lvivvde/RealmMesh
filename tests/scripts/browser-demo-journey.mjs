@@ -257,18 +257,33 @@ try {
   assert.equal(visible, false, '玩家转场后应退出原分片');
   assert.equal((await observeParty(b, 'grouped', '2')).relationId, offer.relationId);
   assert.equal((await witness('state')).party.status, 'solo');
+  const toAlpha = {relationId:offer.relationId, peerSceneId:'2'};
+  await assert.rejects(() => witness('meetParty', toAlpha), /队伍|组队|队友|会合/);
+  assert.equal((await witness('state')).adventure.sceneId, 1);
+  await assert.rejects(() => b('meetParty', {...toAlpha, relationId:legacyOffer.relationId}),
+                       /队伍|组队|队友|会合/);
+  await observe(b,beta,0,1);
   const beforeOtherShardMove = b.wakeupCount();
   await a('move',{dir:'right'});
   await b('state');
   assert.equal(b.wakeupCount(), beforeOtherShardMove, '跨分片移动不可唤醒原分片玩家');
   assert.equal(spectator.wakeupCount(), 0);
-  assert.equal((await a('travel',{sceneId:1})).adventure.sceneId, 1);
+  const reunited = await a('meetParty', {relationId:offer.relationId, peerSceneId:'1'});
+  assert.equal(reunited.adventure.sceneId, 1);
+  assert.equal(reunited.party.relationId, offer.relationId);
   await b.expectWake(beforeOtherShardMove);
+  await observe(b,alpha,0,0);
   await observeParty(b, 'grouped', '1');
+  // Alpha 已离开遗迹；此前显示的分片 2 不能让 Beta 再次离开营地。
+  await assert.rejects(() => b('meetParty', toAlpha), /队友|场景|会合/);
+  assert.equal((await b('state')).adventure.sceneId, 1);
+  await observe(b,beta,0,1);
   const beforeDisconnect = b.wakeupCount();
   clients[0].terminate();
   await b.expectWake(beforeDisconnect);
   assert.equal((await observeParty(b, 'solo')).relationId, '0');
+  await assert.rejects(() => b('meetParty', toAlpha), /队伍|组队|队友|会合/);
+  assert.equal((await b('state')).adventure.sceneId, 1);
   await witness.disconnect();
   const returning = await connect();
   const roster = await returning('login',registration);
@@ -375,11 +390,35 @@ async function checkHintBudget(browser, frame) {
     assert.doesNotMatch(await feedback.textContent(), /邀请你组队|可在「队伍」中回应/);
     await page.evaluate(() => document.getElementById('partyTab').click());
     const location = page.locator('#partyMembers .party-peer-scene');
+    const meet = page.locator('[data-party-action="meet"]');
     assert.equal(await location.textContent(), '场景待确认');
+    assert.equal(await meet.count(), 0);
     const unlisted = '9007199254740993';
     await deliver({...frame, party:{...grouped, peerSceneId:unlisted}});
     assert.equal(await location.getAttribute('data-scene-id'), unlisted);
     assert.equal(await location.textContent(), '场景 #' + unlisted);
+    assert.equal(await meet.count(), 0);
+
+    const home = frame.adventure.scenes.find(scene => scene.id === frame.adventure.sceneId);
+    const away = frame.adventure.scenes.find(scene => scene.id !== home.id);
+    const relationId = '9007199254740995';
+    const party = {...grouped, relationId, peerSceneId:String(away.id)};
+    await deliver({...frame, party});
+    assert.equal(await meet.isEnabled(), true);
+    await meet.evaluate(button => button.click());
+    assert.deepEqual(await requests(), [{op:'meetParty', relationId, peerSceneId:String(away.id)}]);
+    const error = '队友已切换场景，请重新确认。';
+    await deliver({error});
+    assert.equal(await feedback.textContent(), error);
+    assert.deepEqual(await requests(), [{op:'state'}], '会合失败后立即读取最新场景与队伍');
+    assert.equal(await meet.isDisabled(), true);
+    await meet.evaluate(button => button.click());
+    await page.clock.runFor(200);
+    assert.deepEqual(await requests(), [], '刷新在途时不会再次会合或重复查询');
+    await deliver({...frame, party:{...party, peerSceneId:String(home.id)}});
+    assert.equal(await location.textContent(), '同场 · ' + home.name);
+    assert.equal(await meet.count(), 0);
+    assert.deepEqual(await requests(), []);
     await deliver(frame);
     assert.equal(await location.count(), 0);
 
@@ -421,7 +460,7 @@ async function runBrowserJourney() {
       const errors = [];
       page.on('pageerror', err => errors.push(err.message));
       let latest;
-      const steps=[];
+      const steps=[], meetings=[];
       const reads = {ordinary:0, hinted:0};
       page.on('websocket', socket => {
         let receivedHint = false;
@@ -435,6 +474,7 @@ async function runBrowserJourney() {
             receivedHint = false;
           } else if (action.op === 'state') reads.ordinary++;
           if(action.op==='move')steps.push(action);
+          if(action.op==='meetParty')meetings.push(action);
         });
         socket.on('framereceived', frame => {
           const value = JSON.parse(frame.payload.toString());
@@ -448,7 +488,7 @@ async function runBrowserJourney() {
       await page.getByRole('button', {name:'登录营地'}).click();
       await page.getByRole('button', {name}).click();
       await page.locator('#world').waitFor({state:'visible'});
-      return {page, state:()=>latest, errors, steps, reads};
+      return {page, state:()=>latest, errors, steps, reads, meetings};
     };
     const a = await joinPage('camp_guest', 'camp-password', 'SceneAlpha');
     await a.page.getByRole('button',{name:'物品栏'}).click();
@@ -475,23 +515,31 @@ async function runBrowserJourney() {
     }
     const peerScene = (viewer, peer) => viewer.page.locator(
       `#partyMembers [data-character-id="${peer.state().self}"] .party-peer-scene`);
+    const meet = viewer => viewer.page.locator('[data-party-action="meet"]');
     for (const [viewer,peer] of [[a,b],[b,a]]) {
       await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
+      assert.equal(await meet(viewer).count(), 0);
     }
     const map = a.page.locator('#map');
     if (!(await map.isVisible())) await a.page.getByRole('button',{name:'地图'}).click();
     await map.getByRole('button',{name:'传送至星落遗迹'}).click();
     await peerScene(b, a).filter({hasText:'异场 · 星落遗迹'}).waitFor();
     await peerScene(a, b).filter({hasText:'异场 · 松风营地'}).waitFor();
-    await a.page.getByRole('button',{name:'地图'}).click();
-    await map.getByRole('button',{name:'传送至松风营地'}).click();
+    const relationId = a.state().party.relationId;
+    await meet(a).click();
+    await waitUntil(() => a.state().adventure.sceneId === 1 &&
+      b.state().members.some(member => member.id === a.state().self && member.x === 0 && member.y === 0));
+    assert.deepEqual(a.meetings, [{op:'meetParty', relationId, peerSceneId:'1'}]);
     for (const [viewer,peer] of [[a,b],[b,a]]) {
       await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
+      assert.equal(viewer.state().party.relationId, relationId);
+      assert.equal(await meet(viewer).count(), 0);
     }
     await a.page.locator('[data-party-action="leave"]').click();
     for (const participant of [a,b]) {
       await participant.page.locator('#partyPanel[data-status="solo"]').waitFor();
       assert.equal(await participant.page.locator('.party-peer-scene').count(), 0);
+      assert.equal(await meet(participant).count(), 0);
       await participant.page.locator('#npcTab').click();
     }
     async function waitUntil(predicate) {
