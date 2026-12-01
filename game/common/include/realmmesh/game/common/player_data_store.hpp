@@ -61,6 +61,7 @@ struct RealmCharacter final {
     std::uint64_t last_training_seq{0};
     std::uint64_t training_tokens{0};
     std::uint32_t expedition_letter_stage{0};
+    bool training_token_equipped{false};
 };
 
 /// Realm 经验榜的公开条目。同经验共享名次，下一名按已占席位计算。
@@ -69,6 +70,7 @@ struct ExperienceRanking final {
     std::uint64_t character_id;
     std::string name;
     std::uint64_t exp;
+    bool training_token_equipped{false};
 };
 
 /// 账号在某个 Realm 的角色列表,按创建先后排列。上次所选只在它属于本
@@ -132,6 +134,11 @@ public:
     [[nodiscard]] virtual std::optional<RealmCharacter> update_expedition_letter(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool deliver) = 0;
+    /// 佩戴至少需要一枚徽记，摘下不消耗徽记。条件不满足或重发时返回
+    /// 当前角色；角色不属于该账号与 Realm 时返回 nullopt。
+    [[nodiscard]] virtual std::optional<RealmCharacter> set_training_token_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool equipped) = 0;
     [[nodiscard]] virtual std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) = 0;
 };
@@ -222,6 +229,9 @@ public:
     [[nodiscard]] std::optional<RealmCharacter> update_expedition_letter(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool deliver) override;
+    [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool equipped) override;
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) override;
 

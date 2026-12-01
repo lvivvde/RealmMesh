@@ -142,6 +142,10 @@ public:
             bool, TimePoint) override {
             return {};
         }
+        [[nodiscard]] RealmReply<RealmCharacterView> set_training_token_equipped(
+            bool, TimePoint) override {
+            return {};
+        }
 
     private:
         int& closes_;

@@ -41,6 +41,10 @@ public:
         bool, client::TimePoint) override {
         return {};
     }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> set_training_token_equipped(
+        bool, client::TimePoint) override {
+        return {};
+    }
 
 private:
     bool closed_{false};

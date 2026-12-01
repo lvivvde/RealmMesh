@@ -141,6 +141,21 @@ public:
         return character;
     }
 
+    [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool equipped) override {
+        std::unique_lock lock(mutex_);
+        enter(lock);
+        const auto found = characters_.find(character_id);
+        if (found == characters_.end() || found->second.account_id != account_id ||
+            found->second.realm_id != realm_id) return std::nullopt;
+        auto& character = found->second.character;
+        if (!equipped || character.training_tokens > 0) {
+            character.training_token_equipped = equipped;
+        }
+        return character;
+    }
+
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) override {
         std::unique_lock lock(mutex_);

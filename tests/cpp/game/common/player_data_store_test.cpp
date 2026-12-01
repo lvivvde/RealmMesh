@@ -663,6 +663,71 @@ TEST_F(PlayerDataStoreTest, ExpeditionLetterAdvancesOncePerOwnedCharacter) {
     EXPECT_EQ(scout->expedition_letter_stage, 0U);
 }
 
+TEST_F(PlayerDataStoreTest, EquipsOwnedTrainingTokenAndPublishesCommittedState) {
+    provision_player(42, "player");
+    auto store = open_store();
+    auto reader = open_store();
+    store.provision_character({7001, 42, 1, "Veteran"});
+    // 旧角色可能同时缺少背包和佩戴字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},"
+        "{$unset:{training_tokens:1,training_token_equipped:1}})"));
+    const auto initial_board = reader.experience_leaderboard(1);
+    ASSERT_EQ(initial_board.size(), 1U);
+    EXPECT_FALSE(initial_board.front().training_token_equipped);
+    const auto denied = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(denied);
+    EXPECT_FALSE(denied->training_token_equipped);
+    EXPECT_EQ(denied->training_tokens, 0U);
+    const auto empty_slot = store.set_training_token_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(empty_slot);
+    EXPECT_FALSE(empty_slot->training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "1");
+
+    const auto first = store.record_training({42, 1, 7001, 1, 10});
+    ASSERT_TRUE(first && first->committed);
+    auto training = std::async(std::launch::async, [&] {
+        return reader.record_training({42, 1, 7001, 2, 20});
+    });
+    auto quest = std::async(std::launch::async, [&] {
+        return reader.update_expedition_letter(42, 1, 7001, false);
+    });
+    const auto equipped = store.set_training_token_equipped(42, 1, 7001, true);
+    const auto trained = training.get();
+    const auto accepted = quest.get();
+    ASSERT_TRUE(equipped && equipped->training_token_equipped);
+    ASSERT_TRUE(trained && trained->committed);
+    ASSERT_TRUE(accepted && accepted->expedition_letter_stage == 1U);
+    EXPECT_FALSE(store.set_training_token_equipped(43, 1, 7001, false));
+    EXPECT_FALSE(store.set_training_token_equipped(42, 2, 7001, false));
+    const auto replay = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(replay && replay->training_token_equipped);
+    EXPECT_EQ(replay->training_tokens, 2U);
+    EXPECT_EQ(replay->exp, 20U);
+    EXPECT_EQ(replay->last_training_seq, 2U);
+    EXPECT_EQ(replay->expedition_letter_stage, 1U);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "5");
+
+    const auto roster = open_store().list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_TRUE(roster.characters.front().training_token_equipped);
+    const auto board = reader.experience_leaderboard(1);
+    ASSERT_EQ(board.size(), 1U);
+    EXPECT_TRUE(board.front().training_token_equipped);
+    EXPECT_EQ(board.front().exp, 20U);
+    EXPECT_EQ(board.front().rank, 1U);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto removed = store.set_training_token_equipped(42, 1, 7001, false);
+        ASSERT_TRUE(removed);
+        EXPECT_FALSE(removed->training_token_equipped);
+        EXPECT_EQ(removed->training_tokens, 2U);
+    }
+    const auto final_board = reader.experience_leaderboard(1);
+    ASSERT_EQ(final_board.size(), 1U);
+    EXPECT_FALSE(final_board.front().training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+}
+
 TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     provision_player(42, "player");
     auto store = open_store();

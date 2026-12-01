@@ -68,7 +68,7 @@ flowchart LR
 
 | 范围 | 状态 |
 |---|---|
-| 浏览器 MMO 客户端：注册、选角、双场景实时移动与切换、NPC 交谈和训练、跨场景送信任务、角色背包与纪念物、Realm 角色经验榜 | 已实现，[本机启动与验收](docs/operations/browser-demo.md) |
+| 浏览器 MMO 客户端：注册、选角、双场景实时移动与切换、NPC 交谈和训练、跨场景送信任务、角色背包、训练徽记穿戴、公开展示饰品的 Realm 角色经验榜 | 已实现，[本机启动与验收](docs/operations/browser-demo.md) |
 | 传输基座：QUIC + TLS 1.3、客户端竞速与降级分类 | 已实现 |
 | 凭据编解码：极小 JSON（#37）、EdDSA JWT 与 JWKS（#38） | 已实现 |
 | HTTPS 服务边：有界 HTTP/1.1 解析与 TLS 传输（#39） | 已实现 |

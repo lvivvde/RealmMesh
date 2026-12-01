@@ -30,6 +30,7 @@ std::string realm_error(client::RealmCallStatus status, int code) {
     case edge_error_character_not_owned: return "此账号无法选择这个角色";
     case edge_error_realm_data_unavailable: return "角色数据暂时不可用，请稍后重试";
     case edge_error_expedition_letter_unavailable: return "请确认任务阶段，并走到对应的任务 NPC 身边";
+    case edge_error_equipment_unavailable: return "请先通过训练获得训练徽记";
     case edge_error_max_level: return "你已达到最高等级，可以继续探索场景";
     default: return "Realm 请求失败：" + std::to_string(code);
     }
@@ -55,6 +56,7 @@ Json render_character(const client::RealmCharacterView& character) {
     return {{"id", std::to_string(character.character_id)}, {"name", character.name},
             {"level", character.level}, {"exp", character.exp},
             {"expeditionLetterStage", character.expedition_letter_stage},
+            {"trainingTokenEquipped", character.training_token_equipped},
             {"inventory", std::move(inventory)}};
 }
 
@@ -87,7 +89,8 @@ public:
                 // 本演示登录的 Realm 编号为 1。
                 for (const auto& item : store().experience_leaderboard(1)) {
                     rows.push_back({{"rank", item.rank}, {"id", std::to_string(item.character_id)},
-                                    {"name", item.name}, {"exp", item.exp}});
+                                    {"name", item.name}, {"exp", item.exp},
+                                    {"trainingTokenEquipped", item.training_token_equipped}});
                 }
                 rows_ = std::move(rows);
                 available_ = true;
@@ -207,7 +210,16 @@ int main(int argc, char** argv) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
                 }
-                if (op == "quest") {
+                if (op == "equipment") {
+                    const auto equipped = req.find("equipped");
+                    if (equipped == req.end() || !equipped->is_boolean())
+                        throw std::runtime_error("装备操作需要布尔值 equipped");
+                    const auto result = checked(session->set_training_token_equipped(
+                        equipped->get<bool>(), deadline));
+                    if (result.character_id != selected->character.character_id)
+                        throw std::runtime_error("装备回包的角色不匹配，请重新登录");
+                    selected->character = result;
+                } else if (op == "quest") {
                     const auto action = req.at("action").get<std::string>();
                     if (action != "accept" && action != "deliver")
                         throw std::runtime_error("未知的任务操作");
@@ -321,7 +333,7 @@ int main(int argc, char** argv) {
                 out["self"] = self;
                 out["adventure"] = adventure::describe(catalog, pos.shard_id(), pos.x(), pos.y());
                 out["character"] = render_character(selected->character);
-                directory.include_leaderboard(out, trained || op == "select");
+                directory.include_leaderboard(out, trained || op == "select" || op == "equipment");
                 out["members"] = Json::array();
                 for (const auto& member : state.snapshot().members()) {
                     const auto id = std::to_string(member.character_id());

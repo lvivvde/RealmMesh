@@ -274,6 +274,56 @@ TEST_F(RealmSessionsTest, ExpeditionLetterRequiresAnExplicitActionAndSelectedCha
     EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_phase_mismatch);
 }
 
+TEST_F(RealmSessionsTest, TrainingTokenEquipmentRequiresASelectedCharacter) {
+    sessions().enter(first, account);
+    common::SetTrainingTokenEquipped equipment;
+    equipment.set_equipped(true);
+    request(first, equipment, 1);
+    EXPECT_EQ(error_code(reply(first)), common::edge_error_phase_mismatch);
+    EXPECT_EQ(store_.calls(), 0);
+}
+
+TEST_F(RealmSessionsTest, TrainingTokenEquipmentFollowsTrainingAndAcknowledgesStoredState) {
+    static_cast<void>(sessions());
+    const auto id = enter_game(first);
+    common::SetTrainingTokenEquipped equipment;
+    equipment.set_equipped(true);
+    request(first, equipment, 3);
+    EXPECT_EQ(error_code(reply(first, 3)), common::edge_error_equipment_unavailable);
+
+    common::Train train;
+    train.set_seq(1);
+    request(first, train, 4);
+    request(first, equipment, 5);
+    request(first, equipment, 6);
+    for (const auto count : {5U, 6U}) {
+        const auto& payload = reply(first, count);
+        ASSERT_EQ(common::realm_request_id(payload), count);
+        const auto result = common::decode_training_token_equipment_result(payload);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->character().character_id(), id);
+        EXPECT_EQ(result->character().training_tokens(), 1U);
+        EXPECT_TRUE(result->character().training_token_equipped());
+    }
+
+    request(first, common::SetTrainingTokenEquipped{}, 7);
+    EXPECT_EQ(error_code(reply(first, 7)), common::edge_error_equipment_unavailable);
+    EXPECT_TRUE(store_.stored(id)->training_token_equipped);
+
+    equipment.set_equipped(false);
+    store_.set_unavailable(true);
+    request(first, equipment, 8);
+    EXPECT_EQ(error_code(reply(first, 8)), common::edge_error_realm_data_unavailable);
+    EXPECT_TRUE(store_.stored(id)->training_token_equipped);
+    store_.set_unavailable(false);
+    request(first, equipment, 9);
+    const auto removed = common::decode_training_token_equipment_result(reply(first, 9));
+    ASSERT_TRUE(removed);
+    EXPECT_FALSE(removed->character().training_token_equipped());
+    EXPECT_EQ(removed->character().training_tokens(), 1U);
+    EXPECT_FALSE(store_.stored(id)->training_token_equipped);
+}
+
 TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);

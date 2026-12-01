@@ -19,6 +19,8 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_TRAIN_RESULT:
     case realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER:
     case realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
+    case realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT:
     case realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED:
         return true;
     case realm_v1::MESSAGE_ID_UNSPECIFIED:
@@ -183,6 +185,30 @@ std::optional<ExpeditionLetterResult> decode_expedition_letter_result(
     std::span<const std::byte> payload) {
     return detail::decode_message<ExpeditionLetterResult>(
         payload, realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT);
+}
+
+std::vector<std::byte> encode(
+    const SetTrainingTokenEquipped& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED, request_id);
+}
+
+std::vector<std::byte> encode(
+    const TrainingTokenEquipmentResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT, request_id);
+}
+
+std::optional<SetTrainingTokenEquipped> decode_set_training_token_equipped(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<SetTrainingTokenEquipped>(
+        payload, realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED);
+}
+
+std::optional<TrainingTokenEquipmentResult> decode_training_token_equipment_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<TrainingTokenEquipmentResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT);
 }
 
 }  // namespace realm::game::common
