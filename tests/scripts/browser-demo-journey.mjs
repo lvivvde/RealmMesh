@@ -52,6 +52,7 @@ async function connect(receiveWakeups = false) {
     assert.equal(msg.error, undefined, msg.error);
     if (msg.party && msg.party.status !== 'grouped') {
       assert.equal(Object.hasOwn(msg.party, 'peerSceneId'), false, '成队前或解散后不应返回队友场景');
+      assert.equal(Object.hasOwn(msg.party, 'peerAccessory'), false, '只有队友可以通过队伍查看佩戴的饰品');
     }
     return msg;
   };
@@ -294,6 +295,7 @@ try {
   assert.equal(accepted.status, 'grouped');
   assert.equal(accepted.relationId, offer.relationId);
   assert.equal(accepted.peerSceneId, '1');
+  assert.equal(accepted.peerAccessory, 'training_token');
   assert.equal((await observeParty(a, 'grouped', '1')).peerName, 'SceneBeta');
 
   // 三个原生客户端都越过 5 秒校准周期。此时没有网页定时轮询或其他场景操作。
@@ -466,6 +468,11 @@ async function checkHintBudget(browser, frame) {
     const location = page.locator('#partyMembers .party-peer-scene');
     const meet = page.locator('[data-party-action="meet"]');
     assert.equal(await location.textContent(), '场景待确认');
+    const accessory = page.locator('#partyMembers .party-peer-accessory');
+    assert.equal(await accessory.textContent(), '饰品待确认');
+    await deliver({...frame, leaderboard:[], party:{...grouped, peerAccessory:'star_chart_rubbing'}});
+    assert.equal(await accessory.getAttribute('data-item-id'), 'star_chart_rubbing');
+    assert.match(await accessory.textContent(), /星图拓片/);
     assert.equal(await meet.count(), 0);
     const unlisted = '9007199254740993';
     await deliver({...frame, party:{...grouped, peerSceneId:unlisted}});
@@ -604,6 +611,8 @@ async function runBrowserJourney() {
     }
     const peerScene = (viewer, peer) => viewer.page.locator(
       `#partyMembers [data-character-id="${peer.state().self}"] .party-peer-scene`);
+    const peerAccessory = (viewer, peer) => viewer.page.locator(
+      `#partyMembers [data-character-id="${peer.state().self}"] .party-peer-accessory`);
     const meet = viewer => viewer.page.locator('[data-party-action="meet"]');
     for (const [viewer,peer] of [[a,b],[b,a]]) {
       await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
@@ -614,6 +623,16 @@ async function runBrowserJourney() {
     await map.getByRole('button',{name:'传送至星落遗迹'}).click();
     await peerScene(b, a).filter({hasText:'异场 · 星落遗迹'}).waitFor();
     await peerScene(a, b).filter({hasText:'异场 · 松风营地'}).waitFor();
+    const observedAccessory = peerAccessory(b, a);
+    await observedAccessory.filter({hasText:'未佩戴饰品'}).waitFor();
+    await a.page.getByRole('button',{name:'物品栏'}).click();
+    await badge.click();
+    await a.page.getByRole('button',{name:'佩戴徽记',exact:true}).click();
+    await observedAccessory.filter({hasText:'训练徽记'}).waitFor();
+    assert.equal(await observedAccessory.getAttribute('data-item-id'), 'training_token');
+    await a.page.getByRole('button',{name:'摘下徽记',exact:true}).click();
+    await observedAccessory.filter({hasText:'未佩戴饰品'}).waitFor();
+    await a.page.keyboard.press('Escape');
     const relationId = a.state().party.relationId;
     await meet(a).click();
     await waitUntil(() => a.state().adventure.sceneId === 1 &&
@@ -628,6 +647,7 @@ async function runBrowserJourney() {
     for (const participant of [a,b]) {
       await participant.page.locator('#partyPanel[data-status="solo"]').waitFor();
       assert.equal(await participant.page.locator('.party-peer-scene').count(), 0);
+      assert.equal(await participant.page.locator('.party-peer-accessory').count(), 0);
       assert.equal(await meet(participant).count(), 0);
       await participant.page.locator('#npcTab').click();
     }

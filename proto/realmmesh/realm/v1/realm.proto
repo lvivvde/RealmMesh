@@ -150,6 +150,12 @@ message PartyState {
     INCOMING = 2;
     GROUPED = 3;
   }
+  enum PeerAccessory {
+    ACCESSORY_UNSPECIFIED = 0;
+    ACCESSORY_NONE = 1;
+    TRAINING_TOKEN = 2;
+    STAR_CHART_RUBBING = 3;
+  }
   // 从接收者自己的角色视角描述邀请或队伍。
   Status status = 1;
   uint64 relation_id = 2;
@@ -157,4 +163,6 @@ message PartyState {
   string peer_name = 4;
   // 仅成队后可见。0 表示队友当前没有可确认的场景绑定。
   uint64 peer_shard_id = 5;
+  // 成队后才报告队友饰品。旧服务端省略本字段，已确认的空槽使用 ACCESSORY_NONE。
+  PeerAccessory peer_accessory = 6;
 }

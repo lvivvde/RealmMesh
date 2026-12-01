@@ -249,7 +249,7 @@ bool RealmSessions::handle(
 void RealmSessions::complete(std::size_t max_completions) {
     if (scenes_ != nullptr) {
         for (const auto member : scenes_->complete(max_completions))
-            publish_party_shard(member);
+            publish_party_member(member);
     }
     if (chat_) chat_->complete(max_completions);
     for (auto& completion : pool_.drain(max_completions)) {
@@ -627,6 +627,7 @@ void RealmSessions::finish(
                 };
                 if (token) send_result(common::TrainingTokenEquipmentResult{});
                 else send_result(common::StarChartRubbingEquipmentResult{});
+                publish_party_member(id);
             },
             [&](const TrainRequest& train) {
                 finish_train(
