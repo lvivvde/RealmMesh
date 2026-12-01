@@ -15,7 +15,7 @@ const socketUrl = new URL("play", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 let ws;
 let credentials = null;
-let waiting = false,
+let pendingOp = null,
   playing = false,
   queued = null,
   snapshot = null,
@@ -44,8 +44,9 @@ let npcKey = "",
   travelKey = "";
 
 function send(op, args = {}) {
-  if (waiting || ws.readyState !== WebSocket.OPEN) return false;
-  waiting = true;
+  if (pendingOp || ws.readyState !== WebSocket.OPEN) return false;
+  pendingOp = op;
+  if (op === "equipment") showEquipmentAction();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
     if (sceneHintPending && snapshot) {
@@ -63,7 +64,11 @@ function act(op, args = {}) {
     message("连接已断开，请刷新后重新登录。");
     return;
   }
-  if (!send(op, args)) queued = { op, args };
+  if (!send(op, args)) {
+    const replacedEquipment = queued?.op === "equipment";
+    queued = { op, args };
+    if (op === "equipment" || replacedEquipment) showEquipmentAction();
+  }
 }
 function message(text) {
   (playing ? el("feedback") : el("status")).textContent = text;
@@ -133,7 +138,7 @@ let bagSignature = "",
 const itemDisplay = {
   training_token: {
     icon: "token-medal", unit: "枚",
-    purpose: "在松风营地或星落遗迹完成教官训练后获得的纪念徽记。",
+    purpose: "完成训练获得的荣誉饰品，可佩戴展示。佩戴后仍计入持有总数。",
   },
   expedition_letter: {
     icon: "camp-letter", unit: "封",
@@ -144,8 +149,31 @@ const itemDisplay = {
     purpose: "收信人回赠的星图拓片，记录着你为营地送信的旅程。",
   },
 };
+function showEquipmentAction() {
+  const button = el("equipmentAction");
+  const equipped = snapshot?.character?.trainingTokenEquipped;
+  button.hidden = selectedItem !== "training_token" || typeof equipped !== "boolean";
+  if (button.hidden) return;
+  button.textContent = equipped ? "摘下徽记" : "佩戴徽记";
+  button.disabled = !playing || ws.readyState !== WebSocket.OPEN ||
+    pendingOp === "equipment" || queued?.op === "equipment";
+}
+el("equipmentAction").onclick = () => {
+  const equipped = snapshot?.character?.trainingTokenEquipped;
+  if (selectedItem === "training_token" && typeof equipped === "boolean") {
+    act("equipment", {equipped: !equipped});
+  }
+};
+function showAccessory(character) {
+  const slot = el("equippedAccessory");
+  const equipped = character?.trainingTokenEquipped;
+  slot.textContent = typeof equipped !== "boolean" ? "—" : equipped ? "训练徽记" : "空";
+  slot.dataset.equipped = String(equipped === true);
+  showEquipmentAction();
+}
 function inspectItem(item) {
   selectedItem = item?.id;
+  showEquipmentAction();
   el("bagDetail").hidden = !item;
   if (!item) return;
   for (const button of el("slots").querySelectorAll("button")) {
@@ -201,11 +229,12 @@ el("leaveBtn").onclick = () => {
   cancelMovement();
   pause();
   showInventory(null);
+  showAccessory(null);
   playing = false;
   snapshot = null;
   me = null;
   queued = null;
-  waiting = false;
+  pendingOp = null;
   const oldSocket = ws;
   oldSocket.onmessage = null;
   oldSocket.onclose = null;
@@ -366,7 +395,16 @@ function showRanks(msg) {
       null,
       "rank-row" + (r.id === msg.self ? " mine" : ""),
     );
-    row.append(node("i", r.rank), node("span", r.name), node("strong", r.exp));
+    row.dataset.characterId = r.id;
+    row.append(node("i", r.rank), node("span", r.name));
+    if (r.trainingTokenEquipped === true) {
+      const badge = node("small", "✥ 徽记", "rank-accessory");
+      badge.setAttribute("role", "img");
+      badge.setAttribute("aria-label", "已佩戴训练徽记");
+      badge.title = "已佩戴训练徽记";
+      row.append(badge);
+    }
+    row.append(node("strong", r.exp));
     return row;
   });
   if (!rows.length)
@@ -443,6 +481,10 @@ function update(msg) {
   }
   if (msg.character) {
     showInventory(msg.character);
+    if (previousCharacter?.id !== msg.character.id ||
+        previousCharacter?.trainingTokenEquipped !== msg.character.trainingTokenEquipped) {
+      showAccessory(msg.character);
+    }
     el("hero").textContent = msg.character.name;
     el("level").textContent = "等级 " + msg.character.level;
     el("exp").textContent = "经验 " + msg.character.exp;
@@ -478,17 +520,18 @@ function connect(rejoin = false) {
   };
   ws.onclose = () => {
     cancelMovement();
-    waiting = false;
+    pendingOp = null;
     queued = null;
     message("连接已关闭，刷新页面重新登录");
     playing = false;
+    showEquipmentAction();
     el("connection").textContent = "已断开";
     el("connection").classList.remove("online");
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.sceneChanged === true) {
-      // 通知可能与正在处理的命令交错；只有命令的完整应答能清除 waiting。
+      // 通知可能与正在处理的命令交错；只有命令的完整应答能清除 pendingOp。
       sceneHintPending = true;
       nextState = Math.min(nextState, lastSceneRequest + minHintIntervalMs);
       pump();
@@ -498,7 +541,8 @@ function connect(rejoin = false) {
       message("排队位置：" + msg.position);
       return;
     }
-    waiting = false;
+    const repliedOp = pendingOp;
+    pendingOp = null;
     if (msg.error) {
       cancelMovement();
       rollback();
@@ -519,6 +563,12 @@ function connect(rejoin = false) {
       // 移动方的确认可能比观察方原生事件先到。若可见玩家尚未变化，补读一次。
       if (peersBeforeHint !== null && peerPositions(msg) === peersBeforeHint) {
         nextState = Math.min(nextState, performance.now() + 120);
+      }
+    }
+    if (repliedOp === "equipment") {
+      showEquipmentAction();
+      if (!msg.error && !msg.dialogue && typeof msg.character?.trainingTokenEquipped === "boolean") {
+        message(msg.character.trainingTokenEquipped ? "已佩戴训练徽记。" : "已摘下训练徽记。");
       }
     }
     peersBeforeHint = null;
@@ -680,7 +730,7 @@ function pump() {
   clearTimeout(pumpTimer);
   if (
     !playing ||
-    waiting ||
+    pendingOp ||
     document.hidden ||
     ws.readyState !== WebSocket.OPEN
   )

@@ -198,6 +198,17 @@ bool RealmSessions::handle(
                 request = Request{.body = LetterRequest{decoded->action() == Letter::DELIVER}};
             }
             break;
+        case RealmMessageId::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
+            if (const auto decoded = common::decode_set_training_token_equipped(payload)) {
+                if (!decoded->has_equipped()) {
+                    send_error(id, common::realm_request_id(payload).value_or(0),
+                               common::edge_error_equipment_unavailable,
+                               "equipment state is required");
+                    return true;
+                }
+                request = Request{.body = TrainingTokenEquipmentRequest{decoded->equipped()}};
+            }
+            break;
         default:
             return false;
     }
@@ -361,6 +372,17 @@ bool RealmSessions::process(
                      deliver = letter.deliver] {
                         return DataResult{.ok = true,
                             .value = store.update_expedition_letter(account_id, realm_id, character_id, deliver)};
+                    });
+            },
+            [&](const TrainingTokenEquipmentRequest& equipment) {
+                if (selecting || !session.character) return mismatch();
+                return submit(id, session, request,
+                    [&store, account_id, character_id = session.character->character_id,
+                     equipped = equipment.equipped] {
+                        return DataResult{
+                            .ok = true,
+                            .value = store.set_training_token_equipped(
+                                account_id, realm_id, character_id, equipped)};
                     });
             },
             [&](const TrainRequest& train) {
@@ -559,6 +581,24 @@ void RealmSessions::finish(
                 *reply.mutable_character() = summary(*character);
                 outbox_.send(id, common::encode(reply, request.request_id));
             },
+            [&](const TrainingTokenEquipmentRequest& equipment) {
+                const auto& character =
+                    std::get<std::optional<common::RealmCharacter>>(result.value);
+                if (!character) {
+                    send_error(id, request.request_id, common::edge_error_character_not_owned,
+                               "character not owned");
+                    return;
+                }
+                session.character = *character;
+                if (character->training_token_equipped != equipment.equipped) {
+                    send_error(id, request.request_id, common::edge_error_equipment_unavailable,
+                               "a training token is required");
+                    return;
+                }
+                common::TrainingTokenEquipmentResult reply;
+                *reply.mutable_character() = summary(*character);
+                outbox_.send(id, common::encode(reply, request.request_id));
+            },
             [&](const TrainRequest& train) {
                 finish_train(
                     id,
@@ -638,6 +678,7 @@ common::CharacterSummary RealmSessions::summary(
     summary.set_level(rule_.level(character.exp));
     summary.set_training_tokens(character.training_tokens);
     summary.set_expedition_letter_stage(character.expedition_letter_stage);
+    summary.set_training_token_equipped(character.training_token_equipped);
     return summary;
 }
 

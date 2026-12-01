@@ -117,6 +117,7 @@ struct RealmCharacterView final {
     std::uint32_t level{0};
     std::uint64_t training_tokens{0};
     std::uint32_t expedition_letter_stage{0};
+    bool training_token_equipped{false};
 };
 
 struct RealmRoster final {
@@ -171,6 +172,9 @@ public:
     /// 当前角色在对应 NPC 处领取或交付营地书信，回包为已确认的角色摘要。
     [[nodiscard]] virtual RealmReply<RealmCharacterView> expedition_letter(
         bool deliver, TimePoint deadline) = 0;
+    /// 按目标状态佩戴或卸下当前角色的训练徽记，返回 Realm 确认的角色摘要。
+    [[nodiscard]] virtual RealmReply<RealmCharacterView> set_training_token_equipped(
+        bool equipped, TimePoint deadline) = 0;
 };
 
 /// 登录链路唯一远程依赖 Seam。Session 参数把协议操作绑定到准确连接，

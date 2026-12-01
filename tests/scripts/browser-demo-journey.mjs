@@ -69,6 +69,18 @@ async function observe(send, id, x, y, firstRequest = {}) {
   assert.fail('另一窗口未观察到已确认落点');
 }
 
+// 观察窗口通过自己的快照读取已提交装备，允许已有排行缓存自然到期。
+async function observeEquipment(send, id, exp, equipped) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const state = await send('state');
+    assert.equal(state.leaderboardAvailable, true);
+    const row = state.leaderboard.find(entry => entry.id === id);
+    if (row?.exp === exp && row.trainingTokenEquipped === equipped) return row;
+    await delay(100);
+  }
+  assert.fail('另一窗口未观察到目标角色的排行与装备');
+}
+
 async function checkLetterQuest(courier, observer) {
   const account = {account:'camp_courier', password:'courier-password'};
   const before = (await observer('state')).character;
@@ -161,18 +173,14 @@ try {
   assert.deepEqual(trained.character.inventory, earnedInventory);
   assert.deepEqual((await b('state')).character.inventory, [], '训练奖励只属于完成训练的角色');
   assert.ok(trained.dialogue);
-  // 排行榜由各窗口独立读取已提交的经验，允许查询缓存刷新。
-  let observed;
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const snapshot = await b('state');
-    assert.equal(snapshot.leaderboardAvailable, true);
-    observed = snapshot.leaderboard.find(row => row.id === alpha);
-    if (observed?.exp === trained.character.exp) break;
-    await delay(100);
-  }
-  assert.equal(observed?.exp, trained.character.exp);
+  assert.equal(trained.character.trainingTokenEquipped, false);
+  const worn = await a('equipment', {equipped:true});
+  assert.equal(worn.character.trainingTokenEquipped, true);
+  assert.deepEqual(worn.character.inventory, earnedInventory, '佩戴不消耗徽记');
+  const observed = await observeEquipment(b, alpha, trained.character.exp, true);
   assert.equal(observed.name, 'SceneAlpha');
   assert.equal(observed.rank, 1);
+  assert.equal((await b('state')).character.trainingTokenEquipped, false);
 
   await a('move',{dx:-2,dy:-2});
   await b('state');
@@ -201,12 +209,19 @@ try {
   const saved = roster.characters.find(character => character.id === alpha);
   assert.equal(saved?.exp, trained.character.exp);
   assert.deepEqual(saved.inventory, earnedInventory);
+  assert.equal(saved.trainingTokenEquipped, true);
   const withAlt = await returning('create', {name:'SceneAlt'});
-  assert.deepEqual(withAlt.characters.find(character => character.name === 'SceneAlt')?.inventory,
-                   [], '同账号的新角色拥有独立背包');
+  const alt = withAlt.characters.find(character => character.name === 'SceneAlt');
+  assert.deepEqual(alt?.inventory, [], '同账号的新角色拥有独立背包');
+  assert.equal(alt.trainingTokenEquipped, false);
   const selectedAgain = await returning('select',{id:alpha});
   assert.equal(selectedAgain.character.level, trained.character.level);
   assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
+  assert.equal(selectedAgain.character.trainingTokenEquipped, true);
+  const removed = await returning('equipment', {equipped:false});
+  assert.equal(removed.character.trainingTokenEquipped, false);
+  assert.deepEqual(removed.character.inventory, earnedInventory);
+  await observeEquipment(b, alpha, trained.character.exp, false);
   await checkLetterQuest(spectator, b);
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
@@ -336,6 +351,19 @@ async function runBrowserJourney() {
     await waitUntil(()=>a.state().character.exp>oldExp);
     await a.page.getByRole('button',{name:'物品栏'}).click();
     await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
+    await badge.click();
+    await b.page.getByRole('button',{name:'排行榜'}).click();
+    const row = b.page.locator(`#ranks .rank-row[data-character-id="${a.state().self}"]`);
+    await row.waitFor();
+    assert.equal(await row.locator('.rank-accessory').count(),0);
+    await a.page.getByRole('button',{name:'佩戴徽记',exact:true}).click();
+    await a.page.locator('#equippedAccessory').filter({hasText:'训练徽记'}).waitFor();
+    await row.locator('.rank-accessory').waitFor();
+    await a.page.getByRole('button',{name:'摘下徽记',exact:true}).click();
+    await a.page.locator('#equippedAccessory').filter({hasText:'空'}).waitFor();
+    await row.locator('.rank-accessory').waitFor({state:'detached'});
+    assert.ok(await row.isVisible());
+    assert.equal(await badge.locator('.item-quantity').innerText(),'×2');
     await a.page.keyboard.press('Escape');
     await a.page.getByRole('button',{name:'排行榜'}).click();
     await a.page.locator('#ranks .mine').filter({hasText:'SceneAlpha'}).waitFor();

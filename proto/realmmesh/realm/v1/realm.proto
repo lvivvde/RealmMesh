@@ -27,6 +27,8 @@ enum MessageId {
 
   MESSAGE_ID_C2S_EXPEDITION_LETTER = 1410;
   MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT = 1411;
+  MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED = 1412;
+  MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT = 1413;
 }
 
 message CharacterSummary {
@@ -38,6 +40,8 @@ message CharacterSummary {
   uint64 training_tokens = 5;
   // 0 未领取，1 携带中，2 已交付并获得星图拓片。
   uint32 expedition_letter_stage = 6;
+  // 饰品栏是否佩戴训练徽记。早期角色缺省为未佩戴。
+  bool training_token_equipped = 7;
 }
 
 message ListCharacters {}
@@ -93,5 +97,14 @@ message ExpeditionLetterRequest {
 }
 
 message ExpeditionLetterResult {
+  CharacterSummary character = 1;
+}
+
+message SetTrainingTokenEquipped {
+  // 必填。true 佩戴，false 摘下；重复请求同一状态不消耗徽记。
+  optional bool equipped = 1;
+}
+
+message TrainingTokenEquipmentResult {
   CharacterSummary character = 1;
 }

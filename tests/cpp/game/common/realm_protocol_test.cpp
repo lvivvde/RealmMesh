@@ -29,6 +29,7 @@ TEST(RealmProtocolTest, CharacterListRoundTripsItemsAndLastSelected) {
     EXPECT_EQ(decoded->characters(0).name(), "勇者");
     EXPECT_EQ(decoded->characters(0).exp(), 30U);
     EXPECT_EQ(decoded->characters(0).training_tokens(), 0U);
+    EXPECT_FALSE(decoded->characters(0).training_token_equipped());
     EXPECT_EQ(decoded->last_selected_character_id(), 7U);
 }
 
@@ -58,6 +59,23 @@ TEST(RealmProtocolTest, DisplacedIsAServerPush) {
     EXPECT_TRUE(decode_realm_session_displaced(wire).has_value());
 }
 
+TEST(RealmProtocolTest, EquipmentRequestDistinguishesExplicitRemovalFromMissingState) {
+    SetTrainingTokenEquipped request;
+    const auto absent = decode_set_training_token_equipped(encode(request, 1));
+    ASSERT_TRUE(absent);
+    EXPECT_FALSE(absent->has_equipped());
+
+    request.set_equipped(false);
+    const auto wire = encode(request, 2);
+    EXPECT_EQ(realm_message_id(wire), RealmMessageId::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED);
+    EXPECT_EQ(realm_request_id(wire), 2U);
+    const auto removal = decode_set_training_token_equipped(wire);
+    ASSERT_TRUE(removal);
+    EXPECT_TRUE(removal->has_equipped());
+    EXPECT_FALSE(removal->equipped());
+    EXPECT_FALSE(decode_training_token_equipment_result(wire));
+}
+
 /// Realm 与 Edge 两组编号互不认领:各自的 message_id 解析只接受本组。
 TEST(RealmProtocolTest, EdgeAndRealmIdsDoNotOverlap) {
     const auto realm_wire = encode(Train{}, 1);
@@ -78,6 +96,7 @@ TEST(RealmProtocolTest, ErrorCodesFollowSpec) {
     EXPECT_EQ(edge_error_max_level, 3008);
     EXPECT_EQ(edge_error_invalid_training_seq, 3009);
     EXPECT_EQ(edge_error_realm_data_unavailable, 3010);
+    EXPECT_EQ(edge_error_equipment_unavailable, 3012);
 }
 
 }  // namespace

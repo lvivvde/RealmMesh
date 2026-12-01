@@ -465,6 +465,34 @@ kbd {
   padding: 10px 0;
   border-block: 1px solid #52634e;
 }
+.accessory-slot {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#equippedAccessory {
+  margin-left: 3px;
+  font-weight: 500;
+}
+#equippedAccessory[data-equipped="true"], .rank-accessory {
+  color: #efd097;
+}
+#equippedAccessory[data-equipped="true"]::before {
+  content: "✥";
+  margin-right: 4px;
+}
+.rank-accessory {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid #776d4e;
+  border-radius: 2px;
+  font-size: 10px;
+}
+#bag #equipmentAction {
+  margin-top: 8px;
+  color: #f5dfad;
+  border-color: #9c8959;
+}
 .panel-tabs {
   gap: 15px;
   margin-bottom: 11px;

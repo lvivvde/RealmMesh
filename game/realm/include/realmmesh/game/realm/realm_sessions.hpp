@@ -56,7 +56,7 @@ private:
 enum class RealmSessionPhase : std::uint8_t {
     /// 选角:只受理列表、创建、选择。
     Selecting,
-    /// 游戏中:只受理训练。不可回到选角。
+    /// 游戏中:以选中角色执行游戏动作。不可回到选角。
     InGame,
 };
 
@@ -115,8 +115,12 @@ private:
     struct LetterRequest {
         bool deliver;
     };
+    struct TrainingTokenEquipmentRequest {
+        bool equipped;
+    };
     using RequestBody = std::variant<
-        ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest>;
+        ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest,
+        TrainingTokenEquipmentRequest>;
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;

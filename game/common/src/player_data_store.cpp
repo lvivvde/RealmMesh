@@ -97,7 +97,7 @@ constexpr int duplicate_key_code = 11000;
 
 [[nodiscard]] bool domain_flag(const bsoncxx::document::element& element) {
     if (!element || element.type() != bsoncxx::type::k_bool) {
-        throw PlayerDataError("database contains an invalid account flag");
+        throw PlayerDataError("database contains an invalid boolean flag");
     }
     return element.get_bool().value;
 }
@@ -108,6 +108,11 @@ constexpr int duplicate_key_code = 11000;
         throw PlayerDataError("database contains an invalid string field");
     }
     return std::string(element.get_string().value);
+}
+
+[[nodiscard]] bool training_token_equipped_from(bsoncxx::document::view view) {
+    const auto equipped = view["training_token_equipped"];
+    return equipped && domain_flag(equipped);
 }
 
 [[nodiscard]] RealmCharacter realm_character_from(
@@ -124,6 +129,7 @@ constexpr int duplicate_key_code = 11000;
         .last_training_seq = domain_counter(view["last_training_seq"]),
         .training_tokens = tokens ? domain_counter(tokens) : 0,
         .expedition_letter_stage = static_cast<std::uint32_t>(stage),
+        .training_token_equipped = training_token_equipped_from(view),
     };
 }
 
@@ -758,7 +764,8 @@ public:
             auto client = pool_->acquire();
             mongocxx::options::find options;
             options.sort(make_document(kvp("exp", -1), kvp("name", 1)));
-            options.projection(make_document(kvp("name", 1), kvp("exp", 1)));
+            options.projection(make_document(
+                kvp("name", 1), kvp("exp", 1), kvp("training_token_equipped", 1)));
             options.limit(20);
             auto cursor = collection(*client, characters_collection)
                               .find(make_document(kvp("realm_id", realm)), options);
@@ -768,7 +775,8 @@ public:
                 const auto rank = !rows.empty() && rows.back().exp == exp
                     ? rows.back().rank : rows.size() + 1;
                 rows.push_back({rank, domain_id(document["_id"]),
-                                domain_string(document["name"]), exp});
+                                domain_string(document["name"]), exp,
+                                training_token_equipped_from(document)});
             }
             return rows;
         });
@@ -898,6 +906,7 @@ public:
                                                 kvp("exp", std::int64_t{0}),
                                                 kvp("training_tokens", std::int64_t{0}),
                                                 kvp("expedition_letter_stage", std::int64_t{0}),
+                                                kvp("training_token_equipped", false),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -994,16 +1003,26 @@ public:
         const auto update = make_document(
             kvp("$set", make_document(kvp("expedition_letter_stage", next_stage))),
             kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
-        return translate_driver_errors([&]() -> std::optional<RealmCharacter> {
-            auto client = pool_->acquire();
-            auto characters = collection(*client, characters_collection);
-            mongocxx::options::find_one_and_update after;
-            after.return_document(mongocxx::options::return_document::k_after);
-            auto stored = characters.find_one_and_update(filter.view(), update.view(), after);
-            if (!stored) stored = characters.find_one(owner.view());
-            if (!stored) return std::nullopt;
-            return realm_character_from(stored->view());
-        });
+        return update_owned_character(owner.view(), filter.view(), update.view());
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool equipped) {
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        if (equipped) {
+            // $ne 包括没有装备字段的旧角色；徽记数量和状态在同一次写入中检查。
+            filter.append(kvp("training_tokens", make_document(kvp("$gte", std::int64_t{1}))),
+                          kvp("training_token_equipped", make_document(kvp("$ne", true))));
+        } else {
+            filter.append(kvp("training_token_equipped", true));
+        }
+        const auto update = make_document(
+            kvp("$set", make_document(kvp("training_token_equipped", equipped))),
+            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+        return update_owned_character(owner.view(), filter.view(), update.view());
     }
 
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
@@ -1545,6 +1564,7 @@ public:
                                         kvp("exp", std::int64_t{0}),
                                         kvp("training_tokens", std::int64_t{0}),
                                         kvp("expedition_letter_stage", std::int64_t{0}),
+                                        kvp("training_token_equipped", false),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1624,6 +1644,7 @@ public:
                 kvp("exp", std::int64_t{0}),
                 kvp("training_tokens", std::int64_t{0}),
                 kvp("expedition_letter_stage", std::int64_t{0}),
+                kvp("training_token_equipped", false),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }
@@ -1755,6 +1776,21 @@ private:
             kvp("_id", database_id(character_id, "character_id")),
             kvp("account_id", database_id(account_id, "account_id")),
             kvp("realm_id", database_realm_id(realm_id)));
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> update_owned_character(
+        bsoncxx::document::view owner, bsoncxx::document::view filter,
+        bsoncxx::document::view update) {
+        return translate_driver_errors([&]() -> std::optional<RealmCharacter> {
+            auto client = pool_->acquire();
+            auto characters = collection(*client, characters_collection);
+            mongocxx::options::find_one_and_update after;
+            after.return_document(mongocxx::options::return_document::k_after);
+            auto stored = characters.find_one_and_update(filter, update, after);
+            if (!stored) stored = characters.find_one(owner);
+            if (!stored) return std::nullopt;
+            return realm_character_from(stored->view());
+        });
     }
 
     [[nodiscard]] mongocxx::collection collection(
@@ -1944,6 +1980,12 @@ std::optional<RealmCharacter> MongoPlayerDataStore::update_expedition_letter(
     std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
     bool deliver) {
     return impl_->update_expedition_letter(account_id, realm_id, character_id, deliver);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::set_training_token_equipped(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool equipped) {
+    return impl_->set_training_token_equipped(account_id, realm_id, character_id, equipped);
 }
 
 std::optional<TrainingWriteResult> MongoPlayerDataStore::record_training(
