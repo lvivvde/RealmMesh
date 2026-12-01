@@ -644,6 +644,7 @@ function pump() {
       nextMove = now + 150;
     }
   } else {
-    send("state");
+    const hinted = sceneHintPending && ws.protocol === "realmmesh-scene-v1";
+    send("state", hinted ? { waitForSceneChange: true } : {});
   }
 }

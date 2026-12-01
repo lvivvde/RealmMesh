@@ -26,6 +26,7 @@ function(add_dev_services_test name test_case timeout)
     )
 endfunction()
 
+add_dev_services_test(TickRateControlsFrameBudget tick_rate_controls_frame_budget 40)
 add_dev_services_test(StartUsesSupervisor start_uses_supervisor 20)
 add_dev_services_test(
     UnreadyRealmBlocksDependents unready_realm_blocks_dependents 20)

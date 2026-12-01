@@ -148,6 +148,7 @@ def run(preset, local_mongodb):
         client_env = dict(os.environ, SSL_CERT_FILE=str(directory / "tls/edge.pem"),
                           REALMMESH_DEMO_REGISTER_DB=database)
         db_wrapper = [] if local_mongodb else [ROOT / "scripts/with-shared-mongodb.sh"]
+        mesh_command = [*db_wrapper, mesh, "--tick-rate", "60"]
         if local_mongodb:
             uri = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
             env["REALMMESH_MONGODB_URI"] = client_env["REALMMESH_MONGODB_URI"] = uri
@@ -168,11 +169,11 @@ def run(preset, local_mongodb):
                               "--initial-advertise-peer-urls", peer, "--initial-cluster", "default="+peer,
                               "--log-level", "error"])
             wait(registry, lambda: urllib.request.urlopen(endpoint+"/health", timeout=.3), "etcd")
-            shard = start([*db_wrapper, mesh, "--config", second, "--service", "scene"],
+            shard = start([*mesh_command, "--config", second, "--service", "scene"],
                           env=dict(env, REALMMESH_SCENE_CERTIFICATE_FILE=str(directory / "tls/scene2.pem"),
                                    REALMMESH_SCENE_PRIVATE_KEY_FILE=str(directory / "tls/scene2.key")))
             wait_port(shard, ports["scene2"])
-            services = start([*db_wrapper, mesh, "--config", config], env=env)
+            services = start([*mesh_command, "--config", config], env=env)
             for name in ["login", "queue", "realm", "scene", "gateway"]:
                 wait_port(services, ports[name])
             web = start([*db_wrapper, "node", DEMO/"server.mjs", client,

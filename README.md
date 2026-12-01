@@ -457,11 +457,13 @@ all-in-one 启动全部服务（`dev` 预设的构建目录即 `build/dev-ninja`
 ```
 
 用法：`realm_mesh [--config <dir>] [--service <name>] [--instance-id <id>]
-[--node-id <id>] [--zone <zone>]`。`--config` 默认当前目录下的 `configs/`；
+[--node-id <id>] [--zone <zone>] [--tick-rate <Hz>]`。`--config` 默认当前目录下的 `configs/`；
 已注册的服务名为 `login_verify` / `queue` / `realm` / `gateway` / `scene` / `chat`；默认拓扑只包含前四个。
 Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/operations/scene-reference-loop.md)。
 `--service` 将所选拓扑收窄为单服务进程；`--instance-id` / `--node-id` / `--zone` 覆盖服务发现身份。`SIGINT` / `SIGTERM`
 触发优雅停机。
+
+`--tick-rate` 设置这个宿主进程每秒调度服务的次数，接受 1 到 1000 的整数，默认 20。浏览器试玩启动器为两个游戏宿主选用 60 Hz。
 
 默认监听：
 

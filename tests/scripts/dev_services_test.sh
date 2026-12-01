@@ -407,6 +407,7 @@ standalone_pid_file() {
 
 start_standalone_service() {
     local realmmesh_service="$1"
+    shift
     local realmmesh_pid_file
     realmmesh_pid_file="$(standalone_pid_file "${realmmesh_service}")"
     local realmmesh_log_dir="${realmmesh_test_root}/.runtime/logs/${realmmesh_service}"
@@ -415,7 +416,7 @@ start_standalone_service() {
         cd "${realmmesh_test_root}"
         exec "${realmmesh_mesh_binary}" \
             --config "${realmmesh_test_root}/configs" \
-            --service "${realmmesh_service}"
+            --service "${realmmesh_service}" "$@"
     ) >> "${realmmesh_log_dir}/console.log" 2>&1 &
     printf '%s\n' "$!" > "${realmmesh_pid_file}"
 }
@@ -591,6 +592,43 @@ print_acceptance_runtime() {
 }
 
 case "${realmmesh_case}" in
+    tick_rate_controls_frame_budget)
+        # 解析应先于配置加载；参数被意外接受时，缺失的配置也能让进程及时退出。
+        expect_invalid_tick_rate() {
+            local status=0
+            "${realmmesh_mesh_binary}" --config "${realmmesh_scratch}/missing" \
+                --tick-rate "$@" >/dev/null 2>&1 || status=$?
+            if [[ "${status}" -ne 2 ]]; then
+                printf 'expected exit 2 for --tick-rate [%s], got %s\n' "$*" "${status}" >&2
+                return 1
+            fi
+        }
+        expect_invalid_tick_rate
+        for value in '' 0 -1 1001 100Hz; do
+            expect_invalid_tick_rate "${value}"
+        done
+
+        expect_frame_budget() {
+            local service="$1" expected="$2" port attempt
+            port="$(service_metrics_port "${service}")"
+            for attempt in {1..100}; do
+                if curl --silent --fail --connect-timeout 0.1 --max-time 0.2 \
+                    "http://127.0.0.1:${port}/metrics" 2>/dev/null |
+                    awk -v expected="${expected}" '$1=="frame_budget_seconds" && $2==expected { found=1 } END { exit !found }'; then
+                    return 0
+                fi
+                sleep .1
+            done
+            printf '%s did not report a frame budget of %s seconds\n' "${service}" "${expected}" >&2
+            return 1
+        }
+        start_standalone_service realm
+        start_standalone_service login_verify --tick-rate 100
+        expect_frame_budget realm 0.05
+        expect_frame_budget login_verify 0.01
+        stop_standalone_service login_verify
+        stop_standalone_service realm
+        ;;
     start_uses_supervisor)
         bash "${realmmesh_script}" start
         realmmesh_supervisor_pid_file="${realmmesh_test_root}/.runtime/pids/supervisor.pid"
