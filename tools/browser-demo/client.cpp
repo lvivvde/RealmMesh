@@ -191,8 +191,9 @@ int main(int argc, char** argv) {
                 } else if (!selected) {
                     throw std::runtime_error("请先选择角色");
                 }
-                if (op == "select" || op == "interact" || op == "travel" ||
-                    client::Clock::now() >= next_refresh) {
+                const bool refresh_snapshot = op == "select" || op == "interact" ||
+                    op == "travel" || client::Clock::now() >= next_refresh;
+                if (refresh_snapshot) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
                 }
@@ -254,8 +255,11 @@ int main(int argc, char** argv) {
                     state.set_last_scene_seq(moved.scene_seq());
                     *state.mutable_confirmed_location() = moved.location();
                 }
-                while (auto notice =
-                           scene->poll_scene(client::Clock::now() + 2ms)) {
+                // 提醒可以先于 Scene 的权威事件到达；只给第一次读取一个等待窗口。
+                auto poll_window = op == "state" && !refresh_snapshot &&
+                    req.value("waitForSceneChange", false) ? 60ms : 2ms;
+                while (auto notice = scene->poll_scene(client::Clock::now() + poll_window)) {
+                    poll_window = 2ms;
                     auto* event =
                         std::get_if<realm::game::common::SceneEvent>(&*notice);
                     auto* snapshot = state.mutable_snapshot();

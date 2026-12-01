@@ -4,7 +4,9 @@
 #include "realmmesh/service_host/mesh_host.hpp"
 #include "realmmesh/service_host/startup_topology.hpp"
 
+#include <charconv>
 #include <csignal>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -22,6 +24,7 @@ void handle_stop_signal(int) { stop_requested = 1; }
 /// 命令行选项:--config 默认当前目录下的 configs/。
 struct Options {
     std::filesystem::path config_root{"configs/"};
+    std::uint32_t tick_rate{20};
     std::string service;  ///< 非空 = 模式 2 单服务
     realm::service_host::CliOverrides overrides;
 };
@@ -36,6 +39,16 @@ struct Options {
             options.config_root = argv[++index];
         } else if (argument == "--service" && has_value) {
             options.service = argv[++index];
+        } else if (argument == "--tick-rate" && has_value) {
+            const std::string_view value = argv[++index];
+            const char* end = value.data() + value.size();
+            const auto [next, error] =
+                std::from_chars(value.data(), end, options.tick_rate);
+            if (error != std::errc{} || next != end ||
+                options.tick_rate < 1 || options.tick_rate > 1000) {
+                std::cerr << "realm_mesh: --tick-rate expects 1..1000 Hz\n";
+                return std::nullopt;
+            }
         } else if (argument == "--instance-id" && has_value) {
             options.overrides.instance_id = argv[++index];
         } else if (argument == "--node-id" && has_value) {
@@ -56,7 +69,8 @@ int main(int argc, char* argv[]) {
     const auto options = parse_options(argc, argv);
     if (!options.has_value()) {
         std::cerr << "usage: realm_mesh [--config <dir>] [--service <name>] "
-                     "[--instance-id <id>] [--node-id <id>] [--zone <zone>]\n";
+                     "[--instance-id <id>] [--node-id <id>] [--zone <zone>] "
+                     "[--tick-rate <Hz>]\n";
         return 2;
     }
 
@@ -96,7 +110,7 @@ int main(int argc, char* argv[]) {
     }
 
     realm::scheduler::SteadyFrameClock clock;
-    realm::scheduler::FrameScheduler scheduler(20, clock);
+    realm::scheduler::FrameScheduler scheduler(options->tick_rate, clock);
     scheduler.set_frame_observer(
         [&mesh](const realm::scheduler::FrameTiming& frame) {
             mesh.record_frame(frame.work, frame.budget);

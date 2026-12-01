@@ -374,6 +374,8 @@ Realm 按角色保存训练徽记。在 MongoDB 的同一次条件更新中，�
 
 经验榜读取同一个 Realm 下已提交的角色经验，按经验降序、角色名升序取前 20 条。查询使用覆盖 Realm、经验和名字的联合索引。每个浏览器会话短暂缓存榜单，本角色完成训练后立即更新。
 
+试玩启动器通过 `realm_mesh --tick-rate 60` 为主拓扑和第二个 Scene 分片设置约 16.7 毫秒的宿主帧周期。同一进程的服务共用这个周期。一次移动仍由 Scene 判定，Realm 等待 MongoDB 持久提交并取得 Scene 的确认后才给客户端回包。缩短帧周期可减少消息等待下一次服务调度的时间。
+
 依赖方向与 framework 的严格判据见 [ADR-0014](adr/0014-four-layer-dependency-direction.md)，新功能的归属查 [code-layout](agents/code-layout.md)。四处倒挂已按 ADR 五步全部移除，`layering_guard_test` 不再带白名单：任何反向依赖都直接失败。
 
 - `framework/network`：QUIC、TLS/TCP、长度帧、客户端竞速策略、自研 HTTPS 服务边。

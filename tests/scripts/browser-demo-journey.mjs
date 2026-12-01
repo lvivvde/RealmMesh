@@ -54,9 +54,10 @@ async function join(send, account, password, name) {
   assert.equal(characters[0].name, name);
   return (await send('select', {id:characters[0].id})).self;
 }
-async function observe(send, id, x, y) {
+async function observe(send, id, x, y, firstRequest = {}) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    const player = (await send('state')).members.find(member => member.id === id);
+    const snapshot = await send('state', attempt === 0 ? firstRequest : {});
+    const player = snapshot.members.find(member => member.id === id);
     if (player?.x === x && player.y === y) return;
     await delay(50);
   }
@@ -79,7 +80,7 @@ try {
   // 同一观察者尚未读取状态时，连续移动只能留下一次刷新通知。
   await a('move',{dir:'left'});
   await a('move',{dir:'right'});
-  await observe(b,alpha,1,0);
+  await observe(b,alpha,1,0,{waitForSceneChange:true});
   assert.equal(b.wakeupCount(), before + 1);
   assert.equal(spectator.wakeupCount(), 0, '未选角色的连接不可订阅场景活动');
   const afterRead = b.wakeupCount();
@@ -188,13 +189,22 @@ async function runBrowserJourney() {
       page.on('pageerror', err => errors.push(err.message));
       let latest;
       const steps=[];
+      const reads = {ordinary:0, hinted:0};
       page.on('websocket', socket => {
+        let receivedHint = false;
         socket.on('framesent', frame=>{
           const action=JSON.parse(frame.payload.toString());
+          if (action.waitForSceneChange === true) {
+            assert.equal(action.op, 'state');
+            assert.ok(receivedHint, '只有收到场景变化提醒后才能等候推送');
+            reads.hinted++;
+            receivedHint = false;
+          } else if (action.op === 'state') reads.ordinary++;
           if(action.op==='move')steps.push(action);
         });
         socket.on('framereceived', frame => {
           const value = JSON.parse(frame.payload.toString());
+          if (value.sceneChanged === true) receivedHint = true;
           if (value.members) latest = value;
         });
       });
@@ -204,7 +214,7 @@ async function runBrowserJourney() {
       await page.getByRole('button', {name:'登录营地'}).click();
       await page.getByRole('button', {name}).click();
       await page.locator('#world').waitFor({state:'visible'});
-      return {page, state:()=>latest, errors, steps};
+      return {page, state:()=>latest, errors, steps, reads};
     };
     const a = await joinPage('camp_guest', 'camp-password', 'SceneAlpha');
     await a.page.getByRole('button',{name:'物品栏'}).click();
@@ -215,6 +225,7 @@ async function runBrowserJourney() {
     assert.equal(await badge.locator('.item-quantity').innerText(), '×1');
     await a.page.getByRole('button',{name:'地图'}).click();
     await a.page.locator('#dots circle').first().waitFor({state:'visible'});
+    await waitUntil(() => a.reads.ordinary > 0);
     const b = await joinPage('scene-second', 'second-secret', 'SceneBeta');
     async function waitUntil(predicate) {
       for(let i=0;i<100;i++) { if(predicate()) return; await delay(70); }
@@ -225,12 +236,13 @@ async function runBrowserJourney() {
       const locate = participant => participant.state()?.members.find(member=>member.id===id)?.[axis];
       await waitUntil(()=>locate(observer)!==undefined);
       const before = locate(observer);
+      const readsBeforeMove = observer.reads.hinted;
       const pad = await actor.page.locator('#stick').boundingBox();
       const x=pad.x+pad.width/2, y=pad.y+pad.height/2;
       const mouse = actor.page.mouse;
       await mouse.move(x,y); await mouse.down();
       await mouse.move(x+(axis==='x'?32:0), y+(axis==='y'?32:0));
-      await waitUntil(()=>locate(observer)>before);
+      await waitUntil(()=>locate(observer)>before && observer.reads.hinted > readsBeforeMove);
       await mouse.up();
       await delay(500);
       const stopped = locate(actor);
