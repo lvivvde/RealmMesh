@@ -566,7 +566,14 @@ kbd {
 }
 #partyMembers span { overflow-wrap: anywhere; }
 #partyMembers small, #partyControls button { flex: none; }
-#partyMembers .party-peer-scene { flex: 0 1 auto; text-align: right; }
+.party-peer-details {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  text-align: right;
+}
+#partyMembers .party-peer-details small { margin: 0; }
+#partyMembers .party-peer-accessory[data-item-id] { color: var(--gold); }
 #partyActions:not(:empty) { margin: 8px 0; }
 .npc {
   padding: 10px 0;

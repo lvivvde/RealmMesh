@@ -25,7 +25,22 @@ bool can_end_relation(Command::Action action, State::Status status) {
            (action == Command::LEAVE && status == State::GROUPED);
 }
 
+State::PeerAccessory worn_accessory(const common::RealmCharacter& character) {
+    if (character.star_chart_rubbing_equipped) return State::STAR_CHART_RUBBING;
+    if (character.training_token_equipped) return State::TRAINING_TOKEN;
+    return State::ACCESSORY_NONE;
+}
+
 }  // namespace
+
+bool RealmSessions::refresh_party_peer(State& view, edge::EdgeConnectionId peer_id) const {
+    const auto accessory = worn_accessory(*sessions_.at(peer_id).character);
+    const auto shard = scenes_ ? scenes_->confirmed_shard(peer_id) : 0;
+    if (view.peer_accessory() == accessory && view.peer_shard_id() == shard) return false;
+    view.set_peer_accessory(accessory);
+    view.set_peer_shard_id(shard);
+    return true;
+}
 
 void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
                                   const PartyRequest& command, std::uint64_t request_id) {
@@ -39,9 +54,8 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
         case Command::GET:
             if (command.target_character_id || command.relation_id) return reject();
             party_sessions_.try_emplace(self, id);
-            if (scenes_ && party.status() == State::GROUPED) {
-                const auto peer_id = party_sessions_.at(party.peer_character_id());
-                party.set_peer_shard_id(scenes_->confirmed_shard(peer_id));
+            if (party.status() == State::GROUPED) {
+                refresh_party_peer(party, party_sessions_.at(party.peer_character_id()));
             }
             break;
         case Command::INVITE: {
@@ -71,10 +85,8 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
             if (command.action == Command::ACCEPT && party.status() == State::INCOMING) {
                 party.set_status(State::GROUPED);
                 peer.set_status(State::GROUPED);
-                if (scenes_) {
-                    party.set_peer_shard_id(scenes_->confirmed_shard(peer_id));
-                    peer.set_peer_shard_id(scenes_->confirmed_shard(id));
-                }
+                refresh_party_peer(party, peer_id);
+                refresh_party_peer(peer, id);
             } else if (can_end_relation(command.action, party.status())) {
                 party.Clear();
                 peer.Clear();
@@ -90,15 +102,14 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
     outbox_.send(id, common::encode(party, request_id));
 }
 
-void RealmSessions::publish_party_shard(edge::EdgeConnectionId member_id) {
+void RealmSessions::publish_party_member(edge::EdgeConnectionId member_id) {
     const auto member = sessions_.find(member_id);
     if (member == sessions_.end() || member->second.party.status() != State::GROUPED) return;
     const auto peer_id = party_sessions_.at(member->second.party.peer_character_id());
     auto& peer = sessions_.at(peer_id).party;
-    const auto shard_id = scenes_->confirmed_shard(member_id);
-    if (peer.peer_shard_id() == shard_id) return;
-    peer.set_peer_shard_id(shard_id);
-    outbox_.send(peer_id, common::encode_party_changed(peer));
+    if (refresh_party_peer(peer, member_id)) {
+        outbox_.send(peer_id, common::encode_party_changed(peer));
+    }
 }
 
 void RealmSessions::disconnect_party(const Session& session) {

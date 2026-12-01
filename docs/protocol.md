@@ -162,6 +162,8 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 
 `CharacterSummary.training_token_equipped`（字段 7）和 `star_chart_rubbing_equipped`（字段 8）分别表示训练徽记和星图拓片的佩戴状态。缺省值均为 `false`。角色一次只佩戴一件。佩戴会替换原饰品，摘下指定物品会保留另一件的状态。
 
+`PartyState.peer_accessory`（字段 6）表示已成队队友当前佩戴的饰品。枚举值 1 表示空槽，2 表示训练徽记，3 表示星图拓片。缺省值 0 表示服务端未提供此信息。邀请期间及独自状态均省略该字段。Realm 在接受邀请时填入双方各自看到的状态，换装确认并改变饰品后通过 `PartyChanged` 向当前队友发送新的完整状态。
+
 `CharacterSummary.expedition_letter_stage`（字段 6）在创建、列表、选角和送信确认中表示未领取（0）、携信（1）或已交付（2）。旧版摘要缺省为 0。同一角色在正确地点重复提交已完成的动作，返回当前阶段。处于阶段 1 的背包中有一封营地书信，阶段 2 的背包中有一张星图拓片。
 
 创建、列表和选择角色的 `CharacterSummary.training_tokens`（字段 5）与训练回包的

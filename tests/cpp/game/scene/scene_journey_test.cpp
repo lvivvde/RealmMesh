@@ -640,6 +640,8 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     ASSERT_NE(a->party(), nullptr);
     ASSERT_NE(b->party(), nullptr);
     ASSERT_TRUE(scene_enter(*a, 1).ok());
+    ASSERT_TRUE(a->train(1, soon()).ok());
+    ASSERT_TRUE(a->set_training_token_equipped(true, soon()).ok());
     Command get;
     get.set_action(Command::GET);
     ASSERT_TRUE(a->party()->party_command(get, soon()).ok());
@@ -650,24 +652,28 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     invite.set_target_character_id(cb);
     const auto offer = a->party()->party_command(invite, soon());
     ASSERT_TRUE(offer.ok());
+    EXPECT_EQ(offer.value.peer_accessory(), State::ACCESSORY_UNSPECIFIED);
     const auto relation = offer.value.relation_id();
     ASSERT_NE(relation, 0U);
     const auto incoming = b->party()->poll_party(soon());
     ASSERT_TRUE(incoming);
     EXPECT_EQ(incoming->status(), State::INCOMING);
     EXPECT_EQ(incoming->peer_shard_id(), 0U);
+    EXPECT_EQ(incoming->peer_accessory(), State::ACCESSORY_UNSPECIFIED);
     Command accept;
     accept.set_action(Command::ACCEPT);
     accept.set_relation_id(relation);
     const auto grouped = b->party()->party_command(accept, soon());
     ASSERT_TRUE(grouped.ok());
     EXPECT_EQ(grouped.value.peer_shard_id(), 1U);
+    EXPECT_EQ(grouped.value.peer_accessory(), State::TRAINING_TOKEN);
     const auto expect_peer_shard = [&](std::uint64_t shard) {
         const auto deadline = soon();
         while (const auto update = a->party()->poll_party(deadline)) {
             ASSERT_EQ(update->status(), State::GROUPED);
             ASSERT_EQ(update->relation_id(), relation);
             ASSERT_EQ(update->peer_character_id(), cb);
+            EXPECT_EQ(update->peer_accessory(), State::ACCESSORY_NONE);
             if (update->peer_shard_id() == shard) return;
             // 转场可先使原绑定失效，随后目的分片才会激活。
             EXPECT_EQ(update->peer_shard_id(), 0U);
@@ -686,6 +692,20 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
 
     ASSERT_TRUE(b->scene()->transfer_scene(3, 2, soon()).ok());
     expect_peer_shard(2);
+    ASSERT_TRUE(b->train(1, soon()).ok());
+    ASSERT_TRUE(b->set_training_token_equipped(true, soon()).ok());
+    const auto worn = a->party()->poll_party(soon());
+    ASSERT_TRUE(worn);
+    EXPECT_EQ(worn->relation_id(), relation);
+    EXPECT_EQ(worn->peer_character_id(), cb);
+    EXPECT_EQ(worn->peer_shard_id(), 2U);
+    EXPECT_EQ(worn->peer_accessory(), State::TRAINING_TOKEN);
+
+    ASSERT_TRUE(b->set_training_token_equipped(true, soon()).ok());
+    EXPECT_EQ(b->set_star_chart_rubbing_equipped(true, soon()).error_code,
+              common::edge_error_equipment_unavailable);
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
     Command leave;
     leave.set_action(Command::LEAVE);
     leave.set_relation_id(relation);
@@ -694,6 +714,8 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     ASSERT_TRUE(solo);
     EXPECT_EQ(solo->status(), State::SOLO);
     EXPECT_EQ(solo->peer_shard_id(), 0U);
+    EXPECT_EQ(solo->peer_accessory(), State::ACCESSORY_UNSPECIFIED);
+    ASSERT_TRUE(b->set_training_token_equipped(false, soon()).ok());
     ASSERT_TRUE(b->scene()->transfer_scene(4, 1, soon()).ok());
     ASSERT_TRUE(a->heartbeat(soon()));
     EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));

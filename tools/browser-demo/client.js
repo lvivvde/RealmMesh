@@ -270,6 +270,7 @@ el("leaveBtn").onclick = () => {
   showAccessory(null);
   playing = false;
   snapshot = null;
+  showParty(null);
   me = null;
   queued = null;
   pendingOp = null;
@@ -496,7 +497,7 @@ function showParty(msg) {
     return;
   }
   if (el("partyPanel").hidden) return;
-  const {status, relationId, peerId, peerName, peerSceneId = "0"} = party;
+  const {status, relationId, peerId, peerName, peerSceneId = "0", peerAccessory} = party;
   const members = [];
   let meetDestination;
   if (status === "solo") {
@@ -553,7 +554,16 @@ function showParty(msg) {
     } else if (location) {
       const scene = node("small", location, "party-peer-scene");
       scene.dataset.sceneId = peerSceneId;
-      row.append(scene);
+      const item = itemDisplay[peerAccessory];
+      const accessory = node("small", peerAccessory === "" ? "未佩戴饰品" : "饰品待确认",
+        "party-peer-accessory");
+      if (item?.equippedField) {
+        accessory.textContent = "已佩戴" + item.name;
+        accessory.dataset.itemId = peerAccessory;
+      }
+      const details = node("div", null, "party-peer-details");
+      details.append(scene, accessory);
+      row.append(details);
     } else row.append(node("small", "自己"));
     return row;
   }));

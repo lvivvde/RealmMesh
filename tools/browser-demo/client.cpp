@@ -87,6 +87,12 @@ Json render_party(const PartyState& party) {
                    {"peerId", std::to_string(party.peer_character_id())}, {"peerName", party.peer_name()}};
     if (party.status() == PartyState::GROUPED) {
         result["peerSceneId"] = std::to_string(party.peer_shard_id());
+        switch (party.peer_accessory()) {
+            case PartyState::ACCESSORY_NONE: result["peerAccessory"] = ""; break;
+            case PartyState::TRAINING_TOKEN: result["peerAccessory"] = "training_token"; break;
+            case PartyState::STAR_CHART_RUBBING: result["peerAccessory"] = "star_chart_rubbing"; break;
+            default: break;
+        }
     }
     return result;
 }
