@@ -150,6 +150,7 @@ private:
         .exp = summary.exp(),
         .level = summary.level(),
         .training_tokens = summary.training_tokens(),
+        .expedition_letter_stage = summary.expedition_letter_stage(),
     };
 }
 
@@ -468,6 +469,29 @@ public:
             .replayed = result->replayed(),
             .training_tokens = result->training_tokens(),
         };
+        return reply;
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> expedition_letter(
+        bool deliver, TimePoint deadline) override {
+        const auto exchange = call(
+            [deliver](std::uint64_t id) {
+                common::ExpeditionLetterRequest request;
+                request.set_action(deliver ? common::ExpeditionLetterRequest::DELIVER
+                                           : common::ExpeditionLetterRequest::ACCEPT);
+                return common::encode(request, id);
+            },
+            realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT,
+            deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = common::decode_expedition_letter_result(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id())
+            return malformed<RealmCharacterView>();
+        const auto stage = result->character().expedition_letter_stage();
+        if (stage != 2 && (deliver || stage != 1))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
         return reply;
     }
 

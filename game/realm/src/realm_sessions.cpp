@@ -10,6 +10,7 @@
 #include "realmmesh/game/realm/training_rule.hpp"
 #include "realmmesh/observability/logger.hpp"
 
+#include <cstdlib>
 #include <exception>
 #include <type_traits>
 #include <utility>
@@ -23,6 +24,12 @@ struct Overloaded : Visitors... {
 };
 template <typename... Visitors>
 Overloaded(Visitors...) -> Overloaded<Visitors...>;
+
+bool at_letter_npc(const common::SceneLocation& location, const common::SceneLocation& npc) {
+    const auto dx = static_cast<std::int64_t>(location.x) - npc.x;
+    const auto dy = static_cast<std::int64_t>(location.y) - npc.y;
+    return location.shard_id == npc.shard_id && std::abs(dx) + std::abs(dy) <= 2;
+}
 
 }  // namespace
 
@@ -179,6 +186,18 @@ bool RealmSessions::handle(
                 request = Request{.body = TrainRequest{.seq = decoded->seq()}};
             }
             break;
+        case RealmMessageId::MESSAGE_ID_C2S_EXPEDITION_LETTER:
+            if (const auto decoded = common::decode_expedition_letter_request(payload)) {
+                using Letter = common::ExpeditionLetterRequest;
+                if (decoded->action() != Letter::ACCEPT && decoded->action() != Letter::DELIVER) {
+                    send_error(id, common::realm_request_id(payload).value_or(0),
+                               common::edge_error_expedition_letter_unavailable,
+                               "invalid expedition letter action");
+                    return true;
+                }
+                request = Request{.body = LetterRequest{decoded->action() == Letter::DELIVER}};
+            }
+            break;
         default:
             return false;
     }
@@ -324,6 +343,24 @@ bool RealmSessions::process(
                             .ok = true,
                             .value = store.choose_character(
                                 account_id, realm_id, character_id)};
+                    });
+            },
+            [&](const LetterRequest& letter) {
+                if (selecting || !session.character) return mismatch();
+                const auto location = config_.expedition_letter_enabled && scenes_
+                    ? scenes_->confirmed_location(id) : std::nullopt;
+                const auto& npc = letter.deliver ? config_.expedition_letter_keeper
+                                                 : config_.expedition_letter_guide;
+                if (!location || !at_letter_npc(*location, npc)) {
+                    send_error(id, request.request_id, common::edge_error_expedition_letter_unavailable,
+                               "expedition letter NPC is not within reach");
+                    return false;
+                }
+                return submit(id, session, request,
+                    [&store, account_id, character_id = session.character->character_id,
+                     deliver = letter.deliver] {
+                        return DataResult{.ok = true,
+                            .value = store.update_expedition_letter(account_id, realm_id, character_id, deliver)};
                     });
             },
             [&](const TrainRequest& train) {
@@ -504,6 +541,24 @@ void RealmSessions::finish(
                 if (chat_) chat_->selected(id, chosen->character_id);
                 outbox_.send(id, common::encode(reply, request.request_id));
             },
+            [&](const LetterRequest& letter) {
+                const auto& character =
+                    std::get<std::optional<common::RealmCharacter>>(result.value);
+                if (!character) {
+                    send_error(id, request.request_id, common::edge_error_character_not_owned,
+                               "character not owned");
+                    return;
+                }
+                session.character = *character;
+                if (letter.deliver && character->expedition_letter_stage != 2) {
+                    send_error(id, request.request_id, common::edge_error_expedition_letter_unavailable,
+                               "expedition letter has not been accepted");
+                    return;
+                }
+                common::ExpeditionLetterResult reply;
+                *reply.mutable_character() = summary(*character);
+                outbox_.send(id, common::encode(reply, request.request_id));
+            },
             [&](const TrainRequest& train) {
                 finish_train(
                     id,
@@ -582,6 +637,7 @@ common::CharacterSummary RealmSessions::summary(
     summary.set_exp(character.exp);
     summary.set_level(rule_.level(character.exp));
     summary.set_training_tokens(character.training_tokens);
+    summary.set_expedition_letter_stage(character.expedition_letter_stage);
     return summary;
 }
 

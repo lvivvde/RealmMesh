@@ -1,6 +1,7 @@
 #pragma once
 
 #include "realmmesh/game/common/player_data_config.hpp"
+#include "realmmesh/game/common/scene_store.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -37,6 +38,9 @@ struct RealmConfig {
         /// 显式目标允许列表；主分片 1 沿用上方配置。S3 只允许增加分片 2。
         std::vector<SceneTarget> targets;
     } scene;
+    bool expedition_letter_enabled{true};
+    common::SceneLocation expedition_letter_guide{1, 1, 1};
+    common::SceneLocation expedition_letter_keeper{2, 1, 2};
     struct ChatTarget {
         std::string instance_id{"chat-dev-01"};
         std::string server_identity{"chat-dev-01.chat.service"};

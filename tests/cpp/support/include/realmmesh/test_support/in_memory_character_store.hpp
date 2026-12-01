@@ -30,12 +30,13 @@ public:
     struct Stored {
         std::uint64_t account_id{0};
         RealmCharacter character;
+        std::uint32_t realm_id{1};
     };
 
-    void add(std::uint64_t account_id, RealmCharacter character) {
+    void add(std::uint64_t account_id, RealmCharacter character, std::uint32_t realm_id = 1) {
         const std::scoped_lock lock(mutex_);
         characters_[character.character_id] = {
-            account_id, std::move(character)};
+            account_id, std::move(character), realm_id};
     }
     [[nodiscard]] std::optional<RealmCharacter> stored(std::uint64_t id) const {
         const std::scoped_lock lock(mutex_);
@@ -69,17 +70,17 @@ public:
     }
 
     [[nodiscard]] CharacterRoster list_characters(
-        std::uint64_t account_id, std::uint32_t) const override {
+        std::uint64_t account_id, std::uint32_t realm_id) const override {
         std::unique_lock lock(mutex_);
         enter(lock);
         CharacterRoster roster;
         for (const auto& [id, stored] : characters_) {
-            if (stored.account_id == account_id) {
+            if (stored.account_id == account_id && stored.realm_id == realm_id) {
                 roster.characters.push_back(stored.character);
             }
         }
         if (const auto found = selected_.find(account_id);
-            found != selected_.end()) {
+            found != selected_.end() && characters_.at(found->second).realm_id == realm_id) {
             roster.last_selected_character_id = found->second;
         }
         return roster;
@@ -87,13 +88,14 @@ public:
 
     [[nodiscard]] CreateCharacterResult create_character(
         std::uint64_t account_id,
-        std::uint32_t,
+        std::uint32_t realm_id,
         std::string_view name,
         std::size_t max_characters) override {
         std::unique_lock lock(mutex_);
         enter(lock);
         std::size_t owned = 0;
         for (const auto& [id, stored] : characters_) {
+            if (stored.realm_id != realm_id) continue;
             if (stored.character.name == name) {
                 return {.outcome = CreateCharacterOutcome::NameTaken};
             }
@@ -104,24 +106,39 @@ public:
         }
         RealmCharacter character{
             .character_id = next_id_++, .name = std::string(name)};
-        characters_[character.character_id] = {account_id, character};
+        characters_[character.character_id] = {account_id, character, realm_id};
         return {.outcome = CreateCharacterOutcome::Created,
                 .character = character};
     }
 
     [[nodiscard]] std::optional<RealmCharacter> choose_character(
         std::uint64_t account_id,
-        std::uint32_t,
+        std::uint32_t realm_id,
         std::uint64_t character_id) override {
         std::unique_lock lock(mutex_);
         enter(lock);
         const auto found = characters_.find(character_id);
         if (found == characters_.end() ||
-            found->second.account_id != account_id) {
+            found->second.account_id != account_id || found->second.realm_id != realm_id) {
             return std::nullopt;
         }
         selected_[account_id] = character_id;
         return found->second.character;
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> update_expedition_letter(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool deliver) override {
+        std::unique_lock lock(mutex_);
+        enter(lock);
+        const auto found = characters_.find(character_id);
+        if (found == characters_.end() || found->second.account_id != account_id ||
+            found->second.realm_id != realm_id) return std::nullopt;
+        auto& character = found->second.character;
+        const auto expected = deliver ? 1U : 0U;
+        if (character.expedition_letter_stage == expected)
+            ++character.expedition_letter_stage;
+        return character;
     }
 
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
@@ -130,7 +147,7 @@ public:
         enter(lock);
         const auto found = characters_.find(write.character_id);
         if (found == characters_.end() ||
-            found->second.account_id != write.account_id) {
+            found->second.account_id != write.account_id || found->second.realm_id != write.realm_id) {
             return std::nullopt;
         }
         auto& character = found->second.character;

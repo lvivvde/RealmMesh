@@ -17,6 +17,8 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_CHARACTER_SELECTED:
     case realm_v1::MESSAGE_ID_C2S_TRAIN:
     case realm_v1::MESSAGE_ID_S2C_TRAIN_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER:
+    case realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT:
     case realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED:
         return true;
     case realm_v1::MESSAGE_ID_UNSPECIFIED:
@@ -157,6 +159,30 @@ std::optional<RealmSessionDisplaced> decode_realm_session_displaced(
     std::span<const std::byte> payload) {
     return detail::decode_message<RealmSessionDisplaced>(
         payload, realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED);
+}
+
+std::vector<std::byte> encode(
+    const ExpeditionLetterRequest& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER, request_id);
+}
+
+std::vector<std::byte> encode(
+    const ExpeditionLetterResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT, request_id);
+}
+
+std::optional<ExpeditionLetterRequest> decode_expedition_letter_request(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<ExpeditionLetterRequest>(
+        payload, realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER);
+}
+
+std::optional<ExpeditionLetterResult> decode_expedition_letter_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<ExpeditionLetterResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT);
 }
 
 }  // namespace realm::game::common

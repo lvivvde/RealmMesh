@@ -264,6 +264,16 @@ TEST_F(RealmSessionsTest, PhaseMismatchKeepsSessionOpen) {
     EXPECT_TRUE(realm.contains(first));
 }
 
+TEST_F(RealmSessionsTest, ExpeditionLetterRequiresAnExplicitActionAndSelectedCharacter) {
+    sessions().enter(first, account);
+    common::ExpeditionLetterRequest letter;
+    request(first, letter, 1);
+    EXPECT_EQ(error_code(reply(first, 1)), common::edge_error_expedition_letter_unavailable);
+    letter.set_action(common::ExpeditionLetterRequest::ACCEPT);
+    request(first, letter, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_phase_mismatch);
+}
+
 TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);

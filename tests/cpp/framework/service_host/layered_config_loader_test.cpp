@@ -114,6 +114,43 @@ TEST_F(LayeredConfigTest, RealmSceneTargetLoadsIdentityAndServerChosenEntry) {
     EXPECT_EQ(value.scene.targets[0].entry_y, 300);
     EXPECT_EQ(value.scene.targets[0].instance_id, "scene-dev-02");
 }
+TEST_F(LayeredConfigTest, RealmExpeditionLetterUsesDefaultsAndConfiguredNpcLocations) {
+    const auto load = [&](std::string_view section) {
+        write(root_ / "services/realm.lua",
+              std::string{"return { realm = { training_rule_file = 'rule.lua', "} +
+                  std::string{section} + " } }");
+        const auto layered = LayeredConfigLoader::load(root_, "realm");
+        return game::realm::load_realm_config(layered);
+    };
+    const auto defaults = load("");
+    EXPECT_TRUE(defaults.expedition_letter_enabled);
+    EXPECT_FALSE(load("expedition_letter = { enabled = false }").expedition_letter_enabled);
+    using game::common::SceneLocation;
+    EXPECT_EQ(defaults.expedition_letter_guide, (SceneLocation{1, 1, 1}));
+    EXPECT_EQ(defaults.expedition_letter_keeper, (SceneLocation{2, 1, 2}));
+    const auto custom = load("expedition_letter = { guide = {shard_id=2,x=0,y=17}, "
+                             "keeper = {shard_id=1,x=10000,y=300} }");
+    EXPECT_EQ(custom.expedition_letter_guide, (SceneLocation{2, 0, 17}));
+    EXPECT_EQ(custom.expedition_letter_keeper, (SceneLocation{1, 10000, 300}));
+}
+
+TEST_F(LayeredConfigTest, RealmExpeditionLetterRejectsInvalidNpcLocations) {
+    for (const auto* options : {"false", "{enabled='false'}", "{guide=false}",
+                                "{keeper={shard_id=0,x=1,y=1}}",
+                                "{guide={shard_id=1,x=10001,y=1}}",
+                                "{guide={shard_id=1,x=0,y=-1}}",
+                                "{guide={shard_id=1,x='1',y=1}}",
+                                "{guide={shard_id=2.5,x=1,y=1}}",
+                                "{keeper={shard_id=2,x=1}}"}) {
+        write(root_ / "services/realm.lua",
+              std::string{"return {realm={training_rule_file='rule.lua',expedition_letter="} +
+                  options + "}}");
+        const auto layered = LayeredConfigLoader::load(root_, "realm");
+        EXPECT_THROW(static_cast<void>(game::realm::load_realm_config(layered)),
+                     std::invalid_argument) << options;
+    }
+}
+
 TEST_F(LayeredConfigTest, RealmSceneDynamicRejectsNonBooleanValue) {
     write(
         root_ / "services/realm.lua",

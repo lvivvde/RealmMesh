@@ -11,7 +11,7 @@
 namespace realm::game::common {
 
 // Realm Session 业务消息(#93)。与 Edge 消息共用 Envelope 与 1999 EdgeError;
-// 错误码常量见 edge_protocol.hpp(3003-3010)。
+// 错误码常量见 edge_protocol.hpp。
 using CharacterSummary = ::realmmesh::protocol::realm::v1::CharacterSummary;
 using ListCharacters = ::realmmesh::protocol::realm::v1::ListCharacters;
 using CharacterList = ::realmmesh::protocol::realm::v1::CharacterList;
@@ -21,11 +21,13 @@ using SelectCharacter = ::realmmesh::protocol::realm::v1::SelectCharacter;
 using CharacterSelected = ::realmmesh::protocol::realm::v1::CharacterSelected;
 using Train = ::realmmesh::protocol::realm::v1::Train;
 using TrainResult = ::realmmesh::protocol::realm::v1::TrainResult;
+using ExpeditionLetterRequest = ::realmmesh::protocol::realm::v1::ExpeditionLetterRequest;
+using ExpeditionLetterResult = ::realmmesh::protocol::realm::v1::ExpeditionLetterResult;
 using RealmSessionDisplaced =
     ::realmmesh::protocol::realm::v1::RealmSessionDisplaced;
 using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 
-/// 只认领 1401-1409;Edge 编号(含 1999)交给 edge_message_id。
+/// 只认领 1401-1411;Edge 编号(含 1999)交给 edge_message_id。
 [[nodiscard]] std::optional<RealmMessageId> realm_message_id(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<std::uint64_t> realm_request_id(
@@ -48,6 +50,10 @@ using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 [[nodiscard]] std::vector<std::byte> encode(
     const TrainResult& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::vector<std::byte> encode(
+    const ExpeditionLetterRequest& message, std::uint64_t request_id = 0);
+[[nodiscard]] std::vector<std::byte> encode(
+    const ExpeditionLetterResult& message, std::uint64_t request_id = 0);
+[[nodiscard]] std::vector<std::byte> encode(
     const RealmSessionDisplaced& message, std::uint64_t request_id = 0);
 
 [[nodiscard]] std::optional<ListCharacters> decode_list_characters(
@@ -65,6 +71,10 @@ using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 [[nodiscard]] std::optional<Train> decode_train(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<TrainResult> decode_train_result(
+    std::span<const std::byte> payload);
+[[nodiscard]] std::optional<ExpeditionLetterRequest> decode_expedition_letter_request(
+    std::span<const std::byte> payload);
+[[nodiscard]] std::optional<ExpeditionLetterResult> decode_expedition_letter_result(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<RealmSessionDisplaced>
 decode_realm_session_displaced(std::span<const std::byte> payload);

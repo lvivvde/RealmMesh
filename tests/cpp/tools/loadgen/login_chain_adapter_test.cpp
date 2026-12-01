@@ -37,6 +37,10 @@ public:
         std::uint64_t, client::TimePoint) override {
         return {};
     }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> expedition_letter(
+        bool, client::TimePoint) override {
+        return {};
+    }
 
 private:
     bool closed_{false};

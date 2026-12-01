@@ -138,6 +138,10 @@ public:
             std::uint64_t, TimePoint) override {
             return {};
         }
+        [[nodiscard]] RealmReply<RealmCharacterView> expedition_letter(
+            bool, TimePoint) override {
+            return {};
+        }
 
     private:
         int& closes_;

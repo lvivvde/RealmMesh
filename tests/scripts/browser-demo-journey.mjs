@@ -42,6 +42,11 @@ async function connect(receiveWakeups = false) {
     return msg;
   };
   send.wakeupCount = () => hints;
+  send.disconnect = async () => {
+    const closed = once(ws, 'close', {signal});
+    ws.close();
+    await closed;
+  };
   send.expectWake = async before => {
     if (hints === before) await once(events, 'hint', {signal:AbortSignal.timeout(5000)});
     assert.equal(hints, before + 1);
@@ -62,6 +67,55 @@ async function observe(send, id, x, y, firstRequest = {}) {
     await delay(50);
   }
   assert.fail('另一窗口未观察到已确认落点');
+}
+
+async function checkLetterQuest(courier, observer) {
+  const account = {account:'camp_courier', password:'courier-password'};
+  const before = (await observer('state')).character;
+  const assertQuest = (character, stage, item) => {
+    assert.equal(character.expeditionLetterStage, stage);
+    assert.deepEqual(character.inventory.map(({id, quantity}) => [id, quantity]),
+                     item ? [[item, 1]] : []);
+  };
+  await courier('register', account);
+  const id = await join(courier, account.account, account.password, 'CampCourier');
+  const rejoin = async () => {
+    await courier.disconnect();
+    courier = await connect();
+    const roster = await courier('login', account);
+    const saved = roster.characters.find(role => role.id === id);
+    const selected = await courier('select', {id});
+    assert.deepEqual(saved, selected.character);
+    return selected;
+  };
+  assertQuest((await courier('state')).character, 0);
+  const chat = await courier('interact', {npcId:'guide'});
+  assert.ok(chat.dialogue);
+  assertQuest(chat.character, 0);
+  await assert.rejects(() => courier('quest', {action:'deliver'}), /任务/);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const accepted = await courier('quest', {action:'accept'});
+    assertQuest(accepted.character, 1, 'expedition_letter');
+  }
+  assertQuest((await rejoin()).character, 1, 'expedition_letter');
+
+  // 从营地出生点走到老舟身边，通过渡船进入遗迹。
+  await courier('move', {dx:2, dy:2});
+  await courier('move', {dx:0, dy:2});
+  const crossed = await courier('interact', {npcId:'boatman'});
+  assert.equal(crossed.adventure.sceneId, 2);
+  assertQuest(crossed.character, 1, 'expedition_letter');
+  await courier('move', {dx:1, dy:1});
+  const keeper = await courier('interact', {npcId:'keeper'});
+  assert.ok(keeper.dialogue);
+  assertQuest(keeper.character, 1, 'expedition_letter');
+  const delivered = await courier('quest', {action:'deliver'});
+  assertQuest(delivered.character, 2, 'star_chart_rubbing');
+  const resumed = await rejoin();
+  assert.equal(resumed.adventure.sceneId, 2);
+  assertQuest(resumed.character, 2, 'star_chart_rubbing');
+  assertQuest((await courier('quest', {action:'deliver'})).character, 2, 'star_chart_rubbing');
+  assert.deepEqual((await observer('state')).character, before, '交付只影响送信角色');
 }
 try {
   await Promise.race([once(bridge.stdout, 'data', {signal}), once(bridge, 'exit', {signal}).then(()=>{throw Error('bridge exited')})]);
@@ -153,6 +207,7 @@ try {
   const selectedAgain = await returning('select',{id:alpha});
   assert.equal(selectedAgain.character.level, trained.character.level);
   assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
+  await checkLetterQuest(spectator, b);
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
     await runBrowserJourney();

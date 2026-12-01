@@ -60,6 +60,8 @@ inline constexpr int edge_error_character_not_owned = 3007;
 inline constexpr int edge_error_max_level = 3008;
 inline constexpr int edge_error_invalid_training_seq = 3009;
 inline constexpr int edge_error_realm_data_unavailable = 3010;
+/// 远征信件动作、交互位置或当前任务阶段不满足要求。
+inline constexpr int edge_error_expedition_letter_unavailable = 3011;
 
 [[nodiscard]] inline std::span<const std::byte> protobuf_bytes(
     std::string_view value) noexcept {

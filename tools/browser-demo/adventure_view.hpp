@@ -13,7 +13,11 @@ inline nlohmann::json describe(const Catalog& catalog, std::uint64_t shard, int 
                              {"description", scene.description}});
     }
     auto inhabitants = nlohmann::json::array();
+    auto letter_contacts = nlohmann::json::object();
     for (const auto& npc : catalog.npcs) {
+        if (npc.id == "guide" || npc.id == "keeper") {
+            letter_contacts[npc.id] = {{"sceneId", npc.scene_id}, {"name", npc.name}};
+        }
         if (npc.scene_id == shard) {
             inhabitants.push_back({{"id", npc.id}, {"name", npc.name},
                                    {"role", npc.role}, {"action", npc.action_label},
@@ -22,7 +26,8 @@ inline nlohmann::json describe(const Catalog& catalog, std::uint64_t shard, int 
         }
     }
     return {{"sceneId", shard}, {"scenes", std::move(locations)},
-            {"npcs", std::move(inhabitants)}, {"interactionRadius", interaction_radius}};
+            {"npcs", std::move(inhabitants)}, {"letterContacts", std::move(letter_contacts)},
+            {"interactionRadius", interaction_radius}};
 }
 
 }  // namespace adventure
