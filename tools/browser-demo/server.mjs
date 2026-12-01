@@ -47,7 +47,44 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404).end();
   }
 });
-const sockets = new WebSocketServer({ noServer: true, maxPayload: 2048 });
+const sceneProtocol = "realmmesh-scene-v1";
+const sockets = new WebSocketServer({
+  noServer: true,
+  maxPayload: 2048,
+  handleProtocols: protocols => protocols.has(sceneProtocol) ? sceneProtocol : false,
+});
+// 只从原生客户端应答登记可见性。通知只唤醒观察方，坐标仍由观察方自己的 Scene 返回。
+const views = new Map();
+const notified = new Set();
+function visibleTo(actor, observer) {
+  return actor && actor.sceneId === observer.sceneId &&
+    (actor.members.has(observer.self) || observer.members.has(actor.self));
+}
+function notifyObservers(sender, before, after) {
+  for (const [ws, observer] of views) {
+    if (ws === sender || ws.protocol !== sceneProtocol ||
+        ws.readyState !== 1 || notified.has(ws)) continue;
+    if (visibleTo(before, observer) || visibleTo(after, observer)) {
+      notified.add(ws);
+      ws.send('{"sceneChanged":true}');
+    }
+  }
+}
+function rememberView(ws, message) {
+  if (!Array.isArray(message.members) || !message.adventure) return;
+  const me = message.members.find(member => member.id === message.self);
+  if (!me) return;
+  const before = views.get(ws);
+  const after = {
+    self: me.id, x: me.x, y: me.y, sceneId: message.adventure.sceneId,
+    members: new Set(message.members.map(member => member.id)),
+  };
+  views.set(ws, after);
+  if (!before || before.sceneId !== after.sceneId ||
+      before.x !== after.x || before.y !== after.y) {
+    notifyObservers(ws, before, after);
+  }
+}
 server.on("upgrade", (req, socket, head) => {
   if (req.url !== "/play" || !hosts.has(req.headers.host) ||
       !origins.has(req.headers.origin) || sockets.clients.size >= 8) {
@@ -72,6 +109,7 @@ sockets.on("connection", (ws) => {
       const request = JSON.parse(data.toString());
       if (typeof request?.op !== "string") return ws.close(1007);
       pending = true;
+      notified.delete(ws);
       child.stdin.write(JSON.stringify(request) + "\n");
     } catch {
       ws.close(1007);
@@ -83,6 +121,7 @@ sockets.on("connection", (ws) => {
       const message = JSON.parse(line);
       if (!Object.hasOwn(message, "position")) pending = false;
       ws.send(line);
+      rememberView(ws, message);
     } catch {
       ws.close(1011);
     }
@@ -91,7 +130,13 @@ sockets.on("connection", (ws) => {
   child.on("exit", () => ws.close());
   child.stdin.on("error", () => ws.close());
   ws.on("error", () => child.kill());
-  ws.on("close", () => child.kill());
+  ws.on("close", () => {
+    const previous = views.get(ws);
+    views.delete(ws);
+    notified.delete(ws);
+    child.kill();
+    if (previous) notifyObservers(ws, previous, null);
+  });
 });
 server.listen(port, process.env.REALMMESH_DEMO_BIND ?? "127.0.0.1", () =>
   console.log("RealmMesh: http://" + localHost),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,21 +14,39 @@ const bridge = spawn(process.execPath, [fileURLToPath(serverFile), ...process.ar
 });
 const clients = [];
 const signal = AbortSignal.timeout(55000);
-async function connect() {
-  const ws = new WebSocket('ws://'+host+'/play', {origin:'http://'+host});
+async function connect(receiveWakeups = false) {
+  const protocol = 'realmmesh-scene-v1';
+  const ws = new WebSocket('ws://'+host+'/play', receiveWakeups ? [protocol] : [],
+                           {origin:'http://'+host});
   clients.push(ws);
   await once(ws, 'open', {signal});
-  return async (op, args = {}) => {
-    let response = once(ws, 'message', {signal});
-    ws.send(JSON.stringify({op, ...args}));
-    let msg = JSON.parse((await response)[0]);
-    while ('position' in msg) {
-      response = once(ws, 'message', {signal});
-      msg = JSON.parse((await response)[0]);
+  assert.equal(ws.protocol, receiveWakeups ? protocol : '');
+  const events = new EventEmitter();
+  let hints = 0;
+  ws.on('message', data => {
+    const packet = JSON.parse(data);
+    if (packet.sceneChanged === true) {
+      assert.ok(receiveWakeups, '旧协议不应收到额外推送');
+      assert.deepEqual(packet, {sceneChanged:true}, '通知只能提示刷新');
+      hints++;
+      events.emit('hint');
+    } else if (!('position' in packet)) {
+      events.emit('reply', packet);
     }
+  });
+  const send = async (op, args = {}) => {
+    const response = once(events, 'reply', {signal});
+    ws.send(JSON.stringify({op, ...args}));
+    const [msg] = await response;
     assert.equal(msg.error, undefined, msg.error);
     return msg;
   };
+  send.wakeupCount = () => hints;
+  send.expectWake = async before => {
+    if (hints === before) await once(events, 'hint', {signal:AbortSignal.timeout(5000)});
+    assert.equal(hints, before + 1);
+  };
+  return send;
 }
 async function join(send, account, password, name) {
   assert.deepEqual((await send('login', {account,password})).characters, []);
@@ -46,7 +64,8 @@ async function observe(send, id, x, y) {
 }
 try {
   await Promise.race([once(bridge.stdout, 'data', {signal}), once(bridge, 'exit', {signal}).then(()=>{throw Error('bridge exited')})]);
-  const a = await connect(), b = await connect();
+  const a = await connect(), b = await connect(true);
+  const spectator = await connect(true);
   const registration={account:'camp_guest',password:'camp-password'};
   assert.equal((await a('register',registration)).registered,true);
   await assert.rejects(()=>a('register',{...registration,password:'different-password'}),/注册未完成/);
@@ -54,8 +73,19 @@ try {
   const beta = await join(b, 'scene-second', 'second-secret', 'SceneBeta');
   await observe(a,beta,0,0);
   await observe(b,alpha,0,0);
+  const before = b.wakeupCount();
+  await a('move',{dir:'right'});
+  await b.expectWake(before);
+  // 同一观察者尚未读取状态时，连续移动只能留下一次刷新通知。
+  await a('move',{dir:'left'});
   await a('move',{dir:'right'});
   await observe(b,alpha,1,0);
+  assert.equal(b.wakeupCount(), before + 1);
+  assert.equal(spectator.wakeupCount(), 0, '未选角色的连接不可订阅场景活动');
+  const afterRead = b.wakeupCount();
+  await assert.rejects(() => a('move',{dx:97,dy:1}), /无效步幅/);
+  await b('state');
+  assert.equal(b.wakeupCount(), afterRead, '失败的移动不可唤醒观察者');
   await b('move',{dir:'down'});
   await observe(a,beta,0,1);
   const initial = await a('state');
@@ -84,7 +114,27 @@ try {
   assert.equal(observed.rank, 1);
 
   await a('move',{dx:-2,dy:-2});
+  await b('state');
+  const beforeLeave = b.wakeupCount();
+  assert.equal((await a('travel',{sceneId:2})).adventure.sceneId, 2);
+  await b.expectWake(beforeLeave);
+  let visible = true;
+  for (let i = 0; i < 30 && visible; i++) {
+    visible = (await b('state')).members.some(member => member.id === alpha);
+    if (visible) await delay(50);
+  }
+  assert.equal(visible, false, '玩家转场后应退出原分片');
+  const beforeOtherShardMove = b.wakeupCount();
+  await a('move',{dir:'right'});
+  await b('state');
+  assert.equal(b.wakeupCount(), beforeOtherShardMove, '跨分片移动不可唤醒原分片玩家');
+  assert.equal(spectator.wakeupCount(), 0);
+  assert.equal((await a('travel',{sceneId:1})).adventure.sceneId, 1);
+  await b.expectWake(beforeOtherShardMove);
+  await b('state');
+  const beforeDisconnect = b.wakeupCount();
   clients[0].terminate();
+  await b.expectWake(beforeDisconnect);
   const returning = await connect();
   const roster = await returning('login',registration);
   const saved = roster.characters.find(character => character.id === alpha);
