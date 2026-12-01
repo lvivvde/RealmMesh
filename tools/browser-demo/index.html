@@ -169,7 +169,7 @@
                 <rect x="-10" y="-6" width="20" height="12" fill="url(#grid)" />
                 <g id="dots"></g>
               </svg>
-              <div class="map-key">金色 · 自己　蓝色 · 队友　白色 · NPC</div>
+              <div class="map-key">金色 · 自己　绿色 · 队友　蓝色 · 其他玩家　白色 · NPC</div>
               <div id="destinations"></div>
             </section>
             <section id="bag" class="popup" aria-labelledby="bagTitle" hidden>
@@ -206,6 +206,7 @@
             <div class="tabs panel-tabs" role="group" aria-label="冒险手记">
               <button id="npcTab" aria-pressed="true">场景人物</button
               ><button id="rankTab" aria-pressed="false">排行榜</button>
+              <button id="partyTab" aria-controls="partyPanel" aria-pressed="false" hidden>队伍<span id="partyNotice" aria-label="收到组队邀请" hidden>1</span></button>
             </div>
             <div id="npcPanel"><div id="npcs"></div></div>
             <div id="rankPanel" hidden>
@@ -214,6 +215,15 @@
               </div>
               <ol id="ranks"></ol>
             </div>
+            <section id="partyPanel" aria-labelledby="partyTab" hidden>
+              <fieldset id="partyControls" aria-label="双人组队">
+                <h2 id="partyTitle"></h2>
+                <p id="partyStatus"></p>
+                <ul id="partyMembers"></ul>
+                <div id="partyActions"></div>
+              </fieldset>
+              <small id="partyPending" role="status" hidden>等待确认…</small>
+            </section>
             <section id="letterQuest" aria-labelledby="questName" hidden>
               <div class="quest-heading">
                 <h2 id="questName">营地来信</h2><small id="questStage"></small>

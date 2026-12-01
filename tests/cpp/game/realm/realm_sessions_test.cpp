@@ -324,6 +324,139 @@ TEST_F(RealmSessionsTest, TrainingTokenEquipmentFollowsTrainingAndAcknowledgesSt
     EXPECT_FALSE(store_.stored(id)->training_token_equipped);
 }
 
+class RealmPartyTest : public RealmSessionsTest {
+protected:
+    using Command = common::PartyCommand;
+    using State = common::PartyState;
+    static constexpr EdgeConnectionId third{3};
+
+    void SetUp() override {
+        static_cast<void>(sessions());
+        for (const auto connection : {first, second, third}) {
+            const auto owner = 100 + connection.value;
+            const auto character = 200 + connection.value;
+            store_.add(owner, {.character_id = character,
+                               .name = "Hero" + std::to_string(connection.value)});
+            sessions_->enter(connection, owner);
+            common::SelectCharacter select;
+            select.set_character_id(character);
+            request(connection, select, 1);
+        }
+    }
+
+    // 第一次 GET 可与选角流水发送；读取本次请求号，跳过先抵达的选角回包。
+    std::vector<std::byte> act(EdgeConnectionId id, Command::Action action,
+                               std::uint64_t target = 0, std::uint64_t relation = 0) {
+        Command command;
+        command.set_action(action);
+        command.set_target_character_id(target);
+        command.set_relation_id(relation);
+        const auto request_id = ++request_id_;
+        auto count = for_session(id).size();
+        request(id, command, request_id);
+        for (;;) {
+            const auto& result = reply(id, ++count);
+            if (result.empty() || common::realm_request_id(result) == request_id ||
+                common::edge_request_id(result) == request_id) return result;
+        }
+    }
+
+    State state(EdgeConnectionId id, Command::Action action = Command::GET,
+                std::uint64_t target = 0, std::uint64_t relation = 0) {
+        auto response = common::decode_party_state(act(id, action, target, relation));
+        EXPECT_TRUE(response);
+        return response.value_or(State{});
+    }
+
+    State latest_change(EdgeConnectionId id) {
+        const auto messages = for_session(id);
+        EXPECT_FALSE(messages.empty());
+        if (messages.empty()) return {};
+        const auto& last = *messages.back();
+        EXPECT_EQ(common::realm_request_id(last), 0U);
+        const auto update = common::decode_party_changed(last);
+        EXPECT_TRUE(update);
+        return update.value_or(State{});
+    }
+
+private:
+    std::uint64_t request_id_{1};
+};
+
+TEST_F(RealmPartyTest, OnlySubscribedPartnersCanFormAndLeaveTheSameRelation) {
+    constexpr int unavailable = common::edge_error_party_unavailable;
+    EXPECT_EQ(state(first).status(), State::SOLO);
+    static_cast<void>(reply(second));  // 已选角的旧客户端没有订阅组队。
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 202)), unavailable);
+    EXPECT_EQ(for_session(second).size(), 1U);
+    EXPECT_EQ(error_code(act(second, Command::INVITE, 201)), unavailable);
+    EXPECT_EQ(state(second).status(), State::SOLO);
+    EXPECT_EQ(state(third).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(first, Command::GET, 201)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 201)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 202, 7)), unavailable);
+
+    const auto offered = state(first, Command::INVITE, 202);
+    const auto relation = offered.relation_id();
+    ASSERT_NE(relation, 0U);
+    EXPECT_EQ(offered.status(), State::OUTGOING);
+    EXPECT_EQ(offered.peer_character_id(), 202U);
+    EXPECT_EQ(offered.peer_name(), "Hero2");
+    const auto incoming = latest_change(second);
+    EXPECT_EQ(incoming.status(), State::INCOMING);
+    EXPECT_EQ(incoming.relation_id(), relation);
+    EXPECT_EQ(incoming.peer_character_id(), 201U);
+    EXPECT_EQ(incoming.peer_name(), "Hero1");
+    EXPECT_EQ(error_code(act(third, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(third, Command::INVITE, 202)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(second, Command::CANCEL, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(second, Command::ACCEPT, 201, relation)), unavailable);
+    EXPECT_EQ(state(second).status(), State::INCOMING);
+
+    EXPECT_EQ(state(second, Command::ACCEPT, 0, relation).status(), State::GROUPED);
+    EXPECT_EQ(latest_change(first).status(), State::GROUPED);
+    EXPECT_EQ(error_code(act(second, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::CANCEL, 0, relation)), unavailable);
+    EXPECT_EQ(state(first, Command::LEAVE, 0, relation).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).peer_character_id(), 0U);
+    EXPECT_EQ(state(second).relation_id(), 0U);
+
+    const auto next = state(second, Command::INVITE, 201).relation_id();
+    ASSERT_NE(next, relation);
+    EXPECT_EQ(error_code(act(first, Command::DECLINE, 0, relation)), unavailable);
+    EXPECT_EQ(state(first, Command::DECLINE, 0, next).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+    const auto cancelled = state(first, Command::INVITE, 202).relation_id();
+    EXPECT_EQ(state(first, Command::CANCEL, 0, cancelled).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+}
+
+TEST_F(RealmPartyTest, ClosingOrDisplacingEitherMemberClearsOnlyTheOriginalPair) {
+    static_cast<void>(state(first));
+    static_cast<void>(state(second));
+    static_cast<void>(state(third));
+    const auto relation = state(first, Command::INVITE, 202).relation_id();
+    EXPECT_EQ(state(second, Command::ACCEPT, 0, relation).status(), State::GROUPED);
+    const EdgeConnectionId replacement{4};
+    sessions_->enter(replacement, 101);  // 同账号顶替已组队的角色。
+    EXPECT_EQ(outbox_.closed.count(first.value), 1U);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(replacement, Command::GET)), common::edge_error_phase_mismatch);
+    common::SelectCharacter select;
+    select.set_character_id(201);
+    request(replacement, select, 20);
+    EXPECT_EQ(state(replacement).status(), State::SOLO);
+
+    const auto next = state(third, Command::INVITE, 202).relation_id();
+    sessions_->closed(first);  // 旧连接的迟到关闭不应解散后来的邀请。
+    EXPECT_EQ(state(second).relation_id(), next);
+    sessions_->closed(second);
+    EXPECT_EQ(latest_change(third).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(replacement, Command::INVITE, 202)),
+              common::edge_error_party_unavailable);
+}
+
 TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);

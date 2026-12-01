@@ -81,6 +81,15 @@ async function observeEquipment(send, id, exp, equipped) {
   assert.fail('另一窗口未观察到目标角色的排行与装备');
 }
 
+async function observeParty(send, status) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const {party} = await send('state');
+    if (party?.status === status) return party;
+    await delay(50);
+  }
+  assert.fail('另一会话未收到队伍状态 ' + status);
+}
+
 async function checkLetterQuest(courier, observer) {
   const account = {account:'camp_courier', password:'courier-password'};
   const before = (await observer('state')).character;
@@ -157,6 +166,7 @@ try {
   await observe(a,beta,0,1);
   const initial = await a('state');
   assert.equal(initial.adventure.sceneId, 1);
+  assert.equal(initial.members.find(member => member.id === beta)?.name, 'SceneBeta');
   assert.deepEqual(initial.character.inventory, []);
   assert.equal(initial.adventure.npcs.find(npc => npc.id === 'trainer').nearby, false);
   assert.ok((await a('interact',{npcId:'guide'})).dialogue);
@@ -182,10 +192,25 @@ try {
   assert.equal(observed.rank, 1);
   assert.equal((await b('state')).character.trainingTokenEquipped, false);
 
+  const offer = (await a('party', {action:'invite', targetId:beta})).party;
+  assert.equal(offer.status, 'outgoing');
+  assert.equal(offer.peerId, beta);
+  assert.match(offer.relationId, /^[1-9]\d*$/);
+  const incoming = await observeParty(b, 'incoming');
+  assert.equal(incoming.peerId, alpha);
+  assert.equal(incoming.relationId, offer.relationId);
+  const accepted = (await b('party', {action:'accept', relationId:incoming.relationId})).party;
+  assert.equal(accepted.status, 'grouped');
+  assert.equal(accepted.relationId, offer.relationId);
+  assert.equal((await observeParty(a, 'grouped')).peerName, 'SceneBeta');
+
   await a('move',{dx:-2,dy:-2});
   await b('state');
   const beforeLeave = b.wakeupCount();
-  assert.equal((await a('travel',{sceneId:2})).adventure.sceneId, 2);
+  const across = await a('travel',{sceneId:2});
+  assert.equal(across.adventure.sceneId, 2);
+  assert.equal(across.party.status, 'grouped');
+  assert.equal(across.party.relationId, offer.relationId);
   await b.expectWake(beforeLeave);
   let visible = true;
   for (let i = 0; i < 30 && visible; i++) {
@@ -204,6 +229,7 @@ try {
   const beforeDisconnect = b.wakeupCount();
   clients[0].terminate();
   await b.expectWake(beforeDisconnect);
+  assert.equal((await observeParty(b, 'solo')).relationId, '0');
   const returning = await connect();
   const roster = await returning('login',registration);
   const saved = roster.characters.find(character => character.id === alpha);
@@ -215,6 +241,7 @@ try {
   assert.deepEqual(alt?.inventory, [], '同账号的新角色拥有独立背包');
   assert.equal(alt.trainingTokenEquipped, false);
   const selectedAgain = await returning('select',{id:alpha});
+  assert.equal(selectedAgain.party.status, 'solo');
   assert.equal(selectedAgain.character.level, trained.character.level);
   assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
   assert.equal(selectedAgain.character.trainingTokenEquipped, true);
@@ -343,6 +370,23 @@ async function runBrowserJourney() {
     await a.page.locator('#dots circle').first().waitFor({state:'visible'});
     await waitUntil(() => a.reads.ordinary > 0);
     const b = await joinPage('scene-second', 'second-secret', 'SceneBeta');
+    await b.page.locator('#partyTab').click();
+    await b.page.locator(`[data-party-action="invite"][data-target-id="${a.state().self}"]`).click();
+    await a.page.locator('#partyNotice').waitFor();
+    await a.page.locator('#partyTab').click();
+    await a.page.locator('#partyPanel[data-status="incoming"] [data-party-action="accept"]').click();
+    for (const participant of [a,b]) {
+      const roster = participant.page.locator('#partyPanel[data-status="grouped"] #partyMembers');
+      for (const member of [a,b]) {
+        await roster.locator(`[data-character-id="${member.state().self}"]`)
+          .filter({hasText: member.state().character.name}).waitFor();
+      }
+    }
+    await a.page.locator('[data-party-action="leave"]').click();
+    for (const participant of [a,b]) {
+      await participant.page.locator('#partyPanel[data-status="solo"]').waitFor();
+      await participant.page.locator('#npcTab').click();
+    }
     async function waitUntil(predicate) {
       for(let i=0;i<100;i++) { if(predicate()) return; await delay(70); }
       assert.fail('页面场景未同步');

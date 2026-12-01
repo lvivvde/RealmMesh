@@ -118,9 +118,14 @@ private:
     struct TrainingTokenEquipmentRequest {
         bool equipped;
     };
+    struct PartyRequest {
+        common::PartyCommand::Action action;
+        std::uint64_t target_character_id;
+        std::uint64_t relation_id;
+    };
     using RequestBody = std::variant<
         ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest,
-        TrainingTokenEquipmentRequest>;
+        TrainingTokenEquipmentRequest, PartyRequest>;
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;
@@ -130,6 +135,7 @@ private:
         std::uint64_t account_id{0};
         RealmSessionPhase phase{RealmSessionPhase::Selecting};
         std::optional<common::RealmCharacter> character;
+        common::PartyState party;
         bool busy{false};
         std::deque<Request> waiting;
     };
@@ -151,6 +157,9 @@ private:
     };
 
     void process_next(edge::EdgeConnectionId id, Session& session);
+    void process_party(edge::EdgeConnectionId id, Session& session,
+                       const PartyRequest& command, std::uint64_t request_id);
+    void disconnect_party(const Session& session);
     /// 返回 true 表示已提交数据访问(会话进入忙碌,等待完成)。
     [[nodiscard]] bool process(
         edge::EdgeConnectionId id, Session& session, const Request& request);
@@ -197,6 +206,9 @@ private:
     observability::Logger* logger_{nullptr};
     std::unordered_map<edge::EdgeConnectionId, Session> sessions_;
     std::unordered_map<std::uint64_t, edge::EdgeConnectionId> online_;
+    // 仅登记已选角且主动查询过队伍的会话。旧客户端不会收到队伍推送。
+    std::unordered_map<std::uint64_t, edge::EdgeConnectionId> party_sessions_;
+    std::uint64_t next_party_relation_id_{1};
     std::unordered_map<std::uint64_t, PendingData> pending_;
     std::uint64_t next_data_id_{1};
     /// 最后声明、最先析构:先回收工作线程,再释放 store 之外的簿记。

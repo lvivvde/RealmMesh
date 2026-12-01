@@ -65,14 +65,13 @@ RealmSessions::~RealmSessions() = default;
 
 void RealmSessions::enter(
     edge::EdgeConnectionId session, std::uint64_t account_id) {
+    closed(session);
     if (const auto online = online_.find(account_id);
         online != online_.end() && online->second != session) {
         const auto displaced = online->second;
         outbox_.send(displaced, common::encode(common::RealmSessionDisplaced{}));
         outbox_.close(displaced);
-        if (chat_) chat_->closed(displaced);
-        if (scenes_ != nullptr) scenes_->closed(displaced);
-        sessions_.erase(displaced);
+        closed(displaced);
     }
     online_[account_id] = session;
     sessions_[session] = Session{.account_id = account_id};
@@ -85,6 +84,7 @@ void RealmSessions::closed(edge::EdgeConnectionId session) {
         online != online_.end() && online->second == session) {
         online_.erase(online);
     }
+    disconnect_party(found->second);
     if (chat_) chat_->closed(session);
     if (scenes_ != nullptr) scenes_->closed(session);
     sessions_.erase(found);
@@ -209,6 +209,12 @@ bool RealmSessions::handle(
                 request = Request{.body = TrainingTokenEquipmentRequest{decoded->equipped()}};
             }
             break;
+        case RealmMessageId::MESSAGE_ID_C2S_PARTY_COMMAND:
+            if (const auto decoded = common::decode_party_command(payload)) {
+                request = Request{.body = PartyRequest{
+                    decoded->action(), decoded->target_character_id(), decoded->relation_id()}};
+            }
+            break;
         default:
             return false;
     }
@@ -306,6 +312,11 @@ bool RealmSessions::process(
 
     return std::visit(
         Overloaded{
+            [&](const PartyRequest& command) {
+                if (selecting || !session.character) return mismatch();
+                process_party(id, session, command, request.request_id);
+                return false;
+            },
             [&](const ListRequest&) {
                 if (!selecting) return mismatch();
                 return submit(id, session, request, [&store, account_id] {
@@ -499,6 +510,7 @@ void RealmSessions::finish(
 
     std::visit(
         Overloaded{
+            [](const PartyRequest&) {},  // 队伍动作在帧线程内同步完成。
             [&](const ListRequest&) {
                 const auto& roster =
                     std::get<common::CharacterRoster>(result.value);

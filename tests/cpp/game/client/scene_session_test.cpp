@@ -1,4 +1,5 @@
 #include "realmmesh/game/client/scene_session.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -29,6 +30,26 @@ protected:
                     if (event.kind !=
                         network::TransportEventKind::MessageReceived)
                         continue;
+                    if (common::decode_party_command(event.payload)) {
+                        common::PartyState invitation;
+                        invitation.set_status(common::PartyState::INCOMING);
+                        invitation.set_relation_id(42);
+                        invitation.set_peer_character_id(11);
+                        invitation.set_peer_name("旅人");
+                        const auto send = [&](auto bytes) {
+                            static_cast<void>(server_->send(event.session_id, bytes));
+                        };
+                        send(common::encode_party_changed(invitation));
+                        send(common::encode(common::PartyState{}, *common::realm_request_id(event.payload)));
+                        send(common::encode_party_changed(invitation));
+                        send(common::encode_party_changed(common::PartyState{}));
+                        common::SceneUnavailable unavailable;
+                        unavailable.set_shard_id(1);
+                        unavailable.set_binding_epoch(1);
+                        unavailable.set_retry_after_seconds(1);
+                        send(common::encode(unavailable));
+                        continue;
+                    }
                     const auto id = common::edge_request_id(event.payload);
                     if (!id || !common::decode_heartbeat_request(event.payload))
                         continue;
@@ -93,6 +114,25 @@ TEST_F(SceneSessionTest, HeartbeatKeepsInterleavedSceneNotificationsInOrder) {
         EXPECT_EQ(std::get<common::SceneEvent>(*notice).event_seq(), seq);
     }
 }
+TEST_F(SceneSessionTest, PartyReplySupersedesEarlierPushAndScenePollPreservesLatestChange) {
+    auto session = connect();
+    ASSERT_NE(session, nullptr);
+    auto* party = session->party();
+    ASSERT_NE(party, nullptr);
+    common::PartyCommand get;
+    get.set_action(common::PartyCommand::GET);
+    const auto reply = party->party_command(get, Clock::now() + 2s);
+    ASSERT_TRUE(reply.ok());
+    EXPECT_EQ(reply.value.status(), common::PartyState::SOLO);
+    EXPECT_FALSE(party->poll_party(TimePoint{}));
+
+    ASSERT_TRUE(session->scene()->poll_scene(Clock::now() + 1s));
+    const auto latest = party->poll_party(TimePoint{});
+    ASSERT_TRUE(latest);
+    EXPECT_EQ(latest->status(), common::PartyState::SOLO);
+    EXPECT_FALSE(party->poll_party(TimePoint{}));
+}
+
 TEST_F(
     SceneSessionTest,
     NotificationOverflowClosesOnlySlowSessionWithoutDereferencingReleasedStream) {

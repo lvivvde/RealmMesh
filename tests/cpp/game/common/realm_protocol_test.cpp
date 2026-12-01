@@ -76,6 +76,59 @@ TEST(RealmProtocolTest, EquipmentRequestDistinguishesExplicitRemovalFromMissingS
     EXPECT_FALSE(decode_training_token_equipment_result(wire));
 }
 
+TEST(RealmProtocolTest, PartyCommandsPreserveTargetAndRelationIds) {
+    constexpr std::uint64_t target = 0xffff'ffff'ffff'ffffULL;
+    constexpr std::uint64_t relation = 0x8000'0000'0000'0001ULL;
+    PartyCommand invite;
+    invite.set_action(PartyCommand::INVITE);
+    invite.set_target_character_id(target);
+    const auto wire = encode(invite, 15);
+    EXPECT_EQ(realm_message_id(wire), RealmMessageId::MESSAGE_ID_C2S_PARTY_COMMAND);
+    EXPECT_EQ(realm_request_id(wire), 15U);
+    const auto invitation = decode_party_command(wire);
+    ASSERT_TRUE(invitation);
+    EXPECT_EQ(invitation->action(), PartyCommand::INVITE);
+    EXPECT_EQ(invitation->target_character_id(), target);
+    EXPECT_EQ(invitation->relation_id(), 0U);
+
+    PartyCommand accept;
+    accept.set_action(PartyCommand::ACCEPT);
+    accept.set_relation_id(relation);
+    const auto acceptance = decode_party_command(encode(accept, 16));
+    ASSERT_TRUE(acceptance);
+    EXPECT_EQ(acceptance->action(), PartyCommand::ACCEPT);
+    EXPECT_EQ(acceptance->relation_id(), relation);
+    EXPECT_EQ(acceptance->target_character_id(), 0U);
+}
+
+TEST(RealmProtocolTest, PartyStateReplyAndPushUseDistinctEnvelopes) {
+    PartyState state;
+    state.set_status(PartyState::INCOMING);
+    state.set_relation_id(0x8000'0000'0000'0001ULL);
+    state.set_peer_character_id(0xffff'ffff'ffff'ffffULL);
+    state.set_peer_name("旅人");
+
+    const auto reply = encode(state, 17);
+    const auto push = encode_party_changed(state);
+    EXPECT_EQ(realm_message_id(reply), RealmMessageId::MESSAGE_ID_S2C_PARTY_STATE);
+    EXPECT_EQ(realm_message_id(push), RealmMessageId::MESSAGE_ID_S2C_PARTY_CHANGED);
+    EXPECT_EQ(realm_request_id(reply), 17U);
+    EXPECT_EQ(realm_request_id(push), 0U);
+    EXPECT_FALSE(decode_party_state(push));
+    EXPECT_FALSE(decode_party_changed(reply));
+    EXPECT_FALSE(decode_party_command(reply));
+
+    const auto result = decode_party_state(reply);
+    const auto notice = decode_party_changed(push);
+    ASSERT_TRUE(result);
+    ASSERT_TRUE(notice);
+    EXPECT_EQ(result->status(), PartyState::INCOMING);
+    EXPECT_EQ(result->relation_id(), state.relation_id());
+    EXPECT_EQ(result->peer_character_id(), state.peer_character_id());
+    EXPECT_EQ(result->peer_name(), "旅人");
+    EXPECT_EQ(notice->SerializeAsString(), result->SerializeAsString());
+}
+
 /// Realm 与 Edge 两组编号互不认领:各自的 message_id 解析只接受本组。
 TEST(RealmProtocolTest, EdgeAndRealmIdsDoNotOverlap) {
     const auto realm_wire = encode(Train{}, 1);
@@ -97,6 +150,7 @@ TEST(RealmProtocolTest, ErrorCodesFollowSpec) {
     EXPECT_EQ(edge_error_invalid_training_seq, 3009);
     EXPECT_EQ(edge_error_realm_data_unavailable, 3010);
     EXPECT_EQ(edge_error_equipment_unavailable, 3012);
+    EXPECT_EQ(edge_error_party_unavailable, 3013);
 }
 
 }  // namespace

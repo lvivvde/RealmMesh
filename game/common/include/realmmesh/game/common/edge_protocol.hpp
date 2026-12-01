@@ -64,6 +64,8 @@ inline constexpr int edge_error_realm_data_unavailable = 3010;
 inline constexpr int edge_error_expedition_letter_unavailable = 3011;
 /// 未指定佩戴状态，或角色没有可佩戴的训练徽记。
 inline constexpr int edge_error_equipment_unavailable = 3012;
+/// 组队指令、对方角色或当前组队关系不满足要求。
+inline constexpr int edge_error_party_unavailable = 3013;
 
 [[nodiscard]] inline std::span<const std::byte> protobuf_bytes(
     std::string_view value) noexcept {

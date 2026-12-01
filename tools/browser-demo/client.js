@@ -42,12 +42,14 @@ function peerPositions(state) {
 let pumpTimer;
 let npcKey = "",
   ranksKey = "",
+  partyKey = "",
   travelKey = "";
 
 function send(op, args = {}) {
   if (pendingOp || ws.readyState !== WebSocket.OPEN) return false;
   pendingOp = op;
   if (op === "equipment") showEquipmentAction();
+  if (op === "party") updatePartyControls();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
     if (sceneHintPending && snapshot) {
@@ -69,9 +71,10 @@ function act(op, args = {}) {
     return;
   }
   if (!send(op, args)) {
-    const replacedEquipment = queued?.op === "equipment";
+    const replaced = queued?.op;
     queued = { op, args };
-    if (op === "equipment" || replacedEquipment) showEquipmentAction();
+    if (op === "equipment" || replaced === "equipment") showEquipmentAction();
+    if (op === "party" || replaced === "party") updatePartyControls();
   }
 }
 function message(text) {
@@ -251,14 +254,14 @@ el("leaveBtn").onclick = () => {
   message("正在返回角色名册…");
   connect(true);
 };
-function panel(rank) {
-  el("npcPanel").hidden = rank;
-  el("rankPanel").hidden = !rank;
-  el("rankTab").setAttribute("aria-pressed", rank);
-  el("npcTab").setAttribute("aria-pressed", !rank);
+function panel(name) {
+  for (const id of ["npc", "rank", "party"]) {
+    el(id + "Panel").hidden = name !== id;
+    el(id + "Tab").setAttribute("aria-pressed", name === id);
+  }
+  if (name === "party") showParty(snapshot);
 }
-el("rankTab").onclick = () => panel(true);
-el("npcTab").onclick = () => panel(false);
+for (const id of ["npc", "rank", "party"]) el(id + "Tab").onclick = () => panel(id);
 
 function node(tag, text, className) {
   const item = document.createElement(tag);
@@ -271,6 +274,7 @@ function showRoles(roles) {
   snapshot = null;
   me = null;
   queued = null;
+  showParty(null);
   cancelMovement();
   popup("map", false);
   el("auth").hidden = true;
@@ -425,6 +429,70 @@ function showRanks(msg) {
     rows.unshift(node("li", "暂时无法刷新，显示上次排行。", "muted"));
   el("ranks").replaceChildren(...rows);
 }
+function updatePartyControls() {
+  const busy = pendingOp === "party" || queued?.op === "party";
+  el("partyControls").disabled = !playing || busy;
+  el("partyPending").hidden = !busy;
+}
+function showParty(msg) {
+  const party = msg?.party;
+  el("partyTab").hidden = !party;
+  el("partyNotice").hidden = party?.status !== "incoming";
+  if (!party) {
+    partyKey = "";
+    if (!el("partyPanel").hidden) panel("npc");
+    return;
+  }
+  if (el("partyPanel").hidden) return;
+  const {status, relationId, peerId, peerName} = party;
+  const members = [];
+  if (status === "solo") {
+    for (const m of msg.members) {
+      if (m.id === msg.self) continue;
+      const name = m.name || msg.leaderboard?.find(r => r.id === m.id)?.name;
+      members.push([m.id, name || "旅人 #" + m.id]);
+    }
+  } else if (status === "grouped") {
+    members.push([msg.self, msg.character.name], [peerId, peerName]);
+  }
+  const key = JSON.stringify([party, members]);
+  if (key === partyKey) return;
+  partyKey = key;
+  el("partyPanel").dataset.status = status;
+  el("partyTitle").textContent = status === "solo" ? "附近玩家" :
+    status === "grouped" ? "队伍成员 · 2 / 2" : "组队邀请";
+  const text = status === "incoming" ? peerName + " 邀请你组队。" :
+    status === "outgoing" ? "已邀请 " + peerName + "，等待回应。" :
+    status === "solo" && !members.length ? "附近暂无其他玩家。" : "";
+  el("partyStatus").textContent = text;
+  el("partyStatus").hidden = !text;
+  function actionButton(action, label, targetId) {
+    const b = node("button", label);
+    b.type = "button";
+    b.dataset.partyAction = action;
+    const args = targetId ? {action, targetId} : {action, relationId};
+    if (targetId) b.dataset.targetId = targetId;
+    b.onclick = () => act("party", args);
+    return b;
+  }
+  el("partyMembers").replaceChildren(...members.map(([id, name]) => {
+    const row = node("li", null);
+    row.dataset.characterId = id;
+    row.append(node("span", name));
+    if (status === "solo") {
+      const invite = actionButton("invite", "邀请", id);
+      invite.setAttribute("aria-label", "邀请 " + name + " 组队");
+      row.append(invite);
+    } else row.append(node("small", id === msg.self ? "自己" : "队友"));
+    return row;
+  }));
+  const actions = el("partyActions");
+  actions.replaceChildren();
+  if (status === "incoming") actions.append(actionButton("accept", "接受"), actionButton("decline", "拒绝"));
+  if (status === "outgoing") actions.append(actionButton("cancel", "撤回邀请"));
+  if (status === "grouped") actions.append(actionButton("leave", "离开队伍"));
+  updatePartyControls();
+}
 function showMap(msg) {
   const scenes = msg.adventure?.scenes ?? [],
     id = msg.adventure?.sceneId;
@@ -460,13 +528,16 @@ function showMap(msg) {
   const dots = (msg.adventure?.npcs ?? []).map((n) =>
     dot(n.x, n.y, "#e8e6c9", 0.16),
   );
-  for (const m of msg.members)
-    dots.push(dot(m.x, m.y, m.id === msg.self ? "#f3c778" : "#81bbdc", 0.25));
+  for (const m of msg.members) {
+    const teammate = msg.party?.status === "grouped" && msg.party.peerId === m.id;
+    dots.push(dot(m.x, m.y, m.id === msg.self ? "#f3c778" : teammate ? "#8bd891" : "#81bbdc", 0.25));
+  }
   el("dots").replaceChildren(...dots);
 }
 function update(msg) {
   const previous = snapshot?.adventure?.sceneId;
   const previousCharacter = snapshot?.character;
+  const previousParty = snapshot?.party;
   snapshot = msg;
   me = msg.members.find((m) => m.id === msg.self);
   const info = msg.adventure,
@@ -500,6 +571,7 @@ function update(msg) {
   showNpcs(info?.npcs ?? []);
   showQuest(msg);
   showRanks(msg);
+  showParty(msg);
   showMap(msg);
   draw(msg, el("hero").textContent);
   if (msg.dialogue) {
@@ -509,6 +581,9 @@ function update(msg) {
       if (gained > 0) feedback += " 经验 +" + gained + "。";
     }
     message(feedback);
+  }
+  if (msg.party?.status === "incoming" && msg.party.relationId !== previousParty?.relationId) {
+    message(msg.party.peerName + " 邀请你组队，可在「队伍」中回应。");
   }
 }
 function connect(rejoin = false) {
@@ -530,6 +605,7 @@ function connect(rejoin = false) {
     message("连接已关闭，刷新页面重新登录");
     playing = false;
     showEquipmentAction();
+    showParty(null);
     el("connection").textContent = "已断开";
     el("connection").classList.remove("online");
   };
@@ -576,6 +652,7 @@ function connect(rejoin = false) {
         message(msg.character.trainingTokenEquipped ? "已佩戴训练徽记。" : "已摘下训练徽记。");
       }
     }
+    if (repliedOp === "party") updatePartyControls();
     peersBeforeHint = null;
     if (queued) {
       const { op, args } = queued;

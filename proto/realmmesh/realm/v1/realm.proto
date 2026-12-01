@@ -6,7 +6,7 @@ option optimize_for = LITE_RUNTIME;
 
 // Realm Session 业务消息(#93)。与 edge.proto 共用 common.v1.Envelope
 // (protocol_version 不变)与 1999 EdgeError;编号永久,不复用。
-// C2S 请求的 request_id 由回包原样回显;1409 为服务器推送,request_id 为 0。
+// C2S 请求的 request_id 由回包原样回显。1409 和 1416 为服务器推送，request_id 为 0。
 enum MessageId {
   MESSAGE_ID_UNSPECIFIED = 0;
 
@@ -29,6 +29,10 @@ enum MessageId {
   MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT = 1411;
   MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED = 1412;
   MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT = 1413;
+  MESSAGE_ID_C2S_PARTY_COMMAND = 1414;
+  MESSAGE_ID_S2C_PARTY_STATE = 1415;
+  // 与 1415 共用 PartyState 载荷。
+  MESSAGE_ID_S2C_PARTY_CHANGED = 1416;
 }
 
 message CharacterSummary {
@@ -107,4 +111,35 @@ message SetTrainingTokenEquipped {
 
 message TrainingTokenEquipmentResult {
   CharacterSummary character = 1;
+}
+
+message PartyCommand {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    GET = 1;
+    INVITE = 2;
+    ACCEPT = 3;
+    DECLINE = 4;
+    CANCEL = 5;
+    LEAVE = 6;
+  }
+  Action action = 1;
+  // INVITE 指定受邀角色。GET 不需要任何编号。
+  uint64 target_character_id = 2;
+  // ACCEPT、DECLINE、CANCEL、LEAVE 指定最近一次确认的关系编号。
+  uint64 relation_id = 3;
+}
+
+message PartyState {
+  enum Status {
+    SOLO = 0;
+    OUTGOING = 1;
+    INCOMING = 2;
+    GROUPED = 3;
+  }
+  // 从接收者自己的角色视角描述邀请或队伍。
+  Status status = 1;
+  uint64 relation_id = 2;
+  uint64 peer_character_id = 3;
+  string peer_name = 4;
 }
