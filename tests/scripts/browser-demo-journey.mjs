@@ -58,6 +58,38 @@ try {
   await observe(b,alpha,1,0);
   await b('move',{dir:'down'});
   await observe(a,beta,0,1);
+  const initial = await a('state');
+  assert.equal(initial.adventure.sceneId, 1);
+  assert.equal(initial.adventure.npcs.find(npc => npc.id === 'trainer').nearby, false);
+  assert.ok((await a('interact',{npcId:'guide'})).dialogue);
+  await assert.rejects(() => a('interact',{npcId:'trainer',x:4,y:2}), /靠近/);
+  await assert.rejects(() => a('interact',{npcId:'sentinel'}), /当前场景/);
+  assert.equal((await a('state')).character.exp, initial.character.exp);
+
+  await a('move',{dx:2,dy:2});
+  const trained = await a('interact',{npcId:'trainer'});
+  assert.equal(trained.character.exp, initial.character.exp + 10);
+  assert.ok(trained.dialogue);
+  // 排行榜由各窗口独立读取已提交的经验，允许查询缓存刷新。
+  let observed;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const snapshot = await b('state');
+    assert.equal(snapshot.leaderboardAvailable, true);
+    observed = snapshot.leaderboard.find(row => row.id === alpha);
+    if (observed?.exp === trained.character.exp) break;
+    await delay(100);
+  }
+  assert.equal(observed?.exp, trained.character.exp);
+  assert.equal(observed.name, 'SceneAlpha');
+  assert.equal(observed.rank, 1);
+
+  await a('move',{dx:-2,dy:-2});
+  clients[0].terminate();
+  const returning = await connect();
+  const roster = await returning('login',registration);
+  const saved = roster.characters.find(character => character.id === alpha);
+  assert.equal(saved?.exp, trained.character.exp);
+  assert.equal((await returning('select',{id:alpha})).character.level, trained.character.level);
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
     await runBrowserJourney();
@@ -166,5 +198,16 @@ async function runBrowserJourney() {
     await waitUntil(()=>own().x<turning);
     await mouse.up();await delay(350);
     const stopped={...own()};await delay(500);assert.deepEqual(own(),stopped);
+    const oldExp=a.state().character.exp;
+    await a.page.getByRole('button',{name:/林教官 · (前往|训练)/}).click();
+    await waitUntil(()=>a.state().character.exp>oldExp);
+    await a.page.getByRole('button',{name:'排行榜'}).click();
+    await a.page.locator('#ranks .mine').filter({hasText:'SceneAlpha'}).waitFor();
+    await a.page.getByRole('button',{name:'切换角色'}).click();
+    await a.page.getByRole('heading',{name:'选择出行角色'}).waitFor();
+    await a.page.getByRole('button',{name:'SceneAlpha'}).click();
+    await a.page.locator('#world').waitFor({state:'visible'});
+    assert.ok(a.state().character.exp>oldExp);
+    assert.deepEqual(a.errors,[]);
   } finally { await browser.close(); }
 }

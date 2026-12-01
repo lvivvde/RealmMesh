@@ -1,0 +1,545 @@
+import {
+  draw,
+  pause,
+  groundCell,
+  npcAtLabel,
+  npcCostumes,
+  mark,
+  preview,
+  rollback,
+} from "./world.js";
+
+const el = (id) => document.getElementById(id);
+const field = el("field");
+const socketUrl = new URL("play", location.href);
+socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+let ws;
+let credentials = null;
+let waiting = false,
+  playing = false,
+  queued = null,
+  snapshot = null,
+  me = null;
+let goal = null,
+  approach = null,
+  direction = "",
+  stride = 1;
+let nextMove = 0,
+  nextState = 0,
+  pressed = null,
+  stickPointer = null;
+let npcKey = "",
+  ranksKey = "",
+  travelKey = "";
+
+function send(op, args = {}) {
+  if (waiting || ws.readyState !== WebSocket.OPEN) return false;
+  waiting = true;
+  ws.send(JSON.stringify({ op, ...args }));
+  return true;
+}
+function act(op, args = {}) {
+  if (ws.readyState !== WebSocket.OPEN) {
+    message("连接已断开，请刷新后重新登录。");
+    return;
+  }
+  if (!send(op, args)) queued = { op, args };
+}
+function message(text) {
+  (playing ? el("feedback") : el("status")).textContent = text;
+}
+function formData(form) {
+  return Object.fromEntries(new FormData(form));
+}
+function tab(register) {
+  el("register").hidden = !register;
+  el("login").hidden = register;
+  el("regTab").setAttribute("aria-pressed", register);
+  el("loginTab").setAttribute("aria-pressed", !register);
+  message("");
+}
+el("loginTab").onclick = () => tab(false);
+el("regTab").onclick = () => tab(true);
+el("login").onsubmit = (e) => {
+  e.preventDefault();
+  const login = formData(e.currentTarget);
+  if (send("login", login)) {
+    credentials = login;
+    message("正在验证账号并等待排队放行…");
+  }
+};
+el("register").onsubmit = (e) => {
+  e.preventDefault();
+  const { account, password, confirm } = formData(e.currentTarget);
+  if (password !== confirm) {
+    message("两次输入的口令不一致");
+    return;
+  }
+  if (send("register", { account, password })) message("正在创建账号…");
+};
+el("create").onsubmit = (e) => {
+  e.preventDefault();
+  if (send("create", formData(e.currentTarget))) message("正在创建角色…");
+};
+
+function cancelMovement() {
+  goal = null;
+  approach = null;
+  pressed = null;
+  direction = "";
+  mark(null);
+  stickPointer = null;
+  el("knob").style.transform = "";
+}
+function popup(name, open = el(name).hidden) {
+  for (const id of ["map", "bag"]) {
+    const show = open && id === name;
+    el(id).hidden = !show;
+    el(id + "Btn").setAttribute("aria-expanded", show);
+  }
+}
+for (const id of ["map", "bag"]) el(id + "Btn").onclick = () => popup(id);
+document
+  .querySelectorAll("[data-close]")
+  .forEach((b) => (b.onclick = () => popup(b.dataset.close, false)));
+for (let i = 0; i < 18; i++) el("slots").append(document.createElement("span"));
+el("leaveBtn").onclick = () => {
+  cancelMovement();
+  pause();
+  playing = false;
+  snapshot = null;
+  me = null;
+  queued = null;
+  waiting = false;
+  const oldSocket = ws;
+  oldSocket.onmessage = null;
+  oldSocket.onclose = null;
+  oldSocket.close(1000);
+  el("lobby").hidden = false;
+  el("auth").hidden = false;
+  el("world").hidden = true;
+  el("roles").hidden = true;
+  document.body.classList.remove("in-game");
+  message("正在返回角色名册…");
+  connect(true);
+};
+function panel(rank) {
+  el("npcPanel").hidden = rank;
+  el("rankPanel").hidden = !rank;
+  el("rankTab").setAttribute("aria-pressed", rank);
+  el("npcTab").setAttribute("aria-pressed", !rank);
+}
+el("rankTab").onclick = () => panel(true);
+el("npcTab").onclick = () => panel(false);
+
+function node(tag, text, className) {
+  const item = document.createElement(tag);
+  if (text !== null) item.textContent = text;
+  if (className) item.className = className;
+  return item;
+}
+function showRoles(roles) {
+  playing = false;
+  snapshot = null;
+  me = null;
+  queued = null;
+  cancelMovement();
+  popup("map", false);
+  el("auth").hidden = true;
+  el("roles").hidden = false;
+  el("lobby").hidden = false;
+  el("world").hidden = true;
+  document.body.classList.remove("in-game");
+  message(roles.length ? "选择角色进入场景" : "先创建一个角色，再进入场景。");
+  const cards = roles.map((role) => {
+    const b = node("button", role.name, "role");
+    b.setAttribute("aria-label", role.name);
+    if (role.level != null)
+      b.append(
+        node("small", "等级 " + role.level + " · " + role.exp + " 经验"),
+      );
+    b.title =
+      role.level == null
+        ? role.name
+        : "等级 " + role.level + " · " + role.exp + " 经验";
+    b.onclick = () => {
+      if (send("select", { id: role.id })) {
+        el("hero").textContent = role.name;
+        message("正在进入场景…");
+      }
+    };
+    return b;
+  });
+  el("list").replaceChildren(...cards);
+}
+function npcAction(id) {
+  const npc = snapshot?.adventure?.npcs.find((n) => n.id === id);
+  if (!npc) return;
+  cancelMovement();
+  if (npc.nearby) {
+    act("interact", { npcId: id });
+    return;
+  }
+  goal = { x: npc.x, y: npc.y };
+  approach = id;
+  stride = 2;
+  nextMove = 0;
+  mark(goal);
+  message("正在前往" + npc.name + "身边…");
+  pump();
+}
+function showNpcs(npcs) {
+  const key = JSON.stringify(npcs);
+  if (npcKey === key) return;
+  npcKey = key;
+  const rows = npcs.map((n) => {
+    const row = node("div", null, "npc");
+    const desc = node("div", null, "npc-info");
+    desc.append(
+      node("b", n.name),
+      node("small", n.role + " · " + n.x + ", " + n.y),
+    );
+    const b = node("button", n.nearby ? n.action : "前往");
+    b.setAttribute("aria-label", n.name + " · " + b.textContent);
+    b.onclick = () => npcAction(n.id);
+    const portrait = node("span", null, "portrait");
+    const cell = npcCostumes[n.id] ?? 2;
+    portrait.style.backgroundPosition =
+      ((cell % 4) * 100) / 3 + "% " + Math.floor(cell / 4) * 100 + "%";
+    portrait.setAttribute("aria-hidden", "true");
+    row.append(portrait, desc, b);
+    return row;
+  });
+  el("npcs").replaceChildren(...rows);
+}
+function showRanks(msg) {
+  const ranks = msg.leaderboard ?? [];
+  const key = JSON.stringify([ranks, msg.self, msg.leaderboardAvailable]);
+  if (ranksKey === key) return;
+  ranksKey = key;
+  const rows = ranks.map((r) => {
+    const row = node(
+      "li",
+      null,
+      "rank-row" + (r.id === msg.self ? " mine" : ""),
+    );
+    row.append(node("i", r.rank), node("span", r.name), node("strong", r.exp));
+    return row;
+  });
+  if (!rows.length)
+    rows.push(
+      node(
+        "li",
+        msg.leaderboardAvailable === false
+          ? "排行榜暂时无法读取"
+          : "尚无排行记录",
+        "muted",
+      ),
+    );
+  else if (msg.leaderboardAvailable === false)
+    rows.unshift(node("li", "暂时无法刷新，显示上次排行。", "muted"));
+  el("ranks").replaceChildren(...rows);
+}
+function showMap(msg) {
+  const scenes = msg.adventure?.scenes ?? [],
+    id = msg.adventure?.sceneId;
+  const key = JSON.stringify([scenes, id]);
+  if (key !== travelKey) {
+    travelKey = key;
+    const rows = scenes.map((s) => {
+      const row = node("div", null, "destination"),
+        here = s.id === id;
+      row.append(node("strong", s.name));
+      if (here) row.append(node("small", "当前场景", "muted"));
+      else {
+        const b = node("button", "传送");
+        b.setAttribute("aria-label", "传送至" + s.name);
+        b.onclick = () => {
+          cancelMovement();
+          act("travel", { sceneId: s.id });
+        };
+        row.append(b);
+      }
+      return row;
+    });
+    el("destinations").replaceChildren(...rows);
+  }
+  if (!me || el("map").hidden) return;
+  function dot(x, y, color, r) {
+    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    Object.entries({ cx: x - me.x, cy: y - me.y, r, fill: color }).forEach(
+      ([k, v]) => c.setAttribute(k, v),
+    );
+    return c;
+  }
+  const dots = (msg.adventure?.npcs ?? []).map((n) =>
+    dot(n.x, n.y, "#e8e6c9", 0.16),
+  );
+  for (const m of msg.members)
+    dots.push(dot(m.x, m.y, m.id === msg.self ? "#f3c778" : "#81bbdc", 0.25));
+  el("dots").replaceChildren(...dots);
+}
+function update(msg) {
+  const previous = snapshot?.adventure?.sceneId;
+  snapshot = msg;
+  me = msg.members.find((m) => m.id === msg.self);
+  const info = msg.adventure,
+    place = info?.scenes.find((s) => s.id === info.sceneId)?.name ?? "边境营地";
+  if (!playing) {
+    playing = true;
+    el("lobby").hidden = true;
+    el("world").hidden = false;
+    document.body.classList.add("in-game");
+    message("选择人物，与附近的 NPC 交谈。");
+  }
+  if (previous !== undefined && previous !== info?.sceneId) {
+    cancelMovement();
+    popup("map", false);
+    message("已抵达" + place + "。");
+  }
+  if (msg.character) {
+    el("hero").textContent = msg.character.name;
+    el("level").textContent = "等级 " + msg.character.level;
+    el("exp").textContent = "经验 " + msg.character.exp;
+  }
+  el("sceneName").textContent = place;
+  // Scene 的可见成员随 AOI 变化，数量仅表示自己周围的人数。
+  el("population").textContent = "附近 " + msg.members.length + " 人";
+  el("coords").textContent = me ? me.x + " / " + me.y : "";
+  showNpcs(info?.npcs ?? []);
+  showRanks(msg);
+  showMap(msg);
+  draw(msg, el("hero").textContent);
+  if (msg.dialogue) message(msg.dialogue);
+}
+function connect(rejoin = false) {
+  ws = new WebSocket(socketUrl);
+  el("connection").textContent = "连接中";
+  el("connection").classList.remove("online");
+  ws.onopen = () => {
+    if (rejoin && credentials) send("login", credentials);
+    el("connection").textContent = "已连接";
+    el("connection").classList.add("online");
+  };
+  ws.onclose = () => {
+    cancelMovement();
+    waiting = false;
+    queued = null;
+    message("连接已关闭，刷新页面重新登录");
+    playing = false;
+    el("connection").textContent = "已断开";
+    el("connection").classList.remove("online");
+  };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if ("position" in msg) {
+      message("排队位置：" + msg.position);
+      return;
+    }
+    waiting = false;
+    if (msg.error) {
+      cancelMovement();
+      rollback();
+      message(msg.error);
+    } else if (msg.registered) {
+      el("login").elements.account.value =
+        el("register").elements.account.value;
+      el("register").reset();
+      tab(false);
+      el("login").elements.password.focus();
+      message("注册成功，请输入口令登录。");
+    } else if (msg.characters) {
+      el("login").elements.password.value = "";
+      showRoles(msg.characters);
+    } else if (msg.members) {
+      update(msg);
+    }
+    if (queued) {
+      const { op, args } = queued;
+      queued = null;
+      send(op, args);
+    } else pump();
+  };
+}
+connect();
+
+function point(e) {
+  goal = groundCell(field, e);
+  approach = null;
+  mark(goal);
+}
+field.oncontextmenu = (e) => e.preventDefault();
+field.onpointerdown = (e) => {
+  if (!playing || ![0, 2].includes(e.button)) return;
+  e.preventDefault();
+  if (e.button === 0) {
+    const npc = npcAtLabel(field, e);
+    if (npc) {
+      npcAction(npc);
+      return;
+    }
+  }
+  cancelMovement();
+  pressed = {
+    id: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    at: performance.now(),
+    dragged: false,
+  };
+  field.setPointerCapture(e.pointerId);
+  stride = e.button === 2 ? 2 : 1;
+  point(e);
+  nextMove = 0;
+  pump();
+};
+field.onpointermove = (e) => {
+  if (pressed?.id !== e.pointerId) return;
+  if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > 4)
+    pressed.dragged = true;
+  if (pressed.dragged) {
+    point(e);
+    pump();
+  }
+};
+field.onpointerup = (e) => {
+  if (pressed?.id !== e.pointerId) return;
+  const halt = pressed.dragged || performance.now() - pressed.at > 250;
+  pressed = null;
+  if (halt) cancelMovement();
+};
+field.onpointercancel = cancelMovement;
+field.onlostpointercapture = () => {
+  if (pressed) cancelMovement();
+};
+
+const keys = {
+  w: "up",
+  s: "down",
+  a: "left",
+  d: "right",
+  arrowup: "up",
+  arrowdown: "down",
+  arrowleft: "left",
+  arrowright: "right",
+};
+window.addEventListener("keydown", (e) => {
+  if (
+    !playing ||
+    e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.target.matches("input,textarea")
+  )
+    return;
+  const key = e.key.toLowerCase();
+  if (keys[key]) {
+    e.preventDefault();
+    if (!e.repeat) {
+      cancelMovement();
+      direction = keys[key];
+      nextMove = 0;
+      pump();
+    }
+    return;
+  }
+  if (e.repeat) return;
+  if (key === "escape") {
+    cancelMovement();
+    popup("map", false);
+  }
+  if (key === "b" || key === "f9" || key === "m") {
+    e.preventDefault();
+    popup(key === "m" ? "map" : "bag");
+  }
+  if (key === "e") {
+    const npcs = snapshot?.adventure?.npcs ?? [];
+    const nearby = npcs
+      .filter((n) => n.nearby)
+      .sort(
+        (a, b) =>
+          Math.abs(a.x - me.x) +
+          Math.abs(a.y - me.y) -
+          Math.abs(b.x - me.x) -
+          Math.abs(b.y - me.y),
+      );
+    if (nearby.length) npcAction(nearby[0].id);
+    else message("靠近人物，或在场景人物中选择「前往」。");
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (keys[e.key.toLowerCase()] === direction) direction = "";
+});
+function stickMove(e) {
+  if (stickPointer !== e.pointerId) return;
+  const rect = el("stick").getBoundingClientRect(),
+    x = e.clientX - rect.left - rect.width / 2,
+    y = e.clientY - rect.top - rect.height / 2;
+  direction =
+    Math.hypot(x, y) < 8
+      ? ""
+      : Math.abs(x) > Math.abs(y)
+        ? x > 0
+          ? "right"
+          : "left"
+        : y > 0
+          ? "down"
+          : "up";
+  const factor = Math.min(1, 19 / (Math.hypot(x, y) || 1));
+  el("knob").style.transform =
+    "translate(" + x * factor + "px," + y * factor + "px)";
+  pump();
+}
+el("stick").onpointerdown = (e) => {
+  if (stickPointer !== null) return;
+  cancelMovement();
+  stickPointer = e.pointerId;
+  el("stick").setPointerCapture(e.pointerId);
+  nextMove = 0;
+  stickMove(e);
+};
+el("stick").onpointermove = stickMove;
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+  el("stick").addEventListener(type, (e) => {
+    if (e.pointerId === stickPointer) cancelMovement();
+  });
+window.addEventListener("blur", cancelMovement);
+document.addEventListener("visibilitychange", cancelMovement);
+function pump() {
+  if (
+    !playing ||
+    waiting ||
+    document.hidden ||
+    ws.readyState !== WebSocket.OPEN
+  )
+    return;
+  const now = performance.now();
+  if (
+    approach &&
+    snapshot.adventure?.npcs.some((n) => n.id === approach && n.nearby)
+  ) {
+    const id = approach;
+    cancelMovement();
+    send("interact", { npcId: id });
+    return;
+  }
+  if (goal && me) {
+    const clamp = (n) => Math.max(-stride, Math.min(stride, n));
+    const dx = clamp(goal.x - me.x),
+      dy = clamp(goal.y - me.y);
+    if (dx || dy) {
+      if (now >= nextMove && send("move", { dx, dy })) {
+        preview("", dx, dy);
+        nextMove = now + 150;
+      }
+      return;
+    }
+    cancelMovement();
+  }
+  if (direction && now >= nextMove && send("move", { dir: direction })) {
+    preview(direction);
+    nextMove = now + 150;
+  } else if (!direction && now >= nextState && send("state"))
+    nextState = now + 300;
+}
+setInterval(pump, 32);

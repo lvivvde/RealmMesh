@@ -36,6 +36,7 @@ add_subdirectory(game/realm)
 add_subdirectory(game/scene)
 add_subdirectory(game/chat)
 add_subdirectory(tools/loadgen)
+add_subdirectory(tools/browser-demo)
 
 # 跨切面:不属于任何单个源码目录的测试入口。
 add_subdirectory(layering)

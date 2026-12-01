@@ -368,6 +368,10 @@ Login Chain 与后续 Realm Session，使用 `game/client` 完成登录、选角
 窗口断开时回收子进程。该接口属于演示工具，Gateway、Realm、Scene 沿用既有协议。
 启用本机注册时，兼容进程通过 Player Data Store 的仅插入接口开通开发账号，重名不覆盖凭据。浏览器不取得数据库连接信息；注册后的登录仍经过 Login Verifier。
 
+浏览器显示玩家的已确认坐标及 Scene 可见成员。两个场景分片分别由持有独立 mTLS 身份的 Scene 实例承载。地图切换和 NPC 摆渡共用 Realm Session 的转场接口，目标分片完成确认后桥接进程读取新快照。演示桥接进程根据本次确认的分片和位置校验 NPC 互动距离。训练沿用 Realm 的动作序号与角色持久化规则。
+
+经验榜读取同一个 Realm 下已提交的角色经验，按经验降序、角色名升序取前 20 条。查询使用覆盖 Realm、经验和名字的联合索引。每个浏览器会话短暂缓存榜单，本角色完成训练后立即更新。
+
 依赖方向与 framework 的严格判据见 [ADR-0014](adr/0014-four-layer-dependency-direction.md)，新功能的归属查 [code-layout](agents/code-layout.md)。四处倒挂已按 ADR 五步全部移除，`layering_guard_test` 不再带白名单：任何反向依赖都直接失败。
 
 - `framework/network`：QUIC、TLS/TCP、长度帧、客户端竞速策略、自研 HTTPS 服务边。

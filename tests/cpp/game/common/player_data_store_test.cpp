@@ -590,6 +590,39 @@ TEST_F(PlayerDataStoreTest, ChoosingVerifiesOwnershipAndRecordsLastSelected) {
     EXPECT_EQ(store.list_characters(42, 1).last_selected_character_id, 0U);
 }
 
+TEST_F(PlayerDataStoreTest, RanksCommittedExperienceWithinEachRealm) {
+    provision_player(42, "player");
+    auto writer = open_store();
+    auto reader = open_store();
+    EXPECT_TRUE(reader.experience_leaderboard(1).empty());
+    for (std::uint64_t id = 1; id <= 21; ++id) {
+        writer.provision_character({id, 42, 1, "Hero" + std::to_string(id)});
+    }
+    writer.provision_character({22, 42, 2, "OtherRealm"});
+    for (const auto write : {TrainingWrite{42, 1, 3, 1, 20},
+                             TrainingWrite{42, 1, 2, 1, 20},
+                             TrainingWrite{42, 1, 1, 1, 10},
+                             TrainingWrite{42, 2, 22, 1, 90}}) {
+        const auto result = writer.record_training(write);
+        ASSERT_TRUE(result.has_value());
+        ASSERT_TRUE(result->committed);
+    }
+    const auto rows = reader.experience_leaderboard(1);
+    ASSERT_EQ(rows.size(), 20U);
+    EXPECT_EQ(rows[0].name, "Hero2");
+    EXPECT_EQ(rows[0].character_id, 2U);
+    EXPECT_EQ(rows[0].exp, 20U);
+    EXPECT_EQ(rows[0].rank, 1U);
+    EXPECT_EQ(rows[1].name, "Hero3");
+    EXPECT_EQ(rows[1].rank, 1U);
+    EXPECT_EQ(rows[2].name, "Hero1");
+    EXPECT_EQ(rows[2].rank, 3U);
+    EXPECT_EQ(rows.back().rank, 4U);
+    const auto trained = writer.record_training({42, 1, 1, 2, 30});
+    ASSERT_TRUE(trained && trained->committed);
+    EXPECT_EQ(reader.experience_leaderboard(1).front().name, "Hero1");
+}
+
 TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     provision_player(42, "player");
     auto store = open_store();
