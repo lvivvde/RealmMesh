@@ -23,7 +23,7 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 
 本机双人演示通过回环 WebSocket 把网页操作送到兼容进程。兼容进程使用 HTTPS 登录和排队，再通过 TLS/TCP 向 Gateway 与 Realm 收发上述业务帧。每个窗口独立建立会话。[演示规格](specs/2026-11-18-browser-mmo-demo.md)
 
-协商 `realmmesh-scene-v1` 的网页收到 `{"sceneChanged":true}` 后，可以在下一次 `state` 请求中附上 `"waitForSceneChange":true`。兼容进程若已有完整快照，可为第一条 Scene 推送等待最多 60 毫秒，推送已到时立即处理。如果这次请求刚从 Realm 刷新快照，则直接排空已到的通知。省略该字段的普通 `state` 请求沿用短轮询。所有成员坐标来自请求方自己的 Scene 会话。
+协商 `realmmesh-scene-v1` 的网页收到 `{"sceneChanged":true}` 后，可以在下一次 `state` 请求中附上 `"waitForSceneChange":true`。兼容进程若已有完整快照，可为第一条 Scene 推送等待最多 60 毫秒，推送已到时立即处理。若周期校准已到期，兼容进程先短暂检查当前分片的连续新事件。取得新事件时先返回更新后的视图，再在同一会话读取完整快照供后续请求使用。缺少新事件或需要恢复时，先同步读取快照。省略该字段的普通 `state` 请求沿用短轮询。所有成员坐标来自请求方自己的 Scene 会话。
 
 同一 WebSocket 子协议支持在 `select` 请求中显式传入 `"partyHints":true`。选角成功后，受邀窗口可收到 `{"partyChanged":true}`。桥接进程只在原生邀请应答确认目标角色后发出此提醒。网页通过自己的普通 `state` 请求读取 Realm 的组队推送，取得邀请人和关系号。省略该选项的窗口仍可通过原有刷新流程查看邀请。
 
