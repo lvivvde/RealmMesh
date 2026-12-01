@@ -743,6 +743,29 @@ public:
             });
     }
 
+    [[nodiscard]] std::vector<ExperienceRanking> experience_leaderboard(
+        std::uint32_t realm_id) const {
+        const auto realm = database_realm_id(realm_id);
+        return translate_driver_errors([&] {
+            auto client = pool_->acquire();
+            mongocxx::options::find options;
+            options.sort(make_document(kvp("exp", -1), kvp("name", 1)));
+            options.projection(make_document(kvp("name", 1), kvp("exp", 1)));
+            options.limit(20);
+            auto cursor = collection(*client, characters_collection)
+                              .find(make_document(kvp("realm_id", realm)), options);
+            std::vector<ExperienceRanking> rows;
+            for (const auto& document : cursor) {
+                const auto exp = domain_counter(document["exp"]);
+                const auto rank = !rows.empty() && rows.back().exp == exp
+                    ? rows.back().rank : rows.size() + 1;
+                rows.push_back({rank, domain_id(document["_id"]),
+                                domain_string(document["name"]), exp});
+            }
+            return rows;
+        });
+    }
+
     [[nodiscard]] CharacterRoster list_characters(
         std::uint64_t account_id, std::uint32_t realm_id) const {
         const auto account = database_id(account_id, "account_id");
@@ -1736,6 +1759,9 @@ private:
         static_cast<void>(collection(client, characters_collection)
                               .create_index(make_document(
                                   kvp("account_id", 1), kvp("realm_id", 1))));
+        static_cast<void>(collection(client, characters_collection)
+                              .create_index(make_document(
+                                  kvp("realm_id", 1), kvp("exp", -1), kvp("name", 1))));
         // 角色名在 Realm 内按字节精确唯一(#93);库中已有重名时建索引失败,
         // 服务拒绝启动,由运维先清理。
         static_cast<void>(collection(client, characters_collection)
@@ -1838,6 +1864,11 @@ std::optional<AccountLoginFacts> MongoPlayerDataStore::login_facts(
 CharacterRoster MongoPlayerDataStore::list_characters(
     std::uint64_t account_id, std::uint32_t realm_id) const {
     return impl_->list_characters(account_id, realm_id);
+}
+
+std::vector<ExperienceRanking> MongoPlayerDataStore::experience_leaderboard(
+    std::uint32_t realm_id) const {
+    return impl_->experience_leaderboard(realm_id);
 }
 
 CreateCharacterResult MongoPlayerDataStore::create_character(

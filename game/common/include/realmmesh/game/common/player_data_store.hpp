@@ -61,6 +61,14 @@ struct RealmCharacter final {
     std::uint64_t last_training_seq{0};
 };
 
+/// Realm 经验榜的公开条目。同经验共享名次，下一名按已占席位计算。
+struct ExperienceRanking final {
+    std::size_t rank;
+    std::uint64_t character_id;
+    std::string name;
+    std::uint64_t exp;
+};
+
 /// 账号在某个 Realm 的角色列表,按创建先后排列。上次所选只在它属于本
 /// Realm 的列表时给出,否则为 0。
 struct CharacterRoster final {
@@ -187,6 +195,9 @@ public:
         std::uint64_t account_id) const override;
     [[nodiscard]] CharacterRoster list_characters(
         std::uint64_t account_id, std::uint32_t realm_id) const override;
+    /// 最多返回本 Realm 的前 20 个角色；同分时按角色名稳定排列。
+    [[nodiscard]] std::vector<ExperienceRanking> experience_leaderboard(
+        std::uint32_t realm_id) const;
     [[nodiscard]] CreateCharacterResult create_character(
         std::uint64_t account_id,
         std::uint32_t realm_id,

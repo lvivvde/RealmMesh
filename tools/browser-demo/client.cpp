@@ -1,24 +1,104 @@
+#include <algorithm>
+#include <charconv>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <nlohmann/json.hpp>
 #include <random>
+#include "adventure_view.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/client/wire_login_transport.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/game/common/edge_protocol.hpp"
 
 namespace client = realm::game::client;
 using Json = nlohmann::json;
 using namespace std::chrono_literals;
 
+std::string realm_error(client::RealmCallStatus status, int code) {
+    using namespace realm::game::common;
+    if (status == client::RealmCallStatus::Displaced)
+        return "账号已在其他设备登录，请重新进入游戏";
+    if (status == client::RealmCallStatus::Disconnected)
+        return "与 Realm 的连接已中断，请重新登录";
+    switch (code) {
+    case edge_error_invalid_character_name: return "角色名格式无效，请更换名字";
+    case edge_error_character_name_taken: return "这个角色名已有人使用";
+    case edge_error_character_limit_reached: return "角色数量已达到上限";
+    case edge_error_character_not_owned: return "此账号无法选择这个角色";
+    case edge_error_max_level: return "你已达到最高等级，可以继续探索场景";
+    default: return "Realm 请求失败：" + std::to_string(code);
+    }
+}
+
 template <class T>
 T checked(client::RealmReply<T> reply) {
-    if (!reply.ok())
-        throw std::runtime_error(
-            "Realm 请求失败：" + std::to_string(reply.error_code));
+    if (!reply.ok()) throw std::runtime_error(realm_error(reply.status, reply.error_code));
     return std::move(reply.value);
 }
 
+Json render_character(const client::RealmCharacterView& character) {
+    return {{"id", std::to_string(character.character_id)}, {"name", character.name},
+            {"level", character.level}, {"exp", character.exp}};
+}
+
+std::uint64_t character_id(const std::string& text) {
+    std::uint64_t id = 0;
+    const char* end = text.data() + text.size();
+    const auto [next, error] = std::from_chars(text.data(), end, id);
+    if (error != std::errc{} || next != end || id == 0)
+        throw std::runtime_error("角色编号无效");
+    return id;
+}
+
+class PlayerDirectory {
+public:
+    realm::game::common::MongoPlayerDataStore& store() {
+        if (!store_) {
+            const char* uri = std::getenv("REALMMESH_MONGODB_URI");
+            const char* database = std::getenv("REALMMESH_DEMO_REGISTER_DB");
+            if (!uri || !database) throw std::runtime_error("缺少演示数据库配置");
+            store_ = std::make_unique<realm::game::common::MongoPlayerDataStore>(uri, database);
+        }
+        return *store_;
+    }
+
+    void include_leaderboard(Json& out, bool refresh) {
+        if (refresh || client::Clock::now() >= next_query_) {
+            next_query_ = client::Clock::now() + 2s;
+            try {
+                Json rows = Json::array();
+                // 本演示登录的 Realm 编号为 1。
+                for (const auto& item : store().experience_leaderboard(1)) {
+                    rows.push_back({{"rank", item.rank}, {"id", std::to_string(item.character_id)},
+                                    {"name", item.name}, {"exp", item.exp}});
+                }
+                rows_ = std::move(rows);
+                available_ = true;
+            } catch (const std::exception&) {
+                available_ = false;
+            }
+        }
+        out["leaderboard"] = rows_;
+        out["leaderboardAvailable"] = available_;
+    }
+private:
+    std::unique_ptr<realm::game::common::MongoPlayerDataStore> store_;
+    client::TimePoint next_query_{};
+    Json rows_ = Json::array();
+    bool available_ = false;
+};
+
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
+    const char* catalog_file = std::getenv("REALMMESH_DEMO_CATALOG");
+    adventure::Catalog catalog;
+    try {
+        catalog = adventure::load_catalog(catalog_file ? catalog_file : REALMMESH_DEFAULT_DEMO_CATALOG);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
     client::WireEndpoints endpoints;
     endpoints.login_verify_port = std::stoi(argv[1]);
     endpoints.queue_port = std::stoi(argv[2]);
@@ -36,7 +116,8 @@ int main(int argc, char** argv) {
          .port = static_cast<std::uint16_t>(std::stoi(argv[3])),
          .priority = 1});
     std::unique_ptr<client::RealmSession> session;
-    std::string self;
+    PlayerDirectory directory;
+    std::optional<client::RealmSelection> selected;
     realm::game::common::SceneState state;
     auto next_refresh = client::Clock::now();
     for (std::string line; std::getline(std::cin, line);) try {
@@ -54,15 +135,11 @@ int main(int argc, char** argv) {
                     password.size() < 8 || password.size() > 72)
                     throw std::runtime_error(
                         "账号限 3–24 位字母、数字或下划线；口令限 8–72 字节");
-                const auto* uri = std::getenv("REALMMESH_MONGODB_URI");
-                const auto* db = std::getenv("REALMMESH_DEMO_REGISTER_DB");
-                if (!uri || !db) throw std::runtime_error("此演示未启用注册");
                 try {
-                    realm::game::common::MongoPlayerDataStore store(uri, db);
                     std::random_device random;
                     auto id = std::uniform_int_distribution<std::uint64_t>(
                         1, INT64_MAX)(random);
-                    store.insert_account({id, name, password, false, true});
+                    directory.store().insert_account({id, name, password, false, true});
                 } catch (const std::exception&) {
                     throw std::runtime_error(
                         "注册未完成：账号已存在或存储暂不可用");
@@ -95,25 +172,53 @@ int main(int argc, char** argv) {
                 out["characters"] = Json::array();
                 for (const auto& role :
                      checked(session->list_characters(deadline)).characters)
-                    out["characters"].push_back(
-                        {{"id", std::to_string(role.character_id)},
-                         {"name", role.name}});
+                    out["characters"].push_back(render_character(role));
             } else {
                 auto* scene = session->scene();
                 if (!scene) throw std::runtime_error("场景不可用");
+                bool trained = false;
                 if (op == "select") {
-                    auto id = req.at("id").get<std::string>();
-                    checked(
-                        session->select_character(std::stoull(id), deadline));
+                    selected = checked(session->select_character(
+                        character_id(req.at("id").get<std::string>()), deadline));
                     state = checked(scene->get_scene_state(deadline));
-                    checked(scene->enter_scene(
-                        state.last_scene_seq() + 1, deadline));
-                    self = id;
-                } else if (self.empty() || (op != "move" && op != "state"))
-                    throw std::runtime_error("无效操作");
-                if (op == "select" || client::Clock::now() >= next_refresh) {
+                    checked(scene->enter_scene(state.last_scene_seq() + 1, deadline));
+                } else if (!selected) {
+                    throw std::runtime_error("请先选择角色");
+                }
+                if (op == "select" || op == "interact" || op == "travel" ||
+                    client::Clock::now() >= next_refresh) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
+                }
+                if (op == "interact" || op == "travel") {
+                    if (!state.has_snapshot()) throw std::runtime_error("场景尚未就绪");
+                    const auto& position = state.confirmed_location();
+                    std::uint64_t destination = 0;
+                    if (op == "interact") {
+                        const auto& npc = catalog.interact(position.shard_id(),
+                            position.x(), position.y(), req.at("npcId").get<std::string>());
+                        if (npc.action == adventure::NpcAction::train) {
+                            const auto result = checked(session->train(selected->training_seq + 1, deadline));
+                            selected->training_seq = result.seq;
+                            selected->character.level = result.level;
+                            selected->character.exp = result.exp;
+                            trained = true;
+                        }
+                        destination = npc.destination;
+                        out["dialogue"] = npc.name + "：" + npc.dialogue;
+                    } else {
+                        if (!req.at("sceneId").is_number_unsigned())
+                            throw std::runtime_error("场景编号无效");
+                        destination = req.at("sceneId").get<std::uint64_t>();
+                        catalog.require_destination(position.shard_id(), destination);
+                    }
+                    if (destination != 0) {
+                        next_refresh = client::TimePoint{};
+                        checked(scene->transfer_scene(state.last_scene_seq() + 1, destination, deadline));
+                        state = checked(scene->get_scene_state(deadline));
+                    }
+                } else if (op != "state" && op != "move" && op != "select") {
+                    throw std::runtime_error("无效操作");
                 }
                 if (op == "move") {
                     auto dir = req.value("dir", std::string{});
@@ -175,7 +280,12 @@ int main(int argc, char** argv) {
                 }
                 if (!state.has_snapshot())
                     throw std::runtime_error("场景快照不可用");
+                const auto self = std::to_string(selected->character.character_id);
+                const auto& pos = state.confirmed_location();
                 out["self"] = self;
+                out["adventure"] = adventure::describe(catalog, pos.shard_id(), pos.x(), pos.y());
+                out["character"] = render_character(selected->character);
+                directory.include_leaderboard(out, trained || op == "select");
                 out["members"] = Json::array();
                 for (const auto& member : state.snapshot().members()) {
                     const auto id = std::to_string(member.character_id());

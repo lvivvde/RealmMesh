@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -17,26 +18,76 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "tools/browser-demo"
 
 
-def configure(directory):
+def allocate_ports(web_port):
+    # 同时持有所有候选端口，避免操作系统在同一组配置内重复分配。
+    names = ("etcd", "peer", "login", "queue", "realm", "gateway", "scene", "scene2",
+             "login_metrics", "queue_metrics", "realm_metrics", "gateway_metrics",
+             "scene_metrics", "scene2_metrics")
+    with ExitStack() as stack:
+        web = stack.enter_context(socket.socket())
+        web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        web.bind(("127.0.0.1", web_port))
+        web.listen()
+        ports = {}
+        for name in names:
+            sock = stack.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            ports[name] = sock.getsockname()[1]
+        return ports
+
+
+def replace_config(path, replacements):
+    source = path.read_text()
+    for previous, replacement in replacements.items():
+        if previous not in source:
+            raise RuntimeError(f"演示配置与 {path.name} 不匹配：{previous}")
+        source = source.replace(previous, replacement)
+    path.write_text(source)
+
+
+def configure(directory, ports, database):
     config = directory / "configs"
-    shutil.copytree(ROOT / "configs", config)
+    shutil.copytree(ROOT / "configs", config, ignore=shutil.ignore_patterns("logs", "data"))
     changes = {
-        "main.config": [('        { name = "login_verify" },', '        { name = "scene" },\n        { name = "login_verify" },')],
-        "common/discovery.lua": [("enabled = false", "enabled = true"), (":2379", ":12379")],
-        "services/login_verify.lua": [("listen_port = 0,", "listen_port = 17443,")],
-        "services/queue.lua": [("listen_port = 0,", "listen_port = 17444,"), (":2379", ":12379")],
-        "services/realm.lua": [("scene = {\n            enabled = false", "scene = {\n            enabled = true"), ('"0.0.0.0"', '"127.0.0.1"')],
-        "services/gateway.lua": [('protocol = "quic",\n            enabled = true', 'protocol = "quic",\n            enabled = false'), ('"0.0.0.0"', '"127.0.0.1"')],
+        "main.config": {'{ name = "login_verify" },': '{ name = "scene" },\n        { name = "login_verify" },'},
+        "common/discovery.lua": {"enabled = false": "enabled = true", ":2379": f":{ports['etcd']}"},
+        "common/player_data.lua": {'database = "realmmesh"': f'database = "{database}"'},
+        "services/login_verify.lua": {"listen_port = 0,": f"listen_port = {ports['login']},",
+                                      "metrics_port = 9104": f"metrics_port = {ports['login_metrics']}"},
+        "services/queue.lua": {"listen_port = 0,": f"listen_port = {ports['queue']},",
+                               "metrics_port = 9105": f"metrics_port = {ports['queue_metrics']}",
+                               ":2379": f":{ports['etcd']}"},
+        "services/realm.lua": {
+            "scene = {\n            enabled = false": "scene = {\n            enabled = true",
+            "port = 7200": f"port = {ports['scene']}",
+            "targets = {},": ('targets = { { shard_id = 2, host = "127.0.0.1", '
+                             f'port = {ports["scene2"]}, instance_id = "scene-dev-02", '
+                             'server_identity = "scene-dev-02.scene.service", entry_x = 0, entry_y = 0 } },'),
+            '"0.0.0.0"': '"127.0.0.1"',
+            "listen_port = 7100": f"listen_port = {ports['realm']}",
+            "metrics_port = 9102": f"metrics_port = {ports['realm_metrics']}",
+        },
+        "services/gateway.lua": {
+            'protocol = "quic",\n            enabled = true': 'protocol = "quic",\n            enabled = false',
+            '"0.0.0.0"': '"127.0.0.1"',
+            "downstream_port = 7100": f"downstream_port = {ports['realm']}",
+            "listen_port = 8000": f"listen_port = {ports['gateway']}",
+            "metrics_port = 9103": f"metrics_port = {ports['gateway_metrics']}",
+        },
+        "services/scene.lua": {"listen_port = 7200": f"listen_port = {ports['scene']}",
+                               "metrics_port = 9106": f"metrics_port = {ports['scene_metrics']}"},
     }
-    for name, substitutions in changes.items():
-        path = config / name
-        source = path.read_text()
-        for previous, replacement in substitutions:
-            if previous not in source:
-                raise RuntimeError(f"演示配置与 {name} 不匹配：{previous}")
-            source = source.replace(previous, replacement)
-        path.write_text(source)
-    return config
+    for name, replacements in changes.items():
+        replace_config(config / name, replacements)
+
+    second = directory / "second-shard"
+    shutil.copytree(config, second)
+    replace_config(second / "services/scene.lua", {
+        "shard_id = 1": "shard_id = 2", "scene-dev-01": "scene-dev-02",
+        f"listen_port = {ports['scene']},": f"listen_port = {ports['scene2']},",
+        f"metrics_port = {ports['scene_metrics']} }}": f"metrics_port = {ports['scene2_metrics']} }}",
+    })
+    return config, second
 
 
 def service_environment(directory):
@@ -75,7 +126,7 @@ def wait(process, probe, description):
     raise RuntimeError(f"{description} 未就绪")
 
 
-def run(preset):
+def run(preset, local_mongodb):
     build = Path(subprocess.check_output([ROOT / "scripts/build-dir.sh", "--preset", preset], text=True).strip())
     etcd = shutil.which("etcd") or ROOT / ".tools/etcd-v3.6.14/etcd"
     client = build / "tools/browser-demo/realm_browser_client"
@@ -87,33 +138,46 @@ def run(preset):
     processes = []
     with tempfile.TemporaryDirectory(prefix="realmmesh-browser-") as temporary:
         directory = Path(temporary)
-        config = configure(directory)
+        web_port = int(os.environ.get("REALMMESH_DEMO_PORT", "8787"))
+        if not 1 <= web_port <= 65535:
+            raise RuntimeError("REALMMESH_DEMO_PORT 必须在 1..65535 之间。")
+        ports = allocate_ports(web_port)
+        database = "realmmesh_browser_demo" if local_mongodb else "realmmesh"
+        config, second = configure(directory, ports, database)
         env = service_environment(directory)
+        client_env = dict(os.environ, SSL_CERT_FILE=str(directory / "tls/edge.pem"),
+                          REALMMESH_DEMO_REGISTER_DB=database)
+        db_wrapper = [] if local_mongodb else [ROOT / "scripts/with-shared-mongodb.sh"]
+        if local_mongodb:
+            uri = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+            env["REALMMESH_MONGODB_URI"] = client_env["REALMMESH_MONGODB_URI"] = uri
+
         def start(args, **kwargs):
             process = subprocess.Popen(args, cwd=ROOT, **kwargs)
             processes.append(process)
             return process
+
+        def wait_port(process, port):
+            wait(process, lambda: socket.create_connection(("127.0.0.1", port), timeout=.2), f"服务端口 {port}")
+
         try:
-            web_port = int(os.environ.get("REALMMESH_DEMO_PORT", "8787"))
-            if not 1 <= web_port <= 65535:
-                raise RuntimeError("REALMMESH_DEMO_PORT 必须在 1..65535 之间。")
-            for port in [12379, 12380, 17443, 17444, 7100, 7200, 8000, web_port, *range(9102, 9107)]:
-                with socket.socket() as probe:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    probe.bind(("127.0.0.1", port))
-                    probe.listen()
-            peer = "http://127.0.0.1:12380"
-            endpoint = "http://127.0.0.1:12379"
+            peer = f"http://127.0.0.1:{ports['peer']}"
+            endpoint = f"http://127.0.0.1:{ports['etcd']}"
             registry = start([etcd, "--data-dir", directory/"etcd", "--listen-client-urls", endpoint,
                               "--advertise-client-urls", endpoint, "--listen-peer-urls", peer,
                               "--initial-advertise-peer-urls", peer, "--initial-cluster", "default="+peer,
                               "--log-level", "error"])
             wait(registry, lambda: urllib.request.urlopen(endpoint+"/health", timeout=.3), "etcd")
-            services = start([ROOT/"scripts/with-shared-mongodb.sh", mesh, "--config", config], env=env)
-            for port in [17443, 17444, 7100, 7200, 8000]:
-                wait(services, lambda: socket.create_connection(("127.0.0.1", port), timeout=.2), f"服务端口 {port}")
-            start([ROOT/"scripts/with-shared-mongodb.sh", "node", DEMO/"server.mjs", client, "17443", "17444", "8000"],
-                  env=dict(os.environ, REALMMESH_DEMO_SELF_SIGNED="1", REALMMESH_DEMO_REGISTER_DB="realmmesh"))
+            shard = start([*db_wrapper, mesh, "--config", second, "--service", "scene"],
+                          env=dict(env, REALMMESH_SCENE_CERTIFICATE_FILE=str(directory / "tls/scene2.pem"),
+                                   REALMMESH_SCENE_PRIVATE_KEY_FILE=str(directory / "tls/scene2.key")))
+            wait_port(shard, ports["scene2"])
+            services = start([*db_wrapper, mesh, "--config", config], env=env)
+            for name in ["login", "queue", "realm", "scene", "gateway"]:
+                wait_port(services, ports[name])
+            web = start([*db_wrapper, "node", DEMO/"server.mjs", client,
+                         *(str(ports[name]) for name in ("login", "queue", "gateway"))], env=client_env)
+            wait_port(web, web_port)
             while all(process.poll() is None for process in processes):
                 time.sleep(.2)
             raise RuntimeError("演示子进程提前退出，请查看终端日志。")
@@ -133,10 +197,13 @@ if __name__ == "__main__":
         description="启动仅监听本机的双人演示；Ctrl-C 后回收本次启动的子进程。"
     )
     parser.add_argument("--preset", default="dev")
+    parser.add_argument("--local-mongodb", action="store_true",
+                        help="使用 127.0.0.1:27017 的 rs0 和独立持久数据库 realmmesh_browser_demo")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        run(parser.parse_args().preset)
+        args = parser.parse_args()
+        run(args.preset, args.local_mongodb)
     except KeyboardInterrupt:
         pass
     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
