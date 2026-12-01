@@ -239,7 +239,10 @@ bool RealmSessions::handle(
 }
 
 void RealmSessions::complete(std::size_t max_completions) {
-    if (scenes_ != nullptr) scenes_->complete(max_completions);
+    if (scenes_ != nullptr) {
+        for (const auto member : scenes_->complete(max_completions))
+            publish_party_shard(member);
+    }
     if (chat_) chat_->complete(max_completions);
     for (auto& completion : pool_.drain(max_completions)) {
         const auto pending = pending_.find(completion.id);

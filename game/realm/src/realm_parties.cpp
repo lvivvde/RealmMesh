@@ -1,6 +1,7 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
+#include "realmmesh/game/realm/realm_scenes.hpp"
 
 namespace realm::game::realm {
 namespace {
@@ -38,6 +39,10 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
         case Command::GET:
             if (command.target_character_id || command.relation_id) return reject();
             party_sessions_.try_emplace(self, id);
+            if (scenes_ && party.status() == State::GROUPED) {
+                const auto peer_id = party_sessions_.at(party.peer_character_id());
+                party.set_peer_shard_id(scenes_->confirmed_shard(peer_id));
+            }
             break;
         case Command::INVITE: {
             const auto target = party_sessions_.find(command.target_character_id);
@@ -66,6 +71,10 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
             if (command.action == Command::ACCEPT && party.status() == State::INCOMING) {
                 party.set_status(State::GROUPED);
                 peer.set_status(State::GROUPED);
+                if (scenes_) {
+                    party.set_peer_shard_id(scenes_->confirmed_shard(peer_id));
+                    peer.set_peer_shard_id(scenes_->confirmed_shard(id));
+                }
             } else if (can_end_relation(command.action, party.status())) {
                 party.Clear();
                 peer.Clear();
@@ -79,6 +88,17 @@ void RealmSessions::process_party(edge::EdgeConnectionId id, Session& session,
             return reject();
     }
     outbox_.send(id, common::encode(party, request_id));
+}
+
+void RealmSessions::publish_party_shard(edge::EdgeConnectionId member_id) {
+    const auto member = sessions_.find(member_id);
+    if (member == sessions_.end() || member->second.party.status() != State::GROUPED) return;
+    const auto peer_id = party_sessions_.at(member->second.party.peer_character_id());
+    auto& peer = sessions_.at(peer_id).party;
+    const auto shard_id = scenes_->confirmed_shard(member_id);
+    if (peer.peer_shard_id() == shard_id) return;
+    peer.set_peer_shard_id(shard_id);
+    outbox_.send(peer_id, common::encode_party_changed(peer));
 }
 
 void RealmSessions::disconnect_party(const Session& session) {

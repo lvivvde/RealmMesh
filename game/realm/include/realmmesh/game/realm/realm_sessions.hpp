@@ -160,6 +160,7 @@ private:
     void process_party(edge::EdgeConnectionId id, Session& session,
                        const PartyRequest& command, std::uint64_t request_id);
     void disconnect_party(const Session& session);
+    void publish_party_shard(edge::EdgeConnectionId member_id);
     /// 返回 true 表示已提交数据访问(会话进入忙碌,等待完成)。
     [[nodiscard]] bool process(
         edge::EdgeConnectionId id, Session& session, const Request& request);

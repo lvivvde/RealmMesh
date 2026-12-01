@@ -39,6 +39,12 @@ protected:
                         const auto send = [&](auto bytes) {
                             static_cast<void>(server_->send(event.session_id, bytes));
                         };
+                        if (invalid_invitation_shard_) {
+                            invitation.set_peer_shard_id(2);
+                            send(common::encode(invitation, *common::realm_request_id(event.payload)));
+                            send(common::encode_party_changed(invitation));
+                            continue;
+                        }
                         send(common::encode_party_changed(invitation));
                         send(common::encode(common::PartyState{}, *common::realm_request_id(event.payload)));
                         send(common::encode_party_changed(invitation));
@@ -100,6 +106,7 @@ protected:
     std::unique_ptr<network::IMessageTransport> server_;
     std::uint16_t port_{0};
     std::atomic_int burst_{0};
+    std::atomic_bool invalid_invitation_shard_{false};
     std::jthread server_thread_;
 };
 TEST_F(SceneSessionTest, HeartbeatKeepsInterleavedSceneNotificationsInOrder) {
@@ -131,6 +138,20 @@ TEST_F(SceneSessionTest, PartyReplySupersedesEarlierPushAndScenePollPreservesLat
     ASSERT_TRUE(latest);
     EXPECT_EQ(latest->status(), common::PartyState::SOLO);
     EXPECT_FALSE(party->poll_party(TimePoint{}));
+}
+
+TEST_F(SceneSessionTest, InvitationWithPeerShardIsRejectedInReplyAndPush) {
+    invalid_invitation_shard_ = true;
+    auto session = connect();
+    ASSERT_NE(session, nullptr);
+    auto* party = session->party();
+    ASSERT_NE(party, nullptr);
+    common::PartyCommand get;
+    get.set_action(common::PartyCommand::GET);
+    const auto reply = party->party_command(get, Clock::now() + 2s);
+    EXPECT_EQ(reply.status, RealmCallStatus::Malformed);
+    EXPECT_FALSE(party->poll_party(Clock::now() + 1s));
+    EXPECT_FALSE(session->heartbeat(Clock::now() + 1s));
 }
 
 TEST_F(

@@ -82,8 +82,12 @@ Json render_party(const PartyState& party) {
         case PartyState::GROUPED: status = "grouped"; break;
         default: throw std::runtime_error("无法识别 Realm 返回的队伍状态");
     }
-    return {{"status", status}, {"relationId", std::to_string(party.relation_id())},
-            {"peerId", std::to_string(party.peer_character_id())}, {"peerName", party.peer_name()}};
+    Json result = {{"status", status}, {"relationId", std::to_string(party.relation_id())},
+                   {"peerId", std::to_string(party.peer_character_id())}, {"peerName", party.peer_name()}};
+    if (party.status() == PartyState::GROUPED) {
+        result["peerSceneId"] = std::to_string(party.peer_shard_id());
+    }
+    return result;
 }
 
 PartyCommand party_action(const Json& req) {

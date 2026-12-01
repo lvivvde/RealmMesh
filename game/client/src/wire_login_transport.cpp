@@ -543,6 +543,9 @@ private:
         return reply;
     }
     static bool valid_party_state(const common::PartyState& state) {
+        if (state.status() != common::PartyState::GROUPED && state.peer_shard_id() != 0) {
+            return false;
+        }
         switch (state.status()) {
             case common::PartyState::SOLO:
                 return state.relation_id() == 0 && state.peer_character_id() == 0 &&

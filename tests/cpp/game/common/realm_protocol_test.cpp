@@ -103,10 +103,11 @@ TEST(RealmProtocolTest, PartyCommandsPreserveTargetAndRelationIds) {
 
 TEST(RealmProtocolTest, PartyStateReplyAndPushUseDistinctEnvelopes) {
     PartyState state;
-    state.set_status(PartyState::INCOMING);
+    state.set_status(PartyState::GROUPED);
     state.set_relation_id(0x8000'0000'0000'0001ULL);
     state.set_peer_character_id(0xffff'ffff'ffff'ffffULL);
     state.set_peer_name("旅人");
+    state.set_peer_shard_id(0x20000000000001ULL);
 
     const auto reply = encode(state, 17);
     const auto push = encode_party_changed(state);
@@ -122,10 +123,11 @@ TEST(RealmProtocolTest, PartyStateReplyAndPushUseDistinctEnvelopes) {
     const auto notice = decode_party_changed(push);
     ASSERT_TRUE(result);
     ASSERT_TRUE(notice);
-    EXPECT_EQ(result->status(), PartyState::INCOMING);
+    EXPECT_EQ(result->status(), PartyState::GROUPED);
     EXPECT_EQ(result->relation_id(), state.relation_id());
     EXPECT_EQ(result->peer_character_id(), state.peer_character_id());
     EXPECT_EQ(result->peer_name(), "旅人");
+    EXPECT_EQ(result->peer_shard_id(), state.peer_shard_id());
     EXPECT_EQ(notice->SerializeAsString(), result->SerializeAsString());
 }
 
