@@ -65,7 +65,9 @@ function send(op, args = {}) {
     }
     nextState = now + idleRefreshMs;
   }
-  ws.send(JSON.stringify({ op, ...args }));
+  const request = { op, ...args };
+  if (playing && rankVisible()) request.rankHints = true;
+  ws.send(JSON.stringify(request));
   return true;
 }
 function act(op, args = {}) {
@@ -283,12 +285,20 @@ el("leaveBtn").onclick = () => {
   message("正在返回角色名册…");
   connect(true);
 };
+function rankVisible() {
+  return !document.hidden && !el("rankPanel").hidden;
+}
 function panel(name) {
+  const wasVisible = rankVisible();
   for (const id of ["npc", "rank", "party"]) {
     el(id + "Panel").hidden = name !== id;
     el(id + "Tab").setAttribute("aria-pressed", name === id);
   }
   if (name === "party") showParty(snapshot);
+  if (playing && wasVisible !== rankVisible()) {
+    nextState = 0;
+    pump();
+  }
 }
 for (const id of ["npc", "rank", "party"]) el(id + "Tab").onclick = () => panel(id);
 
@@ -690,6 +700,13 @@ function connect(rejoin = false) {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
+    if (msg.leaderboardChanged === true) {
+      if (playing && rankVisible() && ws.protocol === "realmmesh-scene-v1") {
+        nextState = 0;
+        pump();
+      }
+      return;
+    }
     if (msg.partyChanged === true) {
       if (playing && ws.protocol === "realmmesh-scene-v1") {
         partyHintPending = true;
@@ -896,6 +913,7 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
 window.addEventListener("blur", cancelMovement);
 document.addEventListener("visibilitychange", () => {
   cancelMovement();
+  if (rankVisible()) nextState = 0;
   pump();
 });
 function pump() {

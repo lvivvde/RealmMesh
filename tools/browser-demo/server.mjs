@@ -48,6 +48,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 const sceneProtocol = "realmmesh-scene-v1";
+const rankRefreshIntervalMs = 250;
 const sockets = new WebSocketServer({
   noServer: true,
   maxPayload: 2048,
@@ -84,7 +85,18 @@ function notifyObservers(sender, before, after) {
     }
   }
 }
-function sendNativeReply(ws, message, line) {
+function notifyRankObservers(sender, before, after) {
+  if (before?.self !== after.self) return;
+  const oldRow = before.ranks.find(row => row.id === after.self);
+  const newRow = after.ranks.find(row => row.id === after.self);
+  if (!oldRow || !newRow ||
+      (oldRow.trainingTokenEquipped === newRow.trainingTokenEquipped &&
+       oldRow.starChartRubbingEquipped === newRow.starChartRubbingEquipped)) return;
+  for (const [ws, view] of views) {
+    if (ws !== sender && view.ranks.some(row => row.id === after.self)) view.wakeForRank();
+  }
+}
+function sendNativeReply(ws, message, line, op, wakeForRank) {
   const me = message.adventure && Array.isArray(message.members) &&
     message.members.find(member => member.id === message.self);
   if (!me) {
@@ -97,6 +109,9 @@ function sendNativeReply(ws, message, line) {
     name: message.character?.id === me.id ? message.character.name : undefined,
     partyRelationId: message.party?.relationId,
     wakeForInvite: before?.wakeForInvite,
+    ranks: message.leaderboardAvailable === true && Array.isArray(message.leaderboard)
+      ? message.leaderboard : [],
+    wakeForRank,
     members: new Set(message.members.map(member => member.id)),
   };
   views.set(ws, after);
@@ -109,6 +124,7 @@ function sendNativeReply(ws, message, line) {
     if (!Object.hasOwn(member, "name") && names.has(member.id)) member.name = names.get(member.id);
   }
   ws.send(JSON.stringify(message));
+  if (op === "equipment") notifyRankObservers(ws, before, after);
   if (!before || before.sceneId !== after.sceneId ||
       before.x !== after.x || before.y !== after.y) {
     notifyObservers(ws, before, after);
@@ -134,6 +150,20 @@ sockets.on("connection", (ws) => {
   let pending;
   let deferredInvite;
   let partyHintOutstanding = false;
+  let rankSubscribed = false;
+  let rankDirty = false;
+  let rankTimer;
+  let nextRankRefresh = 0;
+  function wakeForRank() {
+    if (!rankSubscribed || rankDirty || rankTimer) return;
+    // 连续换装合并为一次读取。提醒可与已发出的命令交错，下一条命令才消耗它。
+    rankTimer = setTimeout(() => {
+      rankTimer = undefined;
+      if (!rankSubscribed || rankDirty || ws.readyState !== 1) return;
+      rankDirty = true;
+      ws.send('{"leaderboardChanged":true}');
+    }, Math.max(0, nextRankRefresh - performance.now()));
+  }
   function wakeForInvite(relationId) {
     if (ws.readyState !== 1 || partyHintOutstanding ||
         views.get(ws)?.partyRelationId === relationId) return;
@@ -150,6 +180,17 @@ sockets.on("connection", (ws) => {
     try {
       const request = JSON.parse(data.toString());
       if (typeof request?.op !== "string") return ws.close(1007);
+      rankSubscribed = ws.protocol === sceneProtocol && request.rankHints === true && views.has(ws);
+      if (!rankSubscribed) {
+        clearTimeout(rankTimer);
+        rankTimer = undefined;
+      }
+      // 只有本桥观察到已提交的排行变化，才能让该窗口提前重读 MongoDB。
+      request.refreshLeaderboard = rankSubscribed && rankDirty;
+      if (request.refreshLeaderboard) {
+        rankDirty = false;
+        nextRankRefresh = performance.now() + rankRefreshIntervalMs;
+      }
       pending = request;
       partyHintOutstanding = false;
       notified.delete(ws);
@@ -168,7 +209,9 @@ sockets.on("connection", (ws) => {
       }
       const request = pending;
       pending = null;
-      sendNativeReply(ws, message, line);
+      // 命令可能在查榜前失败。保留尚未消耗的提醒，交给下一次可见榜单读取。
+      if (request.refreshLeaderboard && !Array.isArray(message.leaderboard)) rankDirty = true;
+      sendNativeReply(ws, message, line, request.op, wakeForRank);
       if (request.op === "select" && matchesCharacterId(request.id, message.self) && message.party &&
           views.get(ws)?.self === message.self) {
         views.get(ws).wakeForInvite = ws.protocol === sceneProtocol && request.partyHints === true
@@ -195,6 +238,7 @@ sockets.on("connection", (ws) => {
   child.stdin.on("error", () => ws.close());
   ws.on("error", () => child.kill());
   ws.on("close", () => {
+    clearTimeout(rankTimer);
     const previous = views.get(ws);
     views.delete(ws);
     notified.delete(ws);

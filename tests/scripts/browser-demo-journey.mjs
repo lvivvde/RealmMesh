@@ -22,7 +22,7 @@ async function connect(receiveWakeups = false) {
   await once(ws, 'open', {signal});
   assert.equal(ws.protocol, receiveWakeups ? protocol : '');
   const events = new EventEmitter();
-  let hints = 0, partyHints = 0, acceptsPartyHints = false;
+  let hints = 0, partyHints = 0, rankHints = 0, acceptsPartyHints = false;
   ws.on('message', data => {
     const packet = JSON.parse(data);
     if (packet.sceneChanged === true) {
@@ -35,6 +35,11 @@ async function connect(receiveWakeups = false) {
       assert.deepEqual(packet, {partyChanged:true}, '提醒不携带队伍资料');
       partyHints++;
       events.emit('partyHint');
+    } else if (packet.leaderboardChanged === true) {
+      assert.ok(receiveWakeups, '旧协议不应收到排行提醒');
+      assert.deepEqual(packet, {leaderboardChanged:true}, '排行提醒只说明有变化');
+      rankHints++;
+      events.emit('rankHint');
     } else if (!('position' in packet)) {
       events.emit('reply', packet);
     }
@@ -52,6 +57,11 @@ async function connect(receiveWakeups = false) {
   };
   send.wakeupCount = () => hints;
   send.partyHintCount = () => partyHints;
+  send.rankHintCount = () => rankHints;
+  send.expectRankHint = async before => {
+    if (rankHints === before) await once(events, 'rankHint', {signal:AbortSignal.timeout(5000)});
+    assert.equal(rankHints, before + 1);
+  };
   send.expectPartyHint = async before => {
     if (partyHints === before) await once(events, 'partyHint', {signal:AbortSignal.timeout(5000)});
     assert.equal(partyHints, before + 1);
@@ -232,10 +242,23 @@ try {
   assert.deepEqual((await b('state')).character.inventory, [], '训练奖励只属于完成训练的角色');
   assert.ok(trained.dialogue);
   assert.equal(trained.character.trainingTokenEquipped, false);
+  const openRanks = {rankHints:true};
+  const priorRank = (await b('state', openRanks)).leaderboard.find(row => row.id === alpha);
+  assert.equal(priorRank?.trainingTokenEquipped, false);
+  await a('equipment', {equipped:false});
+  await assert.rejects(() => a('equipment', {itemId:'star_chart_rubbing', equipped:true}), /星图拓片/);
+  await b('state', openRanks);
+  assert.equal(b.rankHintCount(), 0, '相同佩戴状态和失败的请求均不触发行刷新');
   const worn = await a('equipment', {equipped:true});
   assert.equal(worn.character.trainingTokenEquipped, true);
   assert.deepEqual(worn.character.inventory, earnedInventory, '佩戴不消耗徽记');
-  const observed = await observeEquipment(b, alpha, trained.character.exp, true);
+  await b.expectRankHint(0);
+  const rankState = await b('state', openRanks);
+  assert.equal(rankState.leaderboardAvailable, true);
+  const observed = rankState.leaderboard.find(row => row.id === alpha);
+  assert.equal(observed?.trainingTokenEquipped, true, '收到提醒后的首个请求应读到已提交装备');
+  assert.equal(observed.exp, trained.character.exp);
+  assert.equal(observed.starChartRubbingEquipped, false);
   assert.equal(observed.name, 'SceneAlpha');
   assert.equal(observed.rank, 1);
   assert.equal((await b('state')).character.trainingTokenEquipped, false);
@@ -357,6 +380,8 @@ try {
   assert.deepEqual(removed.character.inventory, earnedInventory);
   await observeEquipment(b, alpha, trained.character.exp, false);
   await checkLetterQuest(spectator, b);
+  assert.equal(b.rankHintCount(), 1, '关闭排行榜后仍可定时读取，期间的换装不会唤醒观察者');
+  assert.equal(returning.rankHintCount(), 0);
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
     await runBrowserJourney();
@@ -480,6 +505,20 @@ async function checkHintBudget(browser, frame) {
     await deliver(invited);
     await deliver({...frame, dialogue});
     assert.equal(await feedback.textContent(), dialogue, '邀请结束回包可同时带回 NPC 对白');
+
+    const rankHint = {leaderboardChanged:true};
+    const rankRead = {op:'state', rankHints:true};
+    await deliver(rankHint);
+    assert.deepEqual(await requests(), [], '隐藏的排行面板忽略迟到的提醒');
+    await page.locator('#rankTab').evaluate(button => button.click());
+    assert.deepEqual(await requests(), [rankRead], '打开面板时立即登记排行订阅');
+    await deliver(rankHint);
+    await deliver(rankHint);
+    assert.deepEqual(await requests(), [], '排行提醒不可提前结束在途命令');
+    await deliver(frame);
+    assert.deepEqual(await requests(), [rankRead], '在途期间的多次排行变化只需补读一次');
+    await deliver(frame);
+    assert.deepEqual(await requests(), []);
   } finally { await page.close(); }
 }
 
@@ -510,7 +549,7 @@ async function runBrowserJourney() {
       page.on('pageerror', err => errors.push(err.message));
       let latest;
       const steps=[], meetings=[];
-      const reads = {ordinary:0, hinted:0};
+      const reads = {ordinary:0, hinted:0, rankChanges:0};
       page.on('websocket', socket => {
         let receivedHint = false;
         socket.on('framesent', frame=>{
@@ -528,6 +567,7 @@ async function runBrowserJourney() {
         socket.on('framereceived', frame => {
           const value = JSON.parse(frame.payload.toString());
           if (value.sceneChanged === true) receivedHint = true;
+          if (value.leaderboardChanged === true) reads.rankChanges++;
           if (value.members) latest = value;
         });
       });
@@ -657,6 +697,7 @@ async function runBrowserJourney() {
     await a.page.locator('#equippedAccessory').filter({hasText:'空'}).waitFor();
     await row.locator('.rank-accessory').waitFor({state:'detached'});
     assert.ok(await row.isVisible());
+    assert.ok(b.reads.rankChanges > 0, '观察窗口应收到排行提醒并显示最新饰品');
     assert.equal(await badge.locator('.item-quantity').innerText(),'×2');
     await a.page.keyboard.press('Escape');
     await a.page.getByRole('button',{name:'排行榜'}).click();
