@@ -36,6 +36,12 @@ using SceneUnavailable = ::realmmesh::protocol::scene::v1::SceneUnavailable;
     const SceneCommandResult& message, std::uint64_t request_id);
 [[nodiscard]] std::optional<SceneCommandResult> decode_scene_command_result(
     std::span<const std::byte> payload);
+/// 确认本次转场回执中的快照能够作为所选角色的目标场景初始状态。
+[[nodiscard]] bool valid_transfer_snapshot(
+    const SceneCommandResult& result,
+    std::uint64_t scene_seq,
+    std::uint64_t target_shard_id,
+    std::uint64_t character_id);
 [[nodiscard]] std::vector<std::byte> encode(
     const MoveInScene& message, std::uint64_t request_id);
 [[nodiscard]] std::optional<MoveInScene> decode_move_in_scene(

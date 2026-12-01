@@ -174,9 +174,15 @@ TEST(
     roundtrip(state, decode_scene_state, 1505, 15);
     roundtrip(event(), decode_scene_event, 1506, 0);
     TransferScene transfer;
-    transfer.set_scene_seq(4);
-    transfer.set_target_shard_id(2);
+    transfer.set_scene_seq(3);
+    transfer.set_target_shard_id(1);
     roundtrip(transfer, decode_transfer_scene, 1507, 16);
+    transfer.set_include_snapshot(true);
+    roundtrip(transfer, decode_transfer_scene, 1507, 17);
+    auto activation = command_result();
+    activation.set_kind(scene::COMMAND_KIND_TRANSFER);
+    *activation.mutable_snapshot() = snapshot();
+    roundtrip(activation, decode_scene_command_result, 1502, 17);
     SceneUnavailable unavailable;
     unavailable.set_shard_id(1);
     unavailable.set_binding_epoch(2);
@@ -265,6 +271,26 @@ TEST(SceneProtocolTest, SnapshotRejectsDuplicatesWrongShardAndOverCapacity) {
     EXPECT_TRUE(decode_scene_state(raw(s, 1505)));
     s.set_last_scene_seq(4);
     EXPECT_FALSE(decode_scene_state(raw(s, 1505)));
+}
+
+TEST(SceneProtocolTest, TransferSnapshotMatchesRequestAndActivatedMember) {
+    auto receipt = command_result();
+    receipt.set_kind(scene::COMMAND_KIND_TRANSFER);
+    *receipt.mutable_snapshot() = snapshot();
+    ASSERT_TRUE(valid_transfer_snapshot(receipt, 3, 1, 7));
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 4, 1, 7));
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 3, 2, 7));
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 3, 1, 8));
+
+    auto* self = receipt.mutable_snapshot()->mutable_members(0);
+    self->set_binding_epoch(1);
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 3, 1, 7));
+    self->set_binding_epoch(2);
+    self->mutable_location()->set_x(11);
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 3, 1, 7));
+    self->mutable_location()->set_x(10);
+    receipt.mutable_snapshot()->set_event_seq(0);
+    EXPECT_FALSE(valid_transfer_snapshot(receipt, 3, 1, 7));
 }
 
 TEST(

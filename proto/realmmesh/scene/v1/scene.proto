@@ -53,6 +53,8 @@ message MoveInScene {
 message TransferScene {
     uint64 scene_seq = 1;
     uint64 target_shard_id = 2;
+    // 请求随本次新转场回执交付目标分片已激活的快照。
+    bool include_snapshot = 3;
 }
 message GetSceneState {}
 message SceneCommandResult {
@@ -61,6 +63,8 @@ message SceneCommandResult {
     Location location = 3;
     uint64 binding_epoch = 4;
     bool replayed = 5;
+    // 仅新转场可选，缺省时客户端仍通过 GetSceneState 取得快照。
+    Snapshot snapshot = 6;
 }
 message SceneState {
     Phase phase = 1;

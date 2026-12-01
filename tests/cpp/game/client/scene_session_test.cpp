@@ -11,8 +11,82 @@
 namespace realm::game::client {
 namespace {
 using namespace std::chrono_literals;
+namespace scene = ::realmmesh::protocol::scene::v1;
+
+common::SceneState destination_state() {
+    common::SceneState state;
+    state.set_phase(scene::PHASE_ACTIVE);
+    state.set_last_scene_seq(3);
+    state.set_binding_epoch(2);
+    auto& location = *state.mutable_confirmed_location();
+    location.set_shard_id(2);
+    location.set_x(10);
+    location.set_y(20);
+    auto& result = *state.mutable_last_result();
+    result.set_kind(scene::COMMAND_KIND_TRANSFER);
+    result.set_scene_seq(3);
+    result.set_binding_epoch(2);
+    *result.mutable_location() = location;
+    auto& snapshot = *state.mutable_snapshot();
+    snapshot.set_shard_id(2);
+    snapshot.set_shard_incarnation("destination-boot");
+    snapshot.set_event_seq(10);
+    auto& member = *snapshot.add_members();
+    member.set_character_id(42);
+    member.set_binding_epoch(2);
+    *member.mutable_location() = location;
+    return state;
+}
+
 class SceneSessionTest : public ::testing::Test {
 protected:
+    enum class TransferReply { Attached, Missing, OtherMember, Replayed, Rejected };
+    void reply_to_transfer(const network::TransportEvent& event) {
+        const auto id = *common::scene_request_id(event.payload);
+        const auto send = [&](const auto& bytes) {
+            static_cast<void>(server_->send(event.session_id, bytes));
+        };
+        const auto mode = transfer_reply_.load();
+        if (mode == TransferReply::Rejected) {
+            common::EdgeError error;
+            error.set_code(common::scene_error_outcome_unknown);
+            error.set_message("transfer outcome unknown");
+            send(common::encode(error, id));
+            return;
+        }
+        const auto state = destination_state();
+        auto result = state.last_result();
+        result.set_replayed(mode == TransferReply::Replayed);
+        if (mode == TransferReply::Attached || mode == TransferReply::OtherMember) {
+            *result.mutable_snapshot() = state.snapshot();
+            if (mode == TransferReply::OtherMember)
+                result.mutable_snapshot()->mutable_members(0)->set_character_id(43);
+        }
+        if (mode == TransferReply::Attached) {
+            common::SceneEvent move;
+            move.set_kind(common::SceneEvent::KIND_MOVE);
+            move.set_shard_incarnation(state.snapshot().shard_incarnation());
+            *move.mutable_member() = state.snapshot().members(0);
+            const auto send_move = [&](std::uint64_t shard, std::uint64_t event_seq) {
+                move.set_shard_id(shard);
+                move.set_event_seq(event_seq);
+                move.mutable_member()->mutable_location()->set_shard_id(shard);
+                send(common::encode(move));
+            };
+            common::SceneUnavailable unavailable;
+            unavailable.set_shard_id(2);
+            unavailable.set_binding_epoch(1);
+            unavailable.set_retry_after_seconds(1);
+            send_move(1, 20); // 源分片与目标分片可以共用实例代次。
+            send(common::encode(unavailable));
+            send_move(2, 10);
+            send_move(2, 11);
+            unavailable.set_binding_epoch(2);
+            send(common::encode(unavailable));
+        }
+        send(common::encode(result, id));
+    }
+
     void SetUp() override {
         network::TransportConfig config;
         config.name = "realm";
@@ -30,6 +104,20 @@ protected:
                     if (event.kind !=
                         network::TransportEventKind::MessageReceived)
                         continue;
+                    if (const auto request = common::decode_transfer_scene(event.payload)) {
+                        EXPECT_TRUE(request->include_snapshot());
+                        reply_to_transfer(event);
+                        continue;
+                    }
+                    if (common::decode_get_scene_state(event.payload)) {
+                        ++state_reads_;
+                        auto state = destination_state();
+                        state.mutable_snapshot()->set_event_seq(11);
+                        state.mutable_last_result()->set_replayed(true);
+                        static_cast<void>(server_->send(event.session_id, common::encode(
+                            state, *common::scene_request_id(event.payload))));
+                        continue;
+                    }
                     if (common::decode_party_command(event.payload)) {
                         common::PartyState invitation;
                         invitation.set_status(common::PartyState::INCOMING);
@@ -107,8 +195,58 @@ protected:
     std::uint16_t port_{0};
     std::atomic_int burst_{0};
     std::atomic_bool invalid_invitation_shard_{false};
+    std::atomic<TransferReply> transfer_reply_{TransferReply::Attached};
+    std::atomic_int state_reads_{0};
     std::jthread server_thread_;
 };
+TEST_F(SceneSessionTest, TransferUsesAttachedSnapshotOrReadsDestinationOnce) {
+    for (const auto mode : {TransferReply::Attached, TransferReply::Missing,
+                            TransferReply::OtherMember, TransferReply::Replayed}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        transfer_reply_ = mode;
+        state_reads_ = 0;
+        auto session = connect();
+        ASSERT_NE(session, nullptr);
+        const auto reply = session->scene()->transfer_scene_with_state(3, 2, 42, Clock::now() + 2s);
+        ASSERT_TRUE(reply.ok());
+        const bool attached = mode == TransferReply::Attached;
+        EXPECT_EQ(state_reads_.load(), attached ? 0 : 1);
+        const auto& state = reply.value;
+        EXPECT_EQ(state.phase(), scene::PHASE_ACTIVE);
+        EXPECT_EQ(state.binding_epoch(), 2U);
+        EXPECT_EQ(state.last_scene_seq(), 3U);
+        EXPECT_EQ(state.last_result().kind(), scene::COMMAND_KIND_TRANSFER);
+        EXPECT_TRUE(state.last_result().replayed());
+        EXPECT_FALSE(state.last_result().has_snapshot());
+        EXPECT_EQ(state.confirmed_location().shard_id(), 2U);
+        EXPECT_EQ(state.snapshot().event_seq(), attached ? 10U : 11U);
+        EXPECT_EQ(state.snapshot().shard_incarnation(), "destination-boot");
+        ASSERT_EQ(state.snapshot().members_size(), 1);
+        EXPECT_EQ(state.snapshot().members(0).character_id(), 42U);
+        if (attached) {
+            const auto move = session->scene()->poll_scene(TimePoint{});
+            ASSERT_TRUE(move && std::holds_alternative<common::SceneEvent>(*move));
+            EXPECT_EQ(std::get<common::SceneEvent>(*move).shard_id(), 2U);
+            EXPECT_EQ(std::get<common::SceneEvent>(*move).event_seq(), 11U);
+            const auto unavailable = session->scene()->poll_scene(TimePoint{});
+            ASSERT_TRUE(unavailable && std::holds_alternative<common::SceneUnavailable>(*unavailable));
+            EXPECT_EQ(std::get<common::SceneUnavailable>(*unavailable).binding_epoch(), 2U);
+            EXPECT_FALSE(session->scene()->poll_scene(TimePoint{}));
+        }
+    }
+}
+
+TEST_F(SceneSessionTest, TransferWithUnknownOutcomeReturnsErrorWithoutReadingState) {
+    transfer_reply_ = TransferReply::Rejected;
+    auto session = connect();
+    ASSERT_NE(session, nullptr);
+    const auto reply = session->scene()->transfer_scene_with_state(3, 2, 42, Clock::now() + 2s);
+    EXPECT_EQ(reply.status, RealmCallStatus::Rejected);
+    EXPECT_EQ(reply.error_code, common::scene_error_outcome_unknown);
+    EXPECT_FALSE(reply.value.has_confirmed_location());
+    EXPECT_EQ(state_reads_.load(), 0);
+}
+
 TEST_F(SceneSessionTest, HeartbeatKeepsInterleavedSceneNotificationsInOrder) {
     auto session = connect();
     ASSERT_NE(session, nullptr);
