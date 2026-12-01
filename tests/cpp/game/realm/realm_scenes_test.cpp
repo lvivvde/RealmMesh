@@ -818,7 +818,10 @@ TEST_F(
     wait([&] {
         return reply(14).has_value();
     });
-    ASSERT_TRUE(common::decode_scene_command_result(*reply(14)));
+    const auto retried = *reply(14);
+    const auto error = common::decode_edge_error(retried);
+    ASSERT_TRUE(common::decode_scene_command_result(retried))
+        << "exact transfer retry error code: " << (error ? error->code() : 0);
     EXPECT_EQ(store_.commits, 2);
     EXPECT_EQ(store_.scene_state({7001, 1, 10})->last_result->command.seq, 2);
 }

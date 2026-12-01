@@ -119,6 +119,7 @@ common::SceneReply SceneShard::handle(
     };
     switch (request.operation()) {
     case internal::OPERATION_PREPARE: {
+        const auto deadline = now + std::chrono::seconds(3);
         if (active != active_.end() && receipt_matches(active->second) &&
             active->second.location.SerializeAsString() ==
                 request.location().SerializeAsString()) {
@@ -128,6 +129,8 @@ common::SceneReply SceneShard::handle(
         if (prepared != prepared_.end() && receipt_matches(prepared->second) &&
             prepared->second.location.SerializeAsString() ==
                 request.location().SerializeAsString()) {
+            // Realm 重试确认后须有完整的窗口发送 ACTIVATE。
+            prepared->second.deadline = deadline;
             ok_position();
             return reply;
         }
@@ -161,7 +164,7 @@ common::SceneReply SceneShard::handle(
             request.scene_seq(),
             request.command_digest(),
             request.location(),
-            now + std::chrono::seconds(3)};
+            deadline};
         ok_position();
         return reply;
     }

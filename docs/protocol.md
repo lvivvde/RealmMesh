@@ -328,7 +328,8 @@ Player Data Store 的部署连接，不改变上述客户端消息、HTTP 契约
 
 内部通道先以配置的 shard_id 做 `SNAPSHOT{scene_incarnation="discover"}` 探测：仅在 mTLS
 身份验证成功后返回该 Scene 的新运行 incarnation；所有角色操作必须携带精确 incarnation。
-准备成员与移动候选各保留三秒，同一角色只留一个；同一已提交指令的重复激活/确认不增加事件。
+准备成员与移动候选各保留三秒，同一角色分别只留一个。同一连接按原绑定、序号、摘要与落点
+重发 PREPARE 成功后，准备成员的三秒激活窗口重新计时。重复激活或确认同一已提交指令不会增加事件。
 已提交但候选过期时，Realm 可用权威落点重新 PREPARE/ACTIVATE 同一绑定；不会重新写入或
 重复发布已生效的事件。旧版本 REMOVE 不删除新版本成员。
 
