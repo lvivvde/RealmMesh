@@ -343,15 +343,30 @@ public:
     }
     [[nodiscard]] RealmReply<common::SceneCommandResult> transfer_scene(
         std::uint64_t seq, std::uint64_t shard, TimePoint deadline) override {
-        return scene_result(call(
-            [=](std::uint64_t id) {
-                common::TransferScene request;
-                request.set_scene_seq(seq);
-                request.set_target_shard_id(shard);
-                return common::encode(request, id);
-            },
-            1502,
-            deadline));
+        return send_transfer(seq, shard, false, deadline);
+    }
+    [[nodiscard]] RealmReply<common::SceneState> transfer_scene_with_state(
+        std::uint64_t seq, std::uint64_t shard, std::uint64_t character_id,
+        TimePoint deadline) override {
+        auto reply = send_transfer(seq, shard, true, deadline);
+        if (!reply.ok())
+            return {.status = reply.status, .error_code = reply.error_code,
+                    .retry_after = reply.retry_after};
+        auto& result = reply.value;
+        if (!common::valid_transfer_snapshot(result, seq, shard, character_id))
+            return get_scene_state(deadline);
+        discard_superseded_notices(result);
+
+        common::SceneState state;
+        state.set_phase(::realmmesh::protocol::scene::v1::PHASE_ACTIVE);
+        state.set_last_scene_seq(seq);
+        state.set_binding_epoch(result.binding_epoch());
+        *state.mutable_confirmed_location() = result.location();
+        state.set_allocated_snapshot(result.release_snapshot());
+        // GetSceneState 将最近一次持久化回执标为 replayed。
+        result.set_replayed(true);
+        *state.mutable_last_result() = std::move(result);
+        return {.status = RealmCallStatus::Ok, .value = std::move(state)};
     }
     [[nodiscard]] RealmReply<common::SceneState> get_scene_state(
         TimePoint deadline) override {
@@ -376,11 +391,7 @@ public:
         if (notices_.empty()) return std::nullopt;
         auto value = std::move(notices_.front());
         notices_.pop_front();
-        scene_bytes_ -= std::visit(
-            [](const auto& m) {
-                return common::encode(m).size();
-            },
-            value);
+        scene_bytes_ -= scene_notice_bytes(value);
         return value;
     }
 
@@ -532,6 +543,39 @@ public:
     }
 
 private:
+    RealmReply<common::SceneCommandResult> send_transfer(
+        std::uint64_t seq, std::uint64_t shard, bool include_snapshot,
+        TimePoint deadline) {
+        return scene_result(call(
+            [=](std::uint64_t id) {
+                common::TransferScene request;
+                request.set_scene_seq(seq);
+                request.set_target_shard_id(shard);
+                request.set_include_snapshot(include_snapshot);
+                return common::encode(request, id);
+            },
+            1502, deadline));
+    }
+    static std::size_t scene_notice_bytes(const SceneNotice& notice) {
+        return std::visit([](const auto& m) { return common::encode(m).size(); }, notice);
+    }
+    // 此队列只含转场回执到达前的推送。保留目标的新事件、缺口与当前绑定告警。
+    void discard_superseded_notices(const common::SceneCommandResult& result) {
+        const auto& snapshot = result.snapshot();
+        std::erase_if(notices_, [&](const SceneNotice& notice) {
+            if (const auto* event = std::get_if<common::SceneEvent>(&notice)) {
+                if (event->shard_id() == snapshot.shard_id() &&
+                    (event->shard_incarnation() != snapshot.shard_incarnation() ||
+                     event->event_seq() > snapshot.event_seq()))
+                    return false;
+            } else if (std::get<common::SceneUnavailable>(notice).binding_epoch() >=
+                       result.binding_epoch()) {
+                return false;
+            }
+            scene_bytes_ -= scene_notice_bytes(notice);
+            return true;
+        });
+    }
     static RealmReply<common::SceneCommandResult> scene_result(
         const RealmExchange& exchange) {
         auto reply = reply_from<common::SceneCommandResult>(exchange);
@@ -595,11 +639,7 @@ private:
             party_change_ = std::move(*change);
             return true;
         }
-        const auto bytes = std::visit(
-            [](const auto& message) {
-                return common::encode(message).size();
-            },
-            *value);
+        const auto bytes = scene_notice_bytes(*value);
         if (notices_.size() >= 256 || bytes > 256 * 1024 - scene_bytes_) {
             close();
             return true;

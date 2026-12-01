@@ -307,8 +307,14 @@ int main(int argc, char** argv) {
                     }
                     if (destination != 0) {
                         next_refresh = client::TimePoint{};
-                        checked(scene->transfer_scene(state.last_scene_seq() + 1, destination, deadline));
-                        state = checked(scene->get_scene_state(deadline));
+                        state = checked(scene->transfer_scene_with_state(
+                            state.last_scene_seq() + 1, destination,
+                            selected->character.character_id, deadline));
+                        if (!state.has_snapshot() ||
+                            state.phase() != ::realmmesh::protocol::scene::v1::PHASE_ACTIVE ||
+                            state.snapshot().shard_id() != destination)
+                            throw std::runtime_error("目标场景尚未就绪，请稍后刷新");
+                        next_refresh = client::Clock::now() + 5s;
                     }
                 } else if (op != "state" && op != "move" && op != "select") {
                     throw std::runtime_error("无效操作");
@@ -344,14 +350,17 @@ int main(int argc, char** argv) {
                     poll_window = 2ms;
                     auto* event =
                         std::get_if<realm::game::common::SceneEvent>(&*notice);
-                    auto* snapshot = state.mutable_snapshot();
-                    if (!event ||
+                    if (!event || !state.has_snapshot() ||
+                        event->shard_id() != state.snapshot().shard_id() ||
                         event->shard_incarnation() !=
-                            snapshot->shard_incarnation() ||
-                        event->event_seq() > snapshot->event_seq() + 1) {
+                            state.snapshot().shard_incarnation() ||
+                        event->event_seq() > state.snapshot().event_seq() + 1) {
+                        next_refresh = client::TimePoint{};
                         state = checked(scene->get_scene_state(deadline));
+                        if (state.has_snapshot()) next_refresh = client::Clock::now() + 5s;
                         break;
                     }
+                    auto* snapshot = state.mutable_snapshot();
                     if (event->event_seq() <= snapshot->event_seq()) continue;
                     snapshot->set_event_seq(event->event_seq());
                     auto* members = snapshot->mutable_members();

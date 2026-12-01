@@ -703,10 +703,13 @@ TEST_F(
     ASSERT_NE(b, nullptr);
     ASSERT_TRUE(scene_enter(*a, 1).ok());
     ASSERT_TRUE(scene_enter(*b, 1).ok());
+    const auto source_join = event(*a->scene(), common::SceneEvent::KIND_JOIN, cb);
+    ASSERT_EQ(source_join.shard_id(), 1U);
     EXPECT_EQ(a->scene()->transfer_scene(2, 99, soon()).error_code, 3102);
     EXPECT_EQ(a->scene()->transfer_scene(2, 1, soon()).error_code, 3102);
     const auto moved = a->scene()->transfer_scene(2, 2, soon());
     ASSERT_TRUE(moved.ok()) << moved.error_code;
+    EXPECT_FALSE(moved.value.has_snapshot());
     EXPECT_EQ(moved.value.location().shard_id(), 2);
     EXPECT_EQ(moved.value.location().x(), 200);
     EXPECT_EQ(moved.value.location().y(), 300);
@@ -725,15 +728,30 @@ TEST_F(
     const auto source = b->scene()->get_scene_state(soon());
     ASSERT_TRUE(source.ok());
     ASSERT_EQ(source.value.snapshot().members_size(), 1);
-    ASSERT_TRUE(b->scene()->transfer_scene(2, 2, soon()).ok());
-    static_cast<void>(event(*a->scene(), common::SceneEvent::KIND_JOIN, cb));
-    ASSERT_TRUE(scene_move(*a, 3, 210, 300).ok());
+    const auto arrived = b->scene()->transfer_scene_with_state(2, 2, cb, soon());
+    ASSERT_TRUE(arrived.ok()) << arrived.error_code;
     EXPECT_EQ(
-        event(*b->scene(), common::SceneEvent::KIND_MOVE, ca)
-            .member()
-            .location()
-            .x(),
-        210);
+        arrived.value.phase(), ::realmmesh::protocol::scene::v1::PHASE_ACTIVE);
+    EXPECT_EQ(arrived.value.last_scene_seq(), 2U);
+    ASSERT_TRUE(arrived.value.has_snapshot());
+    const auto& snapshot = arrived.value.snapshot();
+    EXPECT_EQ(snapshot.shard_id(), 2U);
+    EXPECT_EQ(
+        snapshot.shard_incarnation(),
+        before_replay.value.snapshot().shard_incarnation());
+    const common::SceneLocation spawn{2, 200, 300};
+    const std::map<std::uint64_t, common::SceneLocation> expected{
+        {ca, spawn}, {cb, spawn}};
+    EXPECT_EQ(positions(arrived.value), expected);
+    const auto joined = event(*a->scene(), common::SceneEvent::KIND_JOIN, cb);
+    ASSERT_EQ(joined.shard_id(), snapshot.shard_id());
+    EXPECT_EQ(joined.event_seq(), snapshot.event_seq());
+    EXPECT_EQ(joined.shard_incarnation(), snapshot.shard_incarnation());
+    ASSERT_TRUE(scene_move(*a, 3, 210, 300).ok());
+    const auto movement = event(*b->scene(), common::SceneEvent::KIND_MOVE, ca);
+    EXPECT_EQ(movement.event_seq(), snapshot.event_seq() + 1);
+    EXPECT_EQ(movement.shard_incarnation(), snapshot.shard_incarnation());
+    EXPECT_EQ(movement.member().location().x(), 210);
     common::MongoPlayerDataStore database(player_data().uri(), database_);
     const auto old = database.scene_state({journey_account_id, 1, ca});
     ASSERT_TRUE(old);

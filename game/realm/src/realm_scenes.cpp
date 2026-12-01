@@ -88,6 +88,7 @@ public:
         Clock::time_point submitted, deadline;
         PeerSlot* budget;
         bool drain_transfer{false};
+        bool include_snapshot{false};
         std::vector<std::byte> reply{};
     };
     struct ActiveBinding {
@@ -222,6 +223,7 @@ public:
         const auto found = sessions_.find(id);
         if (found == sessions_.end()) return false;
         std::optional<common::SceneCommand> command;
+        bool include_snapshot = false;
         if (const auto enter = common::decode_enter_scene(payload))
             command = common::SceneCommand{
                 common::SceneCommandType::Enter, enter->scene_seq()};
@@ -231,14 +233,15 @@ public:
                 move->scene_seq(),
                 move->x(),
                 move->y()};
-        else if (const auto transfer = common::decode_transfer_scene(payload))
+        else if (const auto transfer = common::decode_transfer_scene(payload)) {
             command = common::SceneCommand{
                 common::SceneCommandType::Transfer,
                 transfer->scene_seq(),
                 0,
                 0,
                 transfer->target_shard_id()};
-        else if (!common::decode_get_scene_state(payload))
+            include_snapshot = transfer->include_snapshot();
+        } else if (!common::decode_get_scene_state(payload))
             return false;
         const auto request_id = common::scene_request_id(payload).value_or(0);
         const auto session = found->second;
@@ -273,7 +276,9 @@ public:
                  command,
                  now,
                  control->deadline,
-                 budget})) {
+                 budget,
+                 false,
+                 include_snapshot})) {
             --budget->in_flight;
             outbox_.send(id, error(request_id, common::edge_error_throttled));
             metrics_.counter_add("scene_queue_rejections_total");
@@ -592,6 +597,16 @@ private:
         } while (Clock::now() < deadline && session.alive);
         throw Failure{common::scene_error_outcome_unknown};
     }
+    bool can_deliver_snapshot(const Job& job,
+                              const common::SceneCommandResult& receipt) const {
+        const auto& session = *job.session;
+        return session.active && !session.resync && !session.snapshot_required &&
+               owned(session) && session.record->binding_epoch == receipt.binding_epoch() &&
+               receipt.snapshot().shard_incarnation() == session.record->owner->scene_incarnation &&
+               common::valid_transfer_snapshot(receipt, job.command->seq,
+                                               job.command->target_shard_id,
+                                               session.character.character_id);
+    }
     Task<> finish(
         Job& job, common::SceneWriteResult value, bool replayed) {
         auto& session = *job.session;
@@ -627,10 +642,21 @@ private:
         }
         session.confirmation_pending = false;
         if (job.drain_transfer) co_return;
-        job.reply = common::encode(
-            result(*session.record->last_result,
-                   replayed || value.outcome == common::SceneWriteOutcome::Replayed),
-            job.request_id);
+        auto receipt = result(*session.record->last_result,
+                              replayed || value.outcome == common::SceneWriteOutcome::Replayed);
+        if (job.include_snapshot && !receipt.replayed()) {
+            *receipt.mutable_snapshot() = session.snapshot;
+            if (can_deliver_snapshot(job, receipt)) {
+                try {
+                    job.reply = common::encode(receipt, job.request_id);
+                    co_return;
+                } catch (const std::invalid_argument&) {
+                    // 附带快照超过边缘协议上限时仍交付已提交的回执。
+                }
+            }
+            receipt.clear_snapshot();
+        }
+        job.reply = common::encode(receipt, job.request_id);
     }
     Task<> execute(Job& job) {
         auto& session = *job.session;
