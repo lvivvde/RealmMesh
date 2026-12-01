@@ -22,7 +22,7 @@ async function connect(receiveWakeups = false) {
   await once(ws, 'open', {signal});
   assert.equal(ws.protocol, receiveWakeups ? protocol : '');
   const events = new EventEmitter();
-  let hints = 0;
+  let hints = 0, partyHints = 0, acceptsPartyHints = false;
   ws.on('message', data => {
     const packet = JSON.parse(data);
     if (packet.sceneChanged === true) {
@@ -30,11 +30,17 @@ async function connect(receiveWakeups = false) {
       assert.deepEqual(packet, {sceneChanged:true}, '通知只能提示刷新');
       hints++;
       events.emit('hint');
+    } else if (packet.partyChanged === true) {
+      assert.ok(acceptsPartyHints, '未订阅组队提醒的窗口收到额外推送');
+      assert.deepEqual(packet, {partyChanged:true}, '提醒不携带队伍资料');
+      partyHints++;
+      events.emit('partyHint');
     } else if (!('position' in packet)) {
       events.emit('reply', packet);
     }
   });
   const send = async (op, args = {}) => {
+    if (op === 'select') acceptsPartyHints = receiveWakeups && args.partyHints === true;
     const response = once(events, 'reply', {signal});
     ws.send(JSON.stringify({op, ...args}));
     const [msg] = await response;
@@ -42,6 +48,11 @@ async function connect(receiveWakeups = false) {
     return msg;
   };
   send.wakeupCount = () => hints;
+  send.partyHintCount = () => partyHints;
+  send.expectPartyHint = async before => {
+    if (partyHints === before) await once(events, 'partyHint', {signal:AbortSignal.timeout(5000)});
+    assert.equal(partyHints, before + 1);
+  };
   send.disconnect = async () => {
     const closed = once(ws, 'close', {signal});
     ws.close();
@@ -53,11 +64,11 @@ async function connect(receiveWakeups = false) {
   };
   return send;
 }
-async function join(send, account, password, name) {
+async function join(send, account, password, name, options = {}) {
   assert.deepEqual((await send('login', {account,password})).characters, []);
   const {characters} = await send('create', {name});
   assert.equal(characters[0].name, name);
-  return (await send('select', {id:characters[0].id})).self;
+  return (await send('select', {id:characters[0].id, ...options})).self;
 }
 async function observe(send, id, x, y, firstRequest = {}) {
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -140,13 +151,13 @@ async function checkLetterQuest(courier, observer) {
 }
 try {
   await Promise.race([once(bridge.stdout, 'data', {signal}), once(bridge, 'exit', {signal}).then(()=>{throw Error('bridge exited')})]);
-  const a = await connect(), b = await connect(true);
+  const a = await connect(true), b = await connect(true);
   const spectator = await connect(true);
   const registration={account:'camp_guest',password:'camp-password'};
   assert.equal((await a('register',registration)).registered,true);
   await assert.rejects(()=>a('register',{...registration,password:'different-password'}),/注册未完成/);
   const alpha = await join(a, registration.account, registration.password, 'SceneAlpha');
-  const beta = await join(b, 'scene-second', 'second-secret', 'SceneBeta');
+  const beta = await join(b, 'scene-second', 'second-secret', 'SceneBeta', {partyHints:true});
   await observe(a,beta,0,0);
   await observe(b,alpha,0,0);
   const before = b.wakeupCount();
@@ -192,13 +203,34 @@ try {
   assert.equal(observed.rank, 1);
   assert.equal((await b('state')).character.trainingTokenEquipped, false);
 
-  const offer = (await a('party', {action:'invite', targetId:beta})).party;
+  // 旧 scene-v1 窗口可读取邀请，但没有订阅额外的组队通知。
+  const legacyOffer = (await b('party', {action:'invite', targetId:alpha})).party;
+  assert.equal((await observeParty(a, 'incoming')).relationId, legacyOffer.relationId);
+  await a('party', {action:'decline', relationId:legacyOffer.relationId});
+  await observeParty(b, 'solo');
+  assert.equal(b.partyHintCount(), 0);
+
+  const witness = await connect(true);
+  const witnessAccount = {account:'party_witness', password:'witness-password'};
+  await witness('register', witnessAccount);
+  const witnessId = await join(witness, witnessAccount.account, witnessAccount.password,
+                               'PartyWitness', {partyHints:true});
+  const offer = (await a('party', {action:'invite', targetId:'0' + beta})).party;
+  await b.expectPartyHint(0);
   assert.equal(offer.status, 'outgoing');
   assert.equal(offer.peerId, beta);
   assert.match(offer.relationId, /^[1-9]\d*$/);
   const incoming = await observeParty(b, 'incoming');
   assert.equal(incoming.peerId, alpha);
   assert.equal(incoming.relationId, offer.relationId);
+  // 发件人已在等待 Beta。失败的邀请和普通状态请求中的目标字段都不能唤醒第三方。
+  await assert.rejects(() => a('party', {action:'invite', targetId:witnessId}));
+  assert.equal((await a('state', {action:'invite', targetId:witnessId})).party.peerId, beta);
+  assert.equal((await witness('state')).party.status, 'solo');
+  assert.equal(witness.partyHintCount(), 0);
+  assert.equal((await b('state')).party.status, 'incoming');
+  assert.equal(b.partyHintCount(), 1);
+  await witness.disconnect();
   const accepted = (await b('party', {action:'accept', relationId:incoming.relationId})).party;
   assert.equal(accepted.status, 'grouped');
   assert.equal(accepted.relationId, offer.relationId);
@@ -240,11 +272,14 @@ try {
   const alt = withAlt.characters.find(character => character.name === 'SceneAlt');
   assert.deepEqual(alt?.inventory, [], '同账号的新角色拥有独立背包');
   assert.equal(alt.trainingTokenEquipped, false);
-  const selectedAgain = await returning('select',{id:alpha});
+  const selectedAgain = await returning('select',{id:alpha, partyHints:true});
   assert.equal(selectedAgain.party.status, 'solo');
   assert.equal(selectedAgain.character.level, trained.character.level);
   assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
   assert.equal(selectedAgain.character.trainingTokenEquipped, true);
+  const noProtocolOffer = (await b('party', {action:'invite', targetId:alpha})).party;
+  assert.equal((await observeParty(returning, 'incoming')).relationId, noProtocolOffer.relationId);
+  await returning('party', {action:'decline', relationId:noProtocolOffer.relationId});
   const removed = await returning('equipment', {equipped:false});
   assert.equal(removed.character.trainingTokenEquipped, false);
   assert.deepEqual(removed.character.inventory, earnedInventory);
@@ -302,6 +337,27 @@ async function checkHintBudget(browser, frame) {
     await deliver(frame);
     await page.clock.runFor(100);
     assert.deepEqual(await requests(), [], '积压的重复通知只触发一次读取');
+
+    const partyHint = {partyChanged:true};
+    const invited = {...frame, party:{status:'incoming', relationId:'77', peerId:'52', peerName:'旅伴'}};
+    await deliver(partyHint);
+    assert.deepEqual(await requests(), [{op:'state'}], '组队提醒只需读取一次普通状态');
+    await deliver(partyHint);
+    await deliver(partyHint);
+    assert.deepEqual(await requests(), [], '已有请求在途时合并组队提醒');
+    await deliver(invited);
+    await page.clock.runFor(200);
+    assert.deepEqual(await requests(), [], '已收到邀请的应答不会触发补读');
+    await page.clock.runFor(800);
+    assert.deepEqual(await requests(), [{op:'state'}]);
+    await deliver(partyHint);
+    await deliver(partyHint);
+    assert.deepEqual(await requests(), []);
+    await deliver(frame);
+    assert.deepEqual(await requests(), [{op:'state'}], '在途校准未读到新邀请时补一次普通读取');
+    await deliver(invited);
+    await page.clock.runFor(200);
+    assert.deepEqual(await requests(), []);
   } finally { await page.close(); }
 }
 
@@ -337,6 +393,7 @@ async function runBrowserJourney() {
         let receivedHint = false;
         socket.on('framesent', frame=>{
           const action=JSON.parse(frame.payload.toString());
+          if (action.op === 'select') assert.equal(action.partyHints, true);
           if (action.waitForSceneChange === true) {
             assert.equal(action.op, 'state');
             assert.ok(receivedHint, '只有收到场景变化提醒后才能等候推送');
