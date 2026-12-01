@@ -45,6 +45,9 @@ async function connect(receiveWakeups = false) {
     ws.send(JSON.stringify({op, ...args}));
     const [msg] = await response;
     assert.equal(msg.error, undefined, msg.error);
+    if (msg.party && msg.party.status !== 'grouped') {
+      assert.equal(Object.hasOwn(msg.party, 'peerSceneId'), false, '成队前或解散后不应返回队友场景');
+    }
     return msg;
   };
   send.wakeupCount = () => hints;
@@ -92,13 +95,14 @@ async function observeEquipment(send, id, exp, equipped) {
   assert.fail('另一窗口未观察到目标角色的排行与装备');
 }
 
-async function observeParty(send, status) {
+async function observeParty(send, status, peerSceneId) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const {party} = await send('state');
-    if (party?.status === status) return party;
+    if (party?.status === status &&
+        (peerSceneId === undefined || party.peerSceneId === peerSceneId)) return party;
     await delay(50);
   }
-  assert.fail('另一会话未收到队伍状态 ' + status);
+  assert.fail(`另一会话未收到队伍状态 ${status}（队友场景 ${peerSceneId ?? '不限'}）`);
 }
 
 async function checkLetterQuest(courier, observer) {
@@ -230,11 +234,11 @@ try {
   assert.equal(witness.partyHintCount(), 0);
   assert.equal((await b('state')).party.status, 'incoming');
   assert.equal(b.partyHintCount(), 1);
-  await witness.disconnect();
   const accepted = (await b('party', {action:'accept', relationId:incoming.relationId})).party;
   assert.equal(accepted.status, 'grouped');
   assert.equal(accepted.relationId, offer.relationId);
-  assert.equal((await observeParty(a, 'grouped')).peerName, 'SceneBeta');
+  assert.equal(accepted.peerSceneId, '1');
+  assert.equal((await observeParty(a, 'grouped', '1')).peerName, 'SceneBeta');
 
   await a('move',{dx:-2,dy:-2});
   await b('state');
@@ -243,6 +247,7 @@ try {
   assert.equal(across.adventure.sceneId, 2);
   assert.equal(across.party.status, 'grouped');
   assert.equal(across.party.relationId, offer.relationId);
+  assert.equal(across.party.peerSceneId, '1');
   await b.expectWake(beforeLeave);
   let visible = true;
   for (let i = 0; i < 30 && visible; i++) {
@@ -250,6 +255,8 @@ try {
     if (visible) await delay(50);
   }
   assert.equal(visible, false, '玩家转场后应退出原分片');
+  assert.equal((await observeParty(b, 'grouped', '2')).relationId, offer.relationId);
+  assert.equal((await witness('state')).party.status, 'solo');
   const beforeOtherShardMove = b.wakeupCount();
   await a('move',{dir:'right'});
   await b('state');
@@ -257,11 +264,12 @@ try {
   assert.equal(spectator.wakeupCount(), 0);
   assert.equal((await a('travel',{sceneId:1})).adventure.sceneId, 1);
   await b.expectWake(beforeOtherShardMove);
-  await b('state');
+  await observeParty(b, 'grouped', '1');
   const beforeDisconnect = b.wakeupCount();
   clients[0].terminate();
   await b.expectWake(beforeDisconnect);
   assert.equal((await observeParty(b, 'solo')).relationId, '0');
+  await witness.disconnect();
   const returning = await connect();
   const roster = await returning('login',registration);
   const saved = roster.characters.find(character => character.id === alpha);
@@ -358,6 +366,32 @@ async function checkHintBudget(browser, frame) {
     await deliver(invited);
     await page.clock.runFor(200);
     assert.deepEqual(await requests(), []);
+
+    // 旧服务端的成队回包没有场景字段；自定义分片也可能不在本地目录中。
+    const grouped = {...invited.party, status:'grouped'};
+    const feedback = page.locator('#feedback');
+    assert.match(await feedback.textContent(), /旅伴 邀请你组队/);
+    await deliver({...frame, party:grouped});
+    assert.doesNotMatch(await feedback.textContent(), /邀请你组队|可在「队伍」中回应/);
+    await page.evaluate(() => document.getElementById('partyTab').click());
+    const location = page.locator('#partyMembers .party-peer-scene');
+    assert.equal(await location.textContent(), '场景待确认');
+    const unlisted = '9007199254740993';
+    await deliver({...frame, party:{...grouped, peerSceneId:unlisted}});
+    assert.equal(await location.getAttribute('data-scene-id'), unlisted);
+    assert.equal(await location.textContent(), '场景 #' + unlisted);
+    await deliver(frame);
+    assert.equal(await location.count(), 0);
+
+    await deliver(invited);
+    const dialogue = '这次训练已经完成。';
+    await deliver({...invited, dialogue});
+    await deliver({...frame, party:grouped});
+    assert.equal(await feedback.textContent(), dialogue, '更新队伍状态应保留最近的 NPC 对白');
+    await deliver(frame);
+    await deliver(invited);
+    await deliver({...frame, dialogue});
+    assert.equal(await feedback.textContent(), dialogue, '邀请结束回包可同时带回 NPC 对白');
   } finally { await page.close(); }
 }
 
@@ -439,9 +473,25 @@ async function runBrowserJourney() {
           .filter({hasText: member.state().character.name}).waitFor();
       }
     }
+    const peerScene = (viewer, peer) => viewer.page.locator(
+      `#partyMembers [data-character-id="${peer.state().self}"] .party-peer-scene`);
+    for (const [viewer,peer] of [[a,b],[b,a]]) {
+      await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
+    }
+    const map = a.page.locator('#map');
+    if (!(await map.isVisible())) await a.page.getByRole('button',{name:'地图'}).click();
+    await map.getByRole('button',{name:'传送至星落遗迹'}).click();
+    await peerScene(b, a).filter({hasText:'异场 · 星落遗迹'}).waitFor();
+    await peerScene(a, b).filter({hasText:'异场 · 松风营地'}).waitFor();
+    await a.page.getByRole('button',{name:'地图'}).click();
+    await map.getByRole('button',{name:'传送至松风营地'}).click();
+    for (const [viewer,peer] of [[a,b],[b,a]]) {
+      await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
+    }
     await a.page.locator('[data-party-action="leave"]').click();
     for (const participant of [a,b]) {
       await participant.page.locator('#partyPanel[data-status="solo"]').waitFor();
+      assert.equal(await participant.page.locator('.party-peer-scene').count(), 0);
       await participant.page.locator('#npcTab').click();
     }
     async function waitUntil(predicate) {

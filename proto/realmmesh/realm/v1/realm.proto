@@ -142,4 +142,6 @@ message PartyState {
   uint64 relation_id = 2;
   uint64 peer_character_id = 3;
   string peer_name = 4;
+  // 仅成队后可见。0 表示队友当前没有可确认的场景绑定。
+  uint64 peer_shard_id = 5;
 }

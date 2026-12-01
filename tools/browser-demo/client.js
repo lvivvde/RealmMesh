@@ -35,6 +35,7 @@ const hintRefillMs = 100;
 let hintBudgetFullAt = 0;
 let sceneHintPending = false;
 let partyHintPending = false;
+let feedbackInviteId;
 let peersBeforeHint = null;
 function peerPositions(state) {
   return JSON.stringify(state.members.filter(m => m.id !== state.self)
@@ -79,7 +80,8 @@ function act(op, args = {}) {
     if (op === "party" || replaced === "party") updatePartyControls();
   }
 }
-function message(text) {
+function message(text, inviteId) {
+  feedbackInviteId = inviteId;
   (playing ? el("feedback") : el("status")).textContent = text;
 }
 function formData(form) {
@@ -440,13 +442,20 @@ function showParty(msg) {
   const party = msg?.party;
   el("partyTab").hidden = !party;
   el("partyNotice").hidden = party?.status !== "incoming";
-  if (!party) {
+  if (partyKey && (!party || el("partyPanel").hidden)) {
     partyKey = "";
+    el("partyMembers").replaceChildren();
+    el("partyActions").replaceChildren();
+    el("partyTitle").textContent = "";
+    el("partyStatus").textContent = "";
+    delete el("partyPanel").dataset.status;
+  }
+  if (!party) {
     if (!el("partyPanel").hidden) panel("npc");
     return;
   }
   if (el("partyPanel").hidden) return;
-  const {status, relationId, peerId, peerName} = party;
+  const {status, relationId, peerId, peerName, peerSceneId = "0"} = party;
   const members = [];
   if (status === "solo") {
     for (const m of msg.members) {
@@ -455,7 +464,15 @@ function showParty(msg) {
       members.push([m.id, name || "旅人 #" + m.id]);
     }
   } else if (status === "grouped") {
-    members.push([msg.self, msg.character.name], [peerId, peerName]);
+    const scene = msg.adventure?.scenes?.find(s => String(s.id) === peerSceneId);
+    let location = "场景待确认";
+    if (scene) {
+      const sameScene = scene.id === msg.adventure.sceneId;
+      location = (sameScene ? "同场 · " : "异场 · ") + scene.name;
+    } else if (peerSceneId !== "0") {
+      location = "场景 #" + peerSceneId;
+    }
+    members.push([msg.self, msg.character.name], [peerId, peerName, location]);
   }
   const key = JSON.stringify([party, members]);
   if (key === partyKey) return;
@@ -477,7 +494,7 @@ function showParty(msg) {
     b.onclick = () => act("party", args);
     return b;
   }
-  el("partyMembers").replaceChildren(...members.map(([id, name]) => {
+  el("partyMembers").replaceChildren(...members.map(([id, name, location]) => {
     const row = node("li", null);
     row.dataset.characterId = id;
     row.append(node("span", name));
@@ -485,7 +502,11 @@ function showParty(msg) {
       const invite = actionButton("invite", "邀请", id);
       invite.setAttribute("aria-label", "邀请 " + name + " 组队");
       row.append(invite);
-    } else row.append(node("small", id === msg.self ? "自己" : "队友"));
+    } else if (location) {
+      const scene = node("small", location, "party-peer-scene");
+      scene.dataset.sceneId = peerSceneId;
+      row.append(scene);
+    } else row.append(node("small", "自己"));
     return row;
   }));
   const actions = el("partyActions");
@@ -551,6 +572,13 @@ function update(msg) {
     document.body.classList.add("in-game");
     message("选择人物，与附近的 NPC 交谈。");
   }
+  const party = msg.party;
+  if (party?.status === "incoming" && party.relationId !== previousParty?.relationId) {
+    message(party.peerName + " 邀请你组队，可在「队伍」中回应。", party.relationId);
+  } else if (feedbackInviteId && party?.status !== "incoming") {
+    const accepted = party?.status === "grouped" && party.relationId === feedbackInviteId;
+    message(accepted ? "已接受组队邀请。" : "组队邀请已结束。");
+  }
   if (previous !== undefined && previous !== info?.sceneId) {
     cancelMovement();
     popup("map", false);
@@ -583,9 +611,6 @@ function update(msg) {
       if (gained > 0) feedback += " 经验 +" + gained + "。";
     }
     message(feedback);
-  }
-  if (msg.party?.status === "incoming" && msg.party.relationId !== previousParty?.relationId) {
-    message(msg.party.peerName + " 邀请你组队，可在「队伍」中回应。");
   }
 }
 function connect(rejoin = false) {

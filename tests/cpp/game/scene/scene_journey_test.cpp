@@ -12,6 +12,7 @@
 #include "constrained_tls_stream.hpp"
 #include "realmmesh/cluster/etcd_service_registry.hpp"
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
@@ -621,6 +622,76 @@ TEST_F(SceneTransferJourneyTest, ExpeditionLetterChecksBothNpcsAndReturnsOnePers
     const auto selected_again = again->select_character(id, soon());
     ASSERT_TRUE(selected_again.ok());
     EXPECT_EQ(selected_again.value.character.expedition_letter_stage, 2U);
+}
+
+TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
+    using Command = common::PartyCommand;
+    using State = common::PartyState;
+    std::uint64_t ca = 0, cb = 0;
+    auto a = selected(ca);
+    auto b = selected(cb, "scene-second", "second-secret");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(a->party(), nullptr);
+    ASSERT_NE(b->party(), nullptr);
+    ASSERT_TRUE(scene_enter(*a, 1).ok());
+    Command get;
+    get.set_action(Command::GET);
+    ASSERT_TRUE(a->party()->party_command(get, soon()).ok());
+    ASSERT_TRUE(b->party()->party_command(get, soon()).ok());
+
+    Command invite;
+    invite.set_action(Command::INVITE);
+    invite.set_target_character_id(cb);
+    const auto offer = a->party()->party_command(invite, soon());
+    ASSERT_TRUE(offer.ok());
+    const auto relation = offer.value.relation_id();
+    ASSERT_NE(relation, 0U);
+    const auto incoming = b->party()->poll_party(soon());
+    ASSERT_TRUE(incoming);
+    EXPECT_EQ(incoming->status(), State::INCOMING);
+    EXPECT_EQ(incoming->peer_shard_id(), 0U);
+    Command accept;
+    accept.set_action(Command::ACCEPT);
+    accept.set_relation_id(relation);
+    const auto grouped = b->party()->party_command(accept, soon());
+    ASSERT_TRUE(grouped.ok());
+    EXPECT_EQ(grouped.value.peer_shard_id(), 1U);
+    const auto expect_peer_shard = [&](std::uint64_t shard) {
+        const auto deadline = soon();
+        while (const auto update = a->party()->poll_party(deadline)) {
+            ASSERT_EQ(update->status(), State::GROUPED);
+            ASSERT_EQ(update->relation_id(), relation);
+            ASSERT_EQ(update->peer_character_id(), cb);
+            if (update->peer_shard_id() == shard) return;
+            // 转场可先使原绑定失效，随后目的分片才会激活。
+            EXPECT_EQ(update->peer_shard_id(), 0U);
+        }
+        FAIL() << "missing peer shard " << shard;
+    };
+    expect_peer_shard(0);  // 队友已选角但未进入场景。
+    ASSERT_TRUE(scene_enter(*b, 1).ok());
+    expect_peer_shard(1);
+    ASSERT_TRUE(a->scene()->get_scene_state(soon()).ok());
+    ASSERT_TRUE(scene_move(*b, 2, 10, 0).ok());
+    const auto moved = event(*a->scene(), common::SceneEvent::KIND_MOVE, cb);
+    EXPECT_EQ(moved.member().location().x(), 10);
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
+
+    ASSERT_TRUE(b->scene()->transfer_scene(3, 2, soon()).ok());
+    expect_peer_shard(2);
+    Command leave;
+    leave.set_action(Command::LEAVE);
+    leave.set_relation_id(relation);
+    ASSERT_TRUE(b->party()->party_command(leave, soon()).ok());
+    const auto solo = a->party()->poll_party(soon());
+    ASSERT_TRUE(solo);
+    EXPECT_EQ(solo->status(), State::SOLO);
+    EXPECT_EQ(solo->peer_shard_id(), 0U);
+    ASSERT_TRUE(b->scene()->transfer_scene(4, 1, soon()).ok());
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
 }
 
 TEST_F(

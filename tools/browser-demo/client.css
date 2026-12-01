@@ -552,6 +552,7 @@ kbd {
 }
 #partyMembers span { overflow-wrap: anywhere; }
 #partyMembers small, #partyControls button { flex: none; }
+#partyMembers .party-peer-scene { flex: 0 1 auto; text-align: right; }
 #partyActions:not(:empty) { margin: 8px 0; }
 .npc {
   padding: 10px 0;
