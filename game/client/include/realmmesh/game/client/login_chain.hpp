@@ -115,6 +115,7 @@ struct RealmCharacterView final {
     std::string name;
     std::uint64_t exp{0};
     std::uint32_t level{0};
+    std::uint64_t training_tokens{0};
 };
 
 struct RealmRoster final {
@@ -136,6 +137,7 @@ struct RealmTraining final {
     std::uint64_t seq{0};
     /// 重放上一次已提交的训练(seq == last)而非新写入。
     bool replayed{false};
+    std::uint64_t training_tokens{0};
 };
 
 class SceneSession;

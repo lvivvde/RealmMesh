@@ -59,6 +59,7 @@ struct RealmCharacter final {
     std::string name;
     std::uint64_t exp{0};
     std::uint64_t last_training_seq{0};
+    std::uint64_t training_tokens{0};
 };
 
 /// Realm 经验榜的公开条目。同经验共享名次，下一名按已占席位计算。
@@ -90,7 +91,7 @@ struct CreateCharacterResult final {
     RealmCharacter character;
 };
 
-/// 一次训练的条件写:仅当已确认序号仍为 seq - 1 时写入新经验与 seq。
+/// 仅当已确认序号仍为 seq - 1 时写入新经验与 seq，并给该角色一枚训练徽记。
 struct TrainingWrite final {
     std::uint64_t account_id{0};
     std::uint32_t realm_id{0};

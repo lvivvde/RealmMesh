@@ -76,6 +76,7 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
     ASSERT_TRUE(hero.ok());
     EXPECT_EQ(hero.value.name, "Hero");
     EXPECT_EQ(hero.value.exp, 0U);
+    EXPECT_EQ(hero.value.training_tokens, 0U);
     EXPECT_EQ(hero.value.level, 1U);
     const auto hero_id = hero.value.character_id;
 
@@ -124,6 +125,7 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
         EXPECT_EQ(trained.value.level, 1U);
         EXPECT_EQ(trained.value.seq, seq);
         EXPECT_FALSE(trained.value.replayed);
+        EXPECT_EQ(trained.value.training_tokens, seq);
     }
 
     // 6. 重放上一个序号得到幂等结果;跳号被拒(3009)。
@@ -133,6 +135,7 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
         EXPECT_TRUE(replayed.value.replayed);
         EXPECT_EQ(replayed.value.exp, 30U);
         EXPECT_EQ(replayed.value.seq, 3U);
+        EXPECT_EQ(replayed.value.training_tokens, 3U);
     }
     expect_rejected(first->train(5, soon()), 3009, "skipped seq");
     expect_rejected(first->train(2, soon()), 3009, "stale seq");
@@ -150,6 +153,7 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
         const auto* stored = find_character(roster.value, hero_id);
         ASSERT_NE(stored, nullptr);
         EXPECT_EQ(stored->exp, 30U);
+        EXPECT_EQ(stored->training_tokens, 3U);
         EXPECT_EQ(stored->level, 1U);
     }
 
@@ -206,6 +210,7 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
         const auto* stored_mage = find_character(roster.value, mage_id);
         ASSERT_NE(stored_mage, nullptr);
         EXPECT_EQ(stored_mage->exp, 900U);
+        EXPECT_EQ(stored_mage->training_tokens, 90U);
         EXPECT_EQ(stored_mage->level, 10U);
     }
     {
@@ -213,10 +218,12 @@ TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {
         ASSERT_TRUE(selected.ok());
         EXPECT_EQ(selected.value.training_seq, 3U);
         EXPECT_EQ(selected.value.character.exp, 30U);
+        EXPECT_EQ(selected.value.character.training_tokens, 3U);
     }
     const auto resumed = fourth->train(4, soon());
     ASSERT_TRUE(resumed.ok());
     EXPECT_EQ(resumed.value.exp, 40U);
+    EXPECT_EQ(resumed.value.training_tokens, 4U);
     fourth->close();
 }
 

@@ -570,6 +570,7 @@ void RealmSessions::send_train_result(
     result.set_level(rule_.level(character.exp));
     result.set_seq(character.last_training_seq);
     result.set_replayed(replayed);
+    result.set_training_tokens(character.training_tokens);
     outbox_.send(id, common::encode(result, request_id));
 }
 
@@ -580,6 +581,7 @@ common::CharacterSummary RealmSessions::summary(
     summary.set_name(character.name);
     summary.set_exp(character.exp);
     summary.set_level(rule_.level(character.exp));
+    summary.set_training_tokens(character.training_tokens);
     return summary;
 }
 

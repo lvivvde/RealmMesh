@@ -28,6 +28,7 @@ TEST(RealmProtocolTest, CharacterListRoundTripsItemsAndLastSelected) {
     ASSERT_EQ(decoded->characters_size(), 1);
     EXPECT_EQ(decoded->characters(0).name(), "勇者");
     EXPECT_EQ(decoded->characters(0).exp(), 30U);
+    EXPECT_EQ(decoded->characters(0).training_tokens(), 0U);
     EXPECT_EQ(decoded->last_selected_character_id(), 7U);
 }
 
@@ -45,6 +46,7 @@ TEST(RealmProtocolTest, TrainResultRoundTripsReplayedFlag) {
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(decoded->seq(), 4U);
     EXPECT_TRUE(decoded->replayed());
+    EXPECT_EQ(decoded->training_tokens(), 0U);
 }
 
 TEST(RealmProtocolTest, DisplacedIsAServerPush) {

@@ -90,15 +90,21 @@ try {
   await observe(a,beta,0,1);
   const initial = await a('state');
   assert.equal(initial.adventure.sceneId, 1);
+  assert.deepEqual(initial.character.inventory, []);
   assert.equal(initial.adventure.npcs.find(npc => npc.id === 'trainer').nearby, false);
   assert.ok((await a('interact',{npcId:'guide'})).dialogue);
   await assert.rejects(() => a('interact',{npcId:'trainer',x:4,y:2}), /靠近/);
   await assert.rejects(() => a('interact',{npcId:'sentinel'}), /当前场景/);
-  assert.equal((await a('state')).character.exp, initial.character.exp);
+  const afterRejectedTraining = await a('state');
+  assert.equal(afterRejectedTraining.character.exp, initial.character.exp);
+  assert.deepEqual(afterRejectedTraining.character.inventory, []);
 
   await a('move',{dx:2,dy:2});
   const trained = await a('interact',{npcId:'trainer'});
   assert.equal(trained.character.exp, initial.character.exp + 10);
+  const earnedInventory = [{id:'training_token', name:'训练徽记', quantity:1}];
+  assert.deepEqual(trained.character.inventory, earnedInventory);
+  assert.deepEqual((await b('state')).character.inventory, [], '训练奖励只属于完成训练的角色');
   assert.ok(trained.dialogue);
   // 排行榜由各窗口独立读取已提交的经验，允许查询缓存刷新。
   let observed;
@@ -139,7 +145,13 @@ try {
   const roster = await returning('login',registration);
   const saved = roster.characters.find(character => character.id === alpha);
   assert.equal(saved?.exp, trained.character.exp);
-  assert.equal((await returning('select',{id:alpha})).character.level, trained.character.level);
+  assert.deepEqual(saved.inventory, earnedInventory);
+  const withAlt = await returning('create', {name:'SceneAlt'});
+  assert.deepEqual(withAlt.characters.find(character => character.name === 'SceneAlt')?.inventory,
+                   [], '同账号的新角色拥有独立背包');
+  const selectedAgain = await returning('select',{id:alpha});
+  assert.equal(selectedAgain.character.level, trained.character.level);
+  assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
     await runBrowserJourney();
@@ -196,7 +208,11 @@ async function runBrowserJourney() {
     };
     const a = await joinPage('camp_guest', 'camp-password', 'SceneAlpha');
     await a.page.getByRole('button',{name:'物品栏'}).click();
-    assert.equal(await a.page.locator('#slots span').count(),18);
+    assert.equal(await a.page.locator('#slots > .bag-slot').count(),18);
+    const badge = a.page.locator('#slots button[data-item-id="training_token"]');
+    await badge.click();
+    await a.page.locator('#bagDetail').filter({hasText:'训练徽记'}).waitFor();
+    assert.equal(await badge.locator('.item-quantity').innerText(), '×1');
     await a.page.getByRole('button',{name:'地图'}).click();
     await a.page.locator('#dots circle').first().waitFor({state:'visible'});
     const b = await joinPage('scene-second', 'second-secret', 'SceneBeta');
@@ -251,6 +267,9 @@ async function runBrowserJourney() {
     const oldExp=a.state().character.exp;
     await a.page.getByRole('button',{name:/林教官 · (前往|训练)/}).click();
     await waitUntil(()=>a.state().character.exp>oldExp);
+    await a.page.getByRole('button',{name:'物品栏'}).click();
+    await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
+    await a.page.keyboard.press('Escape');
     await a.page.getByRole('button',{name:'排行榜'}).click();
     await a.page.locator('#ranks .mine').filter({hasText:'SceneAlpha'}).waitFor();
     await a.page.getByRole('button',{name:'切换角色'}).click();
@@ -258,6 +277,8 @@ async function runBrowserJourney() {
     await a.page.getByRole('button',{name:'SceneAlpha'}).click();
     await a.page.locator('#world').waitFor({state:'visible'});
     assert.ok(a.state().character.exp>oldExp);
+    await a.page.getByRole('button',{name:'物品栏'}).click();
+    await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
     assert.deepEqual(a.errors,[]);
   } finally { await browser.close(); }
 }

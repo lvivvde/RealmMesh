@@ -111,11 +111,14 @@ constexpr int duplicate_key_code = 11000;
 
 [[nodiscard]] RealmCharacter realm_character_from(
     const bsoncxx::document::view& view) {
+    // 徽记随训练首次增发；旧角色的历史训练不补发。
+    const auto tokens = view["training_tokens"];
     return RealmCharacter{
         .character_id = domain_id(view["_id"]),
         .name = domain_string(view["name"]),
         .exp = domain_counter(view["exp"]),
         .last_training_seq = domain_counter(view["last_training_seq"]),
+        .training_tokens = tokens ? domain_counter(tokens) : 0,
     };
 }
 
@@ -888,6 +891,7 @@ public:
                                                 kvp("realm_id", realm),
                                                 kvp("name", text(name)),
                                                 kvp("exp", std::int64_t{0}),
+                                                kvp("training_tokens", std::int64_t{0}),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -982,7 +986,9 @@ public:
                     kvp("exp", database_counter(write.exp, "exp")),
                     kvp("last_training_seq",
                         database_counter(write.seq, "last_training_seq")))),
-            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+            kvp("$inc", make_document(
+                kvp("revision", std::int64_t{1}),
+                kvp("training_tokens", std::int64_t{1}))));
         const auto committed = translate_driver_errors(
             [&]() -> std::optional<RealmCharacter> {
                 auto client = pool_->acquire();
@@ -1500,6 +1506,7 @@ public:
                                 kvp("$setOnInsert",
                                     make_document(
                                         kvp("exp", std::int64_t{0}),
+                                        kvp("training_tokens", std::int64_t{0}),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1577,6 +1584,7 @@ public:
                 kvp("realm_id", std::int64_t{1}),
                 kvp("name", text(entry.account.account_name)),
                 kvp("exp", std::int64_t{0}),
+                kvp("training_tokens", std::int64_t{0}),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }

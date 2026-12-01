@@ -140,6 +140,7 @@ public:
         }
         character.exp = write.exp;
         character.last_training_seq = write.seq;
+        ++character.training_tokens;
         return TrainingWriteResult{
             .committed = true, .character = character};
     }

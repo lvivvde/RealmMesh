@@ -130,9 +130,14 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | 消息 | 成功回包 | 规则 |
 |---|---|---|
 | `ListCharacters` | `CharacterList`：本账号在本 Realm 的角色与 `last_selected_character_id`（0 表示从未选过） | 仅选角阶段 |
-| `CreateCharacter{name}` | `CharacterCreated`：新角色经验 0、等级 1 | 名字为 1–16 个 Unicode 码点、首尾无空白、无控制字符；名字在本 Realm 内唯一；每账号每 Realm 至多 3 个角色 |
+| `CreateCharacter{name}` | `CharacterCreated`：新角色经验 0、等级 1、训练徽记 0 | 名字为 1–16 个 Unicode 码点、首尾无空白、无控制字符；名字在本 Realm 内唯一；每账号每 Realm 至多 3 个角色 |
 | `SelectCharacter{character_id}` | `CharacterSelected`：角色当前状态与已确认的 `training_seq` | 角色须归属本账号与本 Realm；成功即记为上次选择并进入游戏中 |
-| `Train{seq}` | `TrainResult{exp, level, seq, replayed}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
+| `Train{seq}` | `TrainResult{character_id, exp, level, seq, replayed, training_tokens}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
+
+创建、列表和选择角色的 `CharacterSummary.training_tokens`（字段 5）与训练回包的
+`TrainResult.training_tokens`（字段 6）均为该角色当前的训练徽记总数。每次成功提交新训练，
+徽记随经验和序号一并增加 1 枚。重放返回已确认的总数，拒绝训练时数量保持原值。
+旧版回包缺少该字段时，新客户端按 proto3 默认值 0 读取。
 
 训练规则由 Realm 启动时从 `realm.training_rule_file` 加载的 Lua 模块给出（默认
 `configs/services/realm/training.lua`：每次 +10 经验，等级 = `exp / 100 + 1`，10 级即经验
