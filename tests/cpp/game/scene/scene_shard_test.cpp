@@ -90,6 +90,37 @@ TEST(SceneShardTest, PreparedAndProposedPositionsAreInvisibleUntilConfirmed) {
     EXPECT_TRUE(shard.drain_events().empty());
 }
 
+TEST(SceneShardTest, ExactPrepareReplayRenewsTheActivationWindow) {
+    using namespace std::chrono_literals;
+    const SceneShard::Clock::time_point start{};
+    SceneShard shard("scene", "boot");
+    const auto prepare = request(internal::OPERATION_PREPARE);
+    ASSERT_EQ(shard.handle(1, prepare, start).status(), internal::STATUS_OK);
+    ASSERT_EQ(shard.handle(1, prepare, start + 2999ms).status(), internal::STATUS_OK);
+    EXPECT_TRUE(shard.drain_events().empty());
+    EXPECT_EQ(shard.active_members(), 0U);
+    const auto activate = request(internal::OPERATION_ACTIVATE);
+    EXPECT_EQ(shard.handle(1, activate, start + 3001ms).status(), internal::STATUS_OK);
+    EXPECT_EQ(shard.active_members(), 1U);
+}
+
+TEST(SceneShardTest, MismatchedPrepareDoesNotExtendTheActivationWindow) {
+    using namespace std::chrono_literals;
+    const SceneShard::Clock::time_point start{};
+    SceneShard shard("scene", "boot");
+    const auto prepare = request(internal::OPERATION_PREPARE);
+    ASSERT_EQ(shard.handle(1, prepare, start).status(), internal::STATUS_OK);
+    EXPECT_EQ(shard.handle(2, prepare, start + 2999ms).status(), internal::STATUS_STALE_BINDING);
+    auto other_location = prepare;
+    other_location.mutable_location()->set_x(1);
+    EXPECT_EQ(shard.handle(1, other_location, start + 2999ms).status(),
+              internal::STATUS_STALE_BINDING);
+    EXPECT_EQ(shard.handle(1, request(internal::OPERATION_ACTIVATE), start + 3s).status(),
+              internal::STATUS_STALE_BINDING);
+    EXPECT_EQ(shard.prepared_members(), 0U);
+    EXPECT_TRUE(shard.drain_events().empty());
+}
+
 TEST(SceneShardTest, OwnershipVersionFencesRoutesAndSeparatesEventStreams) {
     SceneShard current("scene", "boot", 1, 2);
     auto prepare = request(internal::OPERATION_PREPARE);
