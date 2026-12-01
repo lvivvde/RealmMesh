@@ -28,6 +28,17 @@ let nextMove = 0,
   nextState = 0,
   pressed = null,
   stickPointer = null;
+// 每次原生操作都会返回当前视图；空闲时只保留低频自检。
+const idleRefreshMs = 1000;
+const minHintIntervalMs = 100;
+let lastSceneRequest = -Infinity;
+let sceneHintPending = false;
+let peersBeforeHint = null;
+function peerPositions(state) {
+  return JSON.stringify(state.members.filter(m => m.id !== state.self)
+    .map(m => [m.id, m.x, m.y]).sort((a, b) => a[0].localeCompare(b[0])));
+}
+let pumpTimer;
 let npcKey = "",
   ranksKey = "",
   travelKey = "";
@@ -35,6 +46,14 @@ let npcKey = "",
 function send(op, args = {}) {
   if (waiting || ws.readyState !== WebSocket.OPEN) return false;
   waiting = true;
+  if (playing) {
+    if (sceneHintPending && snapshot) {
+      peersBeforeHint = peerPositions(snapshot);
+      sceneHintPending = false;
+    }
+    lastSceneRequest = performance.now();
+    nextState = lastSceneRequest + idleRefreshMs;
+  }
   ws.send(JSON.stringify({ op, ...args }));
   return true;
 }
@@ -313,7 +332,9 @@ function update(msg) {
   if (msg.dialogue) message(msg.dialogue);
 }
 function connect(rejoin = false) {
-  ws = new WebSocket(socketUrl);
+  sceneHintPending = false;
+  peersBeforeHint = null;
+  ws = new WebSocket(socketUrl, "realmmesh-scene-v1");
   el("connection").textContent = "连接中";
   el("connection").classList.remove("online");
   ws.onopen = () => {
@@ -332,6 +353,13 @@ function connect(rejoin = false) {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
+    if (msg.sceneChanged === true) {
+      // 通知可能与正在处理的命令交错；只有命令的完整应答能清除 waiting。
+      sceneHintPending = true;
+      nextState = Math.min(nextState, lastSceneRequest + minHintIntervalMs);
+      pump();
+      return;
+    }
     if ("position" in msg) {
       message("排队位置：" + msg.position);
       return;
@@ -353,7 +381,12 @@ function connect(rejoin = false) {
       showRoles(msg.characters);
     } else if (msg.members) {
       update(msg);
+      // 移动方的确认可能比观察方原生事件先到。若可见玩家尚未变化，补读一次。
+      if (peersBeforeHint !== null && peerPositions(msg) === peersBeforeHint) {
+        nextState = Math.min(nextState, performance.now() + 120);
+      }
     }
+    peersBeforeHint = null;
     if (queued) {
       const { op, args } = queued;
       queued = null;
@@ -504,8 +537,12 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
     if (e.pointerId === stickPointer) cancelMovement();
   });
 window.addEventListener("blur", cancelMovement);
-document.addEventListener("visibilitychange", cancelMovement);
+document.addEventListener("visibilitychange", () => {
+  cancelMovement();
+  pump();
+});
 function pump() {
+  clearTimeout(pumpTimer);
   if (
     !playing ||
     waiting ||
@@ -523,23 +560,24 @@ function pump() {
     send("interact", { npcId: id });
     return;
   }
+  let movement;
   if (goal && me) {
     const clamp = (n) => Math.max(-stride, Math.min(stride, n));
-    const dx = clamp(goal.x - me.x),
-      dy = clamp(goal.y - me.y);
-    if (dx || dy) {
-      if (now >= nextMove && send("move", { dx, dy })) {
-        preview("", dx, dy);
-        nextMove = now + 150;
-      }
-      return;
-    }
-    cancelMovement();
+    const dx = clamp(goal.x - me.x), dy = clamp(goal.y - me.y);
+    if (dx || dy) movement = {dx, dy};
+    else cancelMovement();
+  } else if (direction) {
+    movement = {dir: direction};
   }
-  if (direction && now >= nextMove && send("move", { dir: direction })) {
-    preview(direction);
-    nextMove = now + 150;
-  } else if (!direction && now >= nextState && send("state"))
-    nextState = now + 300;
+  const due = movement ? nextMove : nextState;
+  if (now < due) {
+    pumpTimer = setTimeout(pump, Math.ceil(due - now));
+  } else if (movement) {
+    if (send("move", movement)) {
+      preview(movement.dir ?? "", movement.dx, movement.dy);
+      nextMove = now + 150;
+    }
+  } else {
+    send("state");
+  }
 }
-setInterval(pump, 32);
