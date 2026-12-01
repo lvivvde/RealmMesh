@@ -21,6 +21,8 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT:
     case realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
     case realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED:
+    case realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT:
     case realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND:
     case realm_v1::MESSAGE_ID_S2C_PARTY_STATE:
     case realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED:
@@ -212,6 +214,30 @@ std::optional<TrainingTokenEquipmentResult> decode_training_token_equipment_resu
     std::span<const std::byte> payload) {
     return detail::decode_message<TrainingTokenEquipmentResult>(
         payload, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT);
+}
+
+std::vector<std::byte> encode(
+    const SetStarChartRubbingEquipped& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED, request_id);
+}
+
+std::vector<std::byte> encode(
+    const StarChartRubbingEquipmentResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT, request_id);
+}
+
+std::optional<SetStarChartRubbingEquipped> decode_set_star_chart_rubbing_equipped(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<SetStarChartRubbingEquipped>(
+        payload, realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED);
+}
+
+std::optional<StarChartRubbingEquipmentResult> decode_star_chart_rubbing_equipment_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<StarChartRubbingEquipmentResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT);
 }
 
 std::vector<std::byte> encode(const PartyCommand& message, std::uint64_t request_id) {

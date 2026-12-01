@@ -115,7 +115,9 @@ private:
     struct LetterRequest {
         bool deliver;
     };
-    struct TrainingTokenEquipmentRequest {
+    enum class Accessory { TrainingToken, StarChartRubbing };
+    struct EquipmentRequest {
+        Accessory item;
         bool equipped;
     };
     struct PartyRequest {
@@ -125,7 +127,7 @@ private:
     };
     using RequestBody = std::variant<
         ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest,
-        TrainingTokenEquipmentRequest, PartyRequest>;
+        EquipmentRequest, PartyRequest>;
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;

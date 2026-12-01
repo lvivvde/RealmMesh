@@ -33,6 +33,8 @@ enum MessageId {
   MESSAGE_ID_S2C_PARTY_STATE = 1415;
   // 与 1415 共用 PartyState 载荷。
   MESSAGE_ID_S2C_PARTY_CHANGED = 1416;
+  MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED = 1417;
+  MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT = 1418;
 }
 
 message CharacterSummary {
@@ -46,6 +48,8 @@ message CharacterSummary {
   uint32 expedition_letter_stage = 6;
   // 饰品栏是否佩戴训练徽记。早期角色缺省为未佩戴。
   bool training_token_equipped = 7;
+  // 星图拓片和训练徽记共用一个饰品槽。旧角色摘要缺省为未佩戴拓片。
+  bool star_chart_rubbing_equipped = 8;
 }
 
 message ListCharacters {}
@@ -110,6 +114,15 @@ message SetTrainingTokenEquipped {
 }
 
 message TrainingTokenEquipmentResult {
+  CharacterSummary character = 1;
+}
+
+message SetStarChartRubbingEquipped {
+  // 必填。true 佩戴已获得的拓片，false 摘下拓片。
+  optional bool equipped = 1;
+}
+
+message StarChartRubbingEquipmentResult {
   CharacterSummary character = 1;
 }
 

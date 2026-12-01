@@ -199,16 +199,24 @@ bool RealmSessions::handle(
             }
             break;
         case RealmMessageId::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
-            if (const auto decoded = common::decode_set_training_token_equipped(payload)) {
-                if (!decoded->has_equipped()) {
+        case RealmMessageId::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED: {
+            const auto parse = [&](const auto& decoded, Accessory item) {
+                if (!decoded) return false;
+                if (decoded->has_equipped())
+                    request = Request{.body = EquipmentRequest{item, decoded->equipped()}};
+                else
                     send_error(id, common::realm_request_id(payload).value_or(0),
                                common::edge_error_equipment_unavailable,
                                "equipment state is required");
-                    return true;
-                }
-                request = Request{.body = TrainingTokenEquipmentRequest{decoded->equipped()}};
-            }
+                return true;
+            };
+            const bool handled =
+                *message == RealmMessageId::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED
+                ? parse(common::decode_set_training_token_equipped(payload), Accessory::TrainingToken)
+                : parse(common::decode_set_star_chart_rubbing_equipped(payload), Accessory::StarChartRubbing);
+            if (!request) return handled;
             break;
+        }
         case RealmMessageId::MESSAGE_ID_C2S_PARTY_COMMAND:
             if (const auto decoded = common::decode_party_command(payload)) {
                 request = Request{.body = PartyRequest{
@@ -388,15 +396,15 @@ bool RealmSessions::process(
                             .value = store.update_expedition_letter(account_id, realm_id, character_id, deliver)};
                     });
             },
-            [&](const TrainingTokenEquipmentRequest& equipment) {
+            [&](const EquipmentRequest& equipment) {
                 if (selecting || !session.character) return mismatch();
                 return submit(id, session, request,
                     [&store, account_id, character_id = session.character->character_id,
-                     equipped = equipment.equipped] {
-                        return DataResult{
-                            .ok = true,
-                            .value = store.set_training_token_equipped(
-                                account_id, realm_id, character_id, equipped)};
+                     equipment] {
+                        auto character = equipment.item == Accessory::TrainingToken
+                            ? store.set_training_token_equipped(account_id, realm_id, character_id, equipment.equipped)
+                            : store.set_star_chart_rubbing_equipped(account_id, realm_id, character_id, equipment.equipped);
+                        return DataResult{.ok = true, .value = std::move(character)};
                     });
             },
             [&](const TrainRequest& train) {
@@ -596,7 +604,7 @@ void RealmSessions::finish(
                 *reply.mutable_character() = summary(*character);
                 outbox_.send(id, common::encode(reply, request.request_id));
             },
-            [&](const TrainingTokenEquipmentRequest& equipment) {
+            [&](const EquipmentRequest& equipment) {
                 const auto& character =
                     std::get<std::optional<common::RealmCharacter>>(result.value);
                 if (!character) {
@@ -605,14 +613,20 @@ void RealmSessions::finish(
                     return;
                 }
                 session.character = *character;
-                if (character->training_token_equipped != equipment.equipped) {
+                const bool token = equipment.item == Accessory::TrainingToken;
+                const bool worn = token ? character->training_token_equipped
+                                        : character->star_chart_rubbing_equipped;
+                if (worn != equipment.equipped) {
                     send_error(id, request.request_id, common::edge_error_equipment_unavailable,
-                               "a training token is required");
+                               token ? "a training token is required" : "a star chart rubbing is required");
                     return;
                 }
-                common::TrainingTokenEquipmentResult reply;
-                *reply.mutable_character() = summary(*character);
-                outbox_.send(id, common::encode(reply, request.request_id));
+                const auto send_result = [&](auto reply) {
+                    *reply.mutable_character() = summary(*character);
+                    outbox_.send(id, common::encode(reply, request.request_id));
+                };
+                if (token) send_result(common::TrainingTokenEquipmentResult{});
+                else send_result(common::StarChartRubbingEquipmentResult{});
             },
             [&](const TrainRequest& train) {
                 finish_train(
@@ -694,6 +708,7 @@ common::CharacterSummary RealmSessions::summary(
     summary.set_training_tokens(character.training_tokens);
     summary.set_expedition_letter_stage(character.expedition_letter_stage);
     summary.set_training_token_equipped(character.training_token_equipped);
+    summary.set_star_chart_rubbing_equipped(character.star_chart_rubbing_equipped);
     return summary;
 }
 

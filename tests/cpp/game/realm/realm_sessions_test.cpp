@@ -280,6 +280,12 @@ TEST_F(RealmSessionsTest, TrainingTokenEquipmentRequiresASelectedCharacter) {
     equipment.set_equipped(true);
     request(first, equipment, 1);
     EXPECT_EQ(error_code(reply(first)), common::edge_error_phase_mismatch);
+    common::SetStarChartRubbingEquipped rubbing;
+    request(first, rubbing, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_equipment_unavailable);
+    rubbing.set_equipped(true);
+    request(first, rubbing, 3);
+    EXPECT_EQ(error_code(reply(first, 3)), common::edge_error_phase_mismatch);
     EXPECT_EQ(store_.calls(), 0);
 }
 
@@ -322,6 +328,47 @@ TEST_F(RealmSessionsTest, TrainingTokenEquipmentFollowsTrainingAndAcknowledgesSt
     EXPECT_FALSE(removed->character().training_token_equipped());
     EXPECT_EQ(removed->character().training_tokens(), 1U);
     EXPECT_FALSE(store_.stored(id)->training_token_equipped);
+}
+
+TEST_F(RealmSessionsTest, StarChartRubbingRequiresDeliveryAndSharesTheAccessorySlot) {
+    constexpr std::uint64_t id = 71;
+    store_.add(account, {.character_id = id, .name = "Courier", .training_tokens = 1,
+                         .expedition_letter_stage = 1, .training_token_equipped = true});
+    sessions().enter(first, account);
+    common::SelectCharacter select;
+    select.set_character_id(id);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first, 1)));
+
+    common::SetStarChartRubbingEquipped rubbing;
+    rubbing.set_equipped(true);
+    request(first, rubbing, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_equipment_unavailable);
+    ASSERT_TRUE(store_.stored(id)->training_token_equipped);
+    ASSERT_TRUE(store_.update_expedition_letter(account, 1, id, true));
+
+    request(first, rubbing, 3);
+    common::SetTrainingTokenEquipped token;
+    token.set_equipped(false);
+    request(first, token, 4);
+    const auto& equipped_payload = reply(first, 3);
+    EXPECT_EQ(common::realm_request_id(equipped_payload), 3U);
+    const auto equipped = common::decode_star_chart_rubbing_equipment_result(equipped_payload);
+    ASSERT_TRUE(equipped);
+    EXPECT_EQ(equipped->character().character_id(), id);
+    EXPECT_EQ(equipped->character().expedition_letter_stage(), 2U);
+    EXPECT_TRUE(equipped->character().star_chart_rubbing_equipped());
+    EXPECT_FALSE(equipped->character().training_token_equipped());
+    const auto unchanged = common::decode_training_token_equipment_result(reply(first, 4));
+    ASSERT_TRUE(unchanged);
+    EXPECT_TRUE(unchanged->character().star_chart_rubbing_equipped());
+
+    token.set_equipped(true);
+    request(first, token, 5);
+    const auto swapped = common::decode_training_token_equipment_result(reply(first, 5));
+    ASSERT_TRUE(swapped);
+    EXPECT_TRUE(swapped->character().training_token_equipped());
+    EXPECT_FALSE(swapped->character().star_chart_rubbing_equipped());
 }
 
 class RealmPartyTest : public RealmSessionsTest {

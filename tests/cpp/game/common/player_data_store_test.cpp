@@ -728,6 +728,81 @@ TEST_F(PlayerDataStoreTest, EquipsOwnedTrainingTokenAndPublishesCommittedState) 
     EXPECT_EQ(stored_character_field(7001, "revision"), "6");
 }
 
+TEST_F(PlayerDataStoreTest, ExchangesOwnedAccessoriesInOnePersistentSlot) {
+    provision_player(42, "courier");
+    auto store = open_store();
+    auto reader = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    const auto trained = store.record_training({42, 1, 7001, 1, 10});
+    ASSERT_TRUE(trained && trained->committed);
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, true));
+    // 已佩戴徽记的旧角色没有拓片装备字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},{$unset:{star_chart_rubbing_equipped:1}})"));
+    const auto legacy = reader.experience_leaderboard(1);
+    ASSERT_EQ(legacy.size(), 1U);
+    EXPECT_TRUE(legacy.front().training_token_equipped);
+    EXPECT_FALSE(legacy.front().star_chart_rubbing_equipped);
+
+    ASSERT_TRUE(store.update_expedition_letter(42, 1, 7001, false));
+    const auto denied = store.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(denied);
+    EXPECT_TRUE(denied->training_token_equipped);
+    EXPECT_FALSE(denied->star_chart_rubbing_equipped);
+    EXPECT_EQ(denied->expedition_letter_stage, 1U);
+    ASSERT_TRUE(store.update_expedition_letter(42, 1, 7001, true));
+    EXPECT_FALSE(store.set_star_chart_rubbing_equipped(43, 1, 7001, true));
+    EXPECT_FALSE(store.set_star_chart_rubbing_equipped(42, 2, 7001, true));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto chart = store.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+        ASSERT_TRUE(chart);
+        EXPECT_TRUE(chart->star_chart_rubbing_equipped);
+        EXPECT_FALSE(chart->training_token_equipped);
+        EXPECT_EQ(chart->training_tokens, 1U);
+        EXPECT_EQ(chart->expedition_letter_stage, 2U);
+    }
+    const auto stale_remove = store.set_training_token_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(stale_remove && stale_remove->star_chart_rubbing_equipped);
+    const auto roster = reader.list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_TRUE(roster.characters.front().star_chart_rubbing_equipped);
+    const auto board = reader.experience_leaderboard(1);
+    ASSERT_EQ(board.size(), 1U);
+    EXPECT_TRUE(board.front().star_chart_rubbing_equipped);
+    EXPECT_FALSE(board.front().training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto removed = store.set_star_chart_rubbing_equipped(42, 1, 7001, false);
+        ASSERT_TRUE(removed);
+        EXPECT_FALSE(removed->star_chart_rubbing_equipped);
+        EXPECT_FALSE(removed->training_token_equipped);
+        EXPECT_EQ(removed->expedition_letter_stage, 2U);
+    }
+    ASSERT_TRUE(store.set_star_chart_rubbing_equipped(42, 1, 7001, true));
+    const auto token = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(token && token->training_token_equipped);
+    EXPECT_FALSE(token->star_chart_rubbing_equipped);
+    const auto stale_chart_remove = store.set_star_chart_rubbing_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(stale_chart_remove && stale_chart_remove->training_token_equipped);
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, false));
+
+    auto concurrent_chart = std::async(std::launch::async, [&] {
+        return reader.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+    });
+    const auto concurrent_token = store.set_training_token_equipped(42, 1, 7001, true);
+    const auto chart = concurrent_chart.get();
+    ASSERT_TRUE(concurrent_token && chart);
+    EXPECT_TRUE(concurrent_token->training_token_equipped);
+    EXPECT_FALSE(concurrent_token->star_chart_rubbing_equipped);
+    EXPECT_FALSE(chart->training_token_equipped);
+    EXPECT_TRUE(chart->star_chart_rubbing_equipped);
+    const auto current = reader.realm_character(42, 1, 7001);
+    ASSERT_TRUE(current);
+    EXPECT_NE(current->training_token_equipped, current->star_chart_rubbing_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "12");
+}
+
 TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     provision_player(42, "player");
     auto store = open_store();

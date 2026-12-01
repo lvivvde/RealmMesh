@@ -146,6 +146,10 @@ public:
             bool, TimePoint) override {
             return {};
         }
+        [[nodiscard]] RealmReply<RealmCharacterView> set_star_chart_rubbing_equipped(
+            bool, TimePoint) override {
+            return {};
+        }
 
     private:
         int& closes_;

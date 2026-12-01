@@ -118,6 +118,7 @@ struct RealmCharacterView final {
     std::uint64_t training_tokens{0};
     std::uint32_t expedition_letter_stage{0};
     bool training_token_equipped{false};
+    bool star_chart_rubbing_equipped{false};
 };
 
 struct RealmRoster final {
@@ -176,6 +177,9 @@ public:
         bool deliver, TimePoint deadline) = 0;
     /// 按目标状态佩戴或卸下当前角色的训练徽记，返回 Realm 确认的角色摘要。
     [[nodiscard]] virtual RealmReply<RealmCharacterView> set_training_token_equipped(
+        bool equipped, TimePoint deadline) = 0;
+    /// 佩戴或摘下任务奖励星图拓片，共用训练徽记的饰品槽。
+    [[nodiscard]] virtual RealmReply<RealmCharacterView> set_star_chart_rubbing_equipped(
         bool equipped, TimePoint deadline) = 0;
 };
 

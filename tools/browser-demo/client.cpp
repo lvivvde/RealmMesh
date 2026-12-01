@@ -61,6 +61,7 @@ Json render_character(const client::RealmCharacterView& character) {
             {"level", character.level}, {"exp", character.exp},
             {"expeditionLetterStage", character.expedition_letter_stage},
             {"trainingTokenEquipped", character.training_token_equipped},
+            {"starChartRubbingEquipped", character.star_chart_rubbing_equipped},
             {"inventory", std::move(inventory)}};
 }
 
@@ -147,7 +148,8 @@ public:
                 for (const auto& item : store().experience_leaderboard(1)) {
                     rows.push_back({{"rank", item.rank}, {"id", std::to_string(item.character_id)},
                                     {"name", item.name}, {"exp", item.exp},
-                                    {"trainingTokenEquipped", item.training_token_equipped}});
+                                    {"trainingTokenEquipped", item.training_token_equipped},
+                                    {"starChartRubbingEquipped", item.star_chart_rubbing_equipped}});
                 }
                 rows_ = std::move(rows);
                 available_ = true;
@@ -289,11 +291,22 @@ int main(int argc, char** argv) {
                     const auto equipped = req.find("equipped");
                     if (equipped == req.end() || !equipped->is_boolean())
                         throw std::runtime_error("装备操作需要布尔值 equipped");
-                    const auto result = checked(session->set_training_token_equipped(
-                        equipped->get<bool>(), deadline));
+                    const auto item = req.value("itemId", Json("training_token"));
+                    if (item != "training_token" && item != "star_chart_rubbing")
+                        throw std::runtime_error("无法将这件物品放入饰品槽");
+                    const bool rubbing = item == "star_chart_rubbing";
+                    const bool wear = equipped->get<bool>();
+                    auto reply = rubbing ? session->set_star_chart_rubbing_equipped(wear, deadline)
+                                         : session->set_training_token_equipped(wear, deadline);
+                    if (!reply.ok() && rubbing &&
+                        reply.error_code == realm::game::common::edge_error_equipment_unavailable)
+                        throw std::runtime_error("请先完成营地来信，获得星图拓片");
+                    const auto result = checked(std::move(reply));
                     if (result.character_id != selected->character.character_id)
                         throw std::runtime_error("装备回包的角色不匹配，请重新登录");
                     selected->character = result;
+                    out["dialogue"] = std::string(wear ? "已佩戴" : "已摘下") +
+                                      (rubbing ? "星图拓片。" : "训练徽记。");
                 } else if (op == "quest") {
                     const auto action = req.at("action").get<std::string>();
                     if (action != "accept" && action != "deliver")

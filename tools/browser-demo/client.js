@@ -149,6 +149,7 @@ let bagSignature = "",
 const itemDisplay = {
   training_token: {
     icon: "token-medal", unit: "枚",
+    name: "训练徽记", shortName: "徽记", symbol: "✥", equippedField: "trainingTokenEquipped",
     purpose: "完成训练获得的荣誉饰品，可佩戴展示。佩戴后仍计入持有总数。",
   },
   expedition_letter: {
@@ -157,31 +158,55 @@ const itemDisplay = {
   },
   star_chart_rubbing: {
     icon: "chart-rubbing", unit: "张",
+    name: "星图拓片", shortName: "拓片", symbol: "✧", equippedField: "starChartRubbingEquipped",
     purpose: "收信人回赠的星图拓片，记录着你为营地送信的旅程。",
   },
 };
+function wornItemId(character) {
+  return Object.keys(itemDisplay).find(id => {
+    const field = itemDisplay[id].equippedField;
+    return field && character?.[field] === true;
+  });
+}
 function showEquipmentAction() {
   const button = el("equipmentAction");
-  const equipped = snapshot?.character?.trainingTokenEquipped;
-  button.hidden = selectedItem !== "training_token" || typeof equipped !== "boolean";
+  const item = itemDisplay[selectedItem];
+  const equipped = snapshot?.character?.[item?.equippedField];
+  button.hidden = typeof equipped !== "boolean";
   if (button.hidden) return;
-  button.textContent = equipped ? "摘下徽记" : "佩戴徽记";
+  button.textContent = (equipped ? "摘下" : "佩戴") + item.shortName;
   button.disabled = !playing || ws.readyState !== WebSocket.OPEN ||
     pendingOp === "equipment" || queued?.op === "equipment";
 }
 el("equipmentAction").onclick = () => {
-  const equipped = snapshot?.character?.trainingTokenEquipped;
-  if (selectedItem === "training_token" && typeof equipped === "boolean") {
-    act("equipment", {equipped: !equipped});
+  const equipped = snapshot?.character?.[itemDisplay[selectedItem]?.equippedField];
+  if (typeof equipped === "boolean") {
+    act("equipment", {itemId: selectedItem, equipped: !equipped});
   }
 };
 function showAccessory(character) {
   const slot = el("equippedAccessory");
-  const equipped = character?.trainingTokenEquipped;
-  slot.textContent = typeof equipped !== "boolean" ? "—" : equipped ? "训练徽记" : "空";
-  slot.dataset.equipped = String(equipped === true);
+  const id = wornItemId(character);
+  if (id) {
+    slot.textContent = itemDisplay[id].name;
+    slot.dataset.itemId = id;
+    slot.setAttribute("aria-label", "查看已佩戴的" + itemDisplay[id].name);
+  } else {
+    slot.textContent = typeof character?.trainingTokenEquipped === "boolean" ? "空" : "—";
+    delete slot.dataset.itemId;
+    slot.removeAttribute("aria-label");
+  }
+  slot.disabled = !id;
+  slot.dataset.equipped = String(Boolean(id));
   showEquipmentAction();
 }
+el("equippedAccessory").onclick = () => {
+  const item = snapshot?.character?.inventory?.find(i => i.id === el("equippedAccessory").dataset.itemId);
+  if (!item) return;
+  popup("bag", true);
+  inspectItem(item);
+  el("slots").querySelector('[aria-pressed="true"]')?.focus();
+};
 function inspectItem(item) {
   selectedItem = item?.id;
   showEquipmentAction();
@@ -217,7 +242,7 @@ function showInventory(character) {
   el("bagUsage").textContent =
     inventory.length + " / " + bagSlots.length + " 格";
   el("bagEmpty").hidden = inventory.length > 0;
-  const focused = document.activeElement?.dataset?.itemId;
+  const focused = el("slots").contains(document.activeElement) && document.activeElement.dataset.itemId;
   for (const [i, slot] of bagSlots.entries()) {
     const item = inventory[i];
     slot.replaceChildren();
@@ -409,11 +434,14 @@ function showRanks(msg) {
     );
     row.dataset.characterId = r.id;
     row.append(node("i", r.rank), node("span", r.name));
-    if (r.trainingTokenEquipped === true) {
-      const badge = node("small", "✥ 徽记", "rank-accessory");
+    const id = wornItemId(r);
+    if (id) {
+      const item = itemDisplay[id];
+      const badge = node("small", item.symbol + " " + item.shortName, "rank-accessory");
+      badge.dataset.itemId = id;
+      badge.title = "已佩戴" + item.name;
       badge.setAttribute("role", "img");
-      badge.setAttribute("aria-label", "已佩戴训练徽记");
-      badge.title = "已佩戴训练徽记";
+      badge.setAttribute("aria-label", badge.title);
       row.append(badge);
     }
     row.append(node("strong", r.exp));
@@ -609,7 +637,8 @@ function update(msg) {
   if (msg.character) {
     showInventory(msg.character);
     if (previousCharacter?.id !== msg.character.id ||
-        previousCharacter?.trainingTokenEquipped !== msg.character.trainingTokenEquipped) {
+        previousCharacter?.trainingTokenEquipped !== msg.character.trainingTokenEquipped ||
+        previousCharacter?.starChartRubbingEquipped !== msg.character.starChartRubbingEquipped) {
       showAccessory(msg.character);
     }
     el("hero").textContent = msg.character.name;
