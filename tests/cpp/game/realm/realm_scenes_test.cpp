@@ -205,10 +205,11 @@ protected:
         server_.reset();
     }
     template <typename Predicate>
-    void wait(Predicate predicate, std::chrono::seconds timeout = 5s) {
+    void wait(Predicate predicate, std::chrono::seconds timeout = 5s,
+              std::size_t outputs_per_frame = 1024) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (!predicate() && std::chrono::steady_clock::now() < deadline) {
-            scenes_->complete(1024);
+            scenes_->complete(outputs_per_frame);
             std::this_thread::sleep_for(1ms);
         }
         ASSERT_TRUE(predicate());
@@ -245,6 +246,28 @@ protected:
     std::jthread server_thread_;
     std::unique_ptr<RealmScenes> scenes_;
 };
+TEST_F(RealmScenesTest, MoveReplyReleasesConfirmedLocationInTheSameFrame) {
+    enter({1}, 1, 11);
+    wait([&] { return reply(11).has_value(); });
+
+    common::MoveInScene move;
+    move.set_scene_seq(2);
+    move.set_x(3);
+    move.set_y(4);
+    ASSERT_TRUE(scenes_->handle({1}, common::encode(move, 12)));
+    EXPECT_FALSE(scenes_->confirmed_location({1}));
+
+    // 在客户端看到回包的确切帧停下，后面的队列项一条也不取。
+    wait([&] { return reply(12).has_value(); }, 5s, 1);
+    ASSERT_TRUE(reply(12));
+    ASSERT_TRUE(common::decode_scene_command_result(*reply(12)));
+    const auto location = scenes_->confirmed_location({1});
+    ASSERT_TRUE(location);
+    EXPECT_EQ(location->shard_id, 1U);
+    EXPECT_EQ(location->x, 3);
+    EXPECT_EQ(location->y, 4);
+}
+
 TEST_F(
     RealmScenesTest,
     ShutdownFinishesWhenDatabaseRevocationKeepsFailing) {

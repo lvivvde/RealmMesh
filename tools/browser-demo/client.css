@@ -513,6 +513,46 @@ kbd {
   padding: 6px 9px;
   white-space: nowrap;
 }
+#letterQuest {
+  margin-top: 15px;
+  padding: 13px;
+  border: 1px solid #718065;
+  border-left: 3px solid #ccb478;
+  border-radius: 3px;
+  background: linear-gradient(125deg, #374b39, #283d30);
+}
+.quest-heading, .quest-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quest-heading h2 {
+  margin: 0;
+  color: #f2dfb3;
+  font: 600 19px var(--serif);
+}
+.quest-footer { flex-wrap: wrap; }
+.quest-heading small, .quest-footer small {
+  color: #d2c59f;
+  font-size: 11px;
+}
+#questTarget {
+  margin: 8px 0 12px;
+  color: #d0dbc9;
+  font-size: 13px;
+  line-height: 1.65;
+}
+#questAction {
+  padding: 7px 10px;
+  border: 1px solid #a89870;
+  border-radius: 3px;
+  background: #d4c08d;
+  color: #28382e;
+  font-size: 12px;
+  font-weight: 600;
+}
+#questAction:hover:not(:disabled) { background: #e7d39f; }
 .message {
   font-size: 13px;
   line-height: 1.65;
@@ -704,6 +744,43 @@ kbd {
   height: 45%;
   background: #c5b787;
   transform: rotate(45deg);
+}
+.camp-letter, .chart-rubbing {
+  position: relative;
+  width: 68%;
+  height: 52%;
+  transform: rotate(-9deg);
+  border-radius: 2px;
+  box-shadow: 0 2px 2px #14241bb0;
+}
+.camp-letter {
+  background: linear-gradient(30deg, transparent 48%, #9b7745 50%, transparent 54%) left/51% 100% no-repeat,
+    linear-gradient(-30deg, transparent 48%, #9b7745 50%, transparent 54%) right/51% 100% no-repeat,
+    linear-gradient(120deg, #e8d9ae, #c6ad73);
+  border: 1px solid #ac8e57;
+}
+.camp-letter::after {
+  content: "";
+  position: absolute;
+  width: 25%;
+  aspect-ratio: 1;
+  top: 38%;
+  left: 38%;
+  border-radius: 45%;
+  background: radial-gradient(at 35% 27%, #d88262, #994c39 55%, #75362b);
+  box-shadow: 0 1px 1px #724e32;
+}
+.chart-rubbing {
+  width: 55%;
+  height: 72%;
+  border: 1px solid #aab8a3;
+  background:
+    radial-gradient(circle at 23% 72%, #f5e3ac 5%, transparent 7%),
+    radial-gradient(circle at 49% 39%, #f5e3ac 6%, transparent 8%),
+    radial-gradient(circle at 83% 48%, #f5e3ac 5%, transparent 7%),
+    linear-gradient(123deg, transparent 41%, #b8c5ac 43%, transparent 47%),
+    linear-gradient(16deg, transparent 53%, #aabda4 55%, transparent 59%),
+    linear-gradient(120deg, #5f827f, #334e57);
 }
 .item-quantity {
   position: absolute;

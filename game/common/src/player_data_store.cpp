@@ -2,6 +2,7 @@
 
 #include "realmmesh/scripting/lua_runtime.hpp"
 
+#include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/basic/kvp.hpp>
 #include <bsoncxx/document/element.hpp>
@@ -113,12 +114,16 @@ constexpr int duplicate_key_code = 11000;
     const bsoncxx::document::view& view) {
     // 徽记随训练首次增发；旧角色的历史训练不补发。
     const auto tokens = view["training_tokens"];
+    const auto letter = view["expedition_letter_stage"];
+    const auto stage = letter ? domain_counter(letter) : 0;
+    if (stage > 2) throw PlayerDataError("database contains an invalid expedition letter stage");
     return RealmCharacter{
         .character_id = domain_id(view["_id"]),
         .name = domain_string(view["name"]),
         .exp = domain_counter(view["exp"]),
         .last_training_seq = domain_counter(view["last_training_seq"]),
         .training_tokens = tokens ? domain_counter(tokens) : 0,
+        .expedition_letter_stage = static_cast<std::uint32_t>(stage),
     };
 }
 
@@ -892,6 +897,7 @@ public:
                                                 kvp("name", text(name)),
                                                 kvp("exp", std::int64_t{0}),
                                                 kvp("training_tokens", std::int64_t{0}),
+                                                kvp("expedition_letter_stage", std::int64_t{0}),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -965,6 +971,37 @@ public:
             const auto stored = collection(*client, characters_collection)
                                     .find_one(filter.view());
             if (!stored.has_value()) return std::nullopt;
+            return realm_character_from(stored->view());
+        });
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> update_expedition_letter(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool deliver) {
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        if (deliver) {
+            filter.append(kvp("expedition_letter_stage", std::int64_t{1}));
+        } else {
+            // 旧角色的文档没有送信字段，与显式的初始阶段 0 等价。
+            filter.append(kvp("$or", bsoncxx::builder::basic::make_array(
+                make_document(kvp("expedition_letter_stage", std::int64_t{0})),
+                make_document(kvp("expedition_letter_stage",
+                                  make_document(kvp("$exists", false)))))));
+        }
+        const std::int64_t next_stage = deliver ? 2 : 1;
+        const auto update = make_document(
+            kvp("$set", make_document(kvp("expedition_letter_stage", next_stage))),
+            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+        return translate_driver_errors([&]() -> std::optional<RealmCharacter> {
+            auto client = pool_->acquire();
+            auto characters = collection(*client, characters_collection);
+            mongocxx::options::find_one_and_update after;
+            after.return_document(mongocxx::options::return_document::k_after);
+            auto stored = characters.find_one_and_update(filter.view(), update.view(), after);
+            if (!stored) stored = characters.find_one(owner.view());
+            if (!stored) return std::nullopt;
             return realm_character_from(stored->view());
         });
     }
@@ -1507,6 +1544,7 @@ public:
                                     make_document(
                                         kvp("exp", std::int64_t{0}),
                                         kvp("training_tokens", std::int64_t{0}),
+                                        kvp("expedition_letter_stage", std::int64_t{0}),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1585,6 +1623,7 @@ public:
                 kvp("name", text(entry.account.account_name)),
                 kvp("exp", std::int64_t{0}),
                 kvp("training_tokens", std::int64_t{0}),
+                kvp("expedition_letter_stage", std::int64_t{0}),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }
@@ -1899,6 +1938,12 @@ std::optional<RealmCharacter> MongoPlayerDataStore::realm_character(
     std::uint32_t realm_id,
     std::uint64_t character_id) const {
     return impl_->realm_character(account_id, realm_id, character_id);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::update_expedition_letter(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool deliver) {
+    return impl_->update_expedition_letter(account_id, realm_id, character_id, deliver);
 }
 
 std::optional<TrainingWriteResult> MongoPlayerDataStore::record_training(

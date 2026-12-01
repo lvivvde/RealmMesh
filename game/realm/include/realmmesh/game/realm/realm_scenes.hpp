@@ -47,6 +47,10 @@ public:
     [[nodiscard]] std::optional<ChatBinding> chat_binding(
         edge::EdgeConnectionId) const;
 
+    /// 帧线程在受理位置相关的玩法前读取。场景指令在途或会话不可用时返回空。
+    [[nodiscard]] std::optional<common::SceneLocation> confirmed_location(
+        edge::EdgeConnectionId) const;
+
 private:
     // RealmSessions 的现有消费者不需要带入 TLS、线程队列和内部协议布局。
     class Worker;

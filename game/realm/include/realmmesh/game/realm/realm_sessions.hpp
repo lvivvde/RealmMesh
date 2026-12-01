@@ -91,9 +91,7 @@ public:
     [[nodiscard]] std::optional<RealmSessionPhase> phase(
         edge::EdgeConnectionId session) const;
 
-    /// 处理已入场会话的客户端 Realm 消息(1401/1403/1405/1407)。不是这
-    /// 四种消息、解码失败或会话未入场时返回 false,交由调用方按未知消息
-    /// 处理。
+    /// 处理已入场会话的 Realm 业务请求。未识别、解码失败或未入场时返回 false。
     [[nodiscard]] bool handle(
         edge::EdgeConnectionId session, std::span<const std::byte> payload);
     /// 帧尾取回已完成的数据访问并回包。
@@ -114,8 +112,11 @@ private:
     struct TrainRequest {
         std::uint64_t seq{0};
     };
-    using RequestBody =
-        std::variant<ListRequest, CreateRequest, SelectRequest, TrainRequest>;
+    struct LetterRequest {
+        bool deliver;
+    };
+    using RequestBody = std::variant<
+        ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest>;
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;

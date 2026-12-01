@@ -46,6 +46,7 @@ let npcKey = "",
 function send(op, args = {}) {
   if (waiting || ws.readyState !== WebSocket.OPEN) return false;
   waiting = true;
+  if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
     if (sceneHintPending && snapshot) {
       peersBeforeHint = peerPositions(snapshot);
@@ -129,6 +130,20 @@ const bagSlots = Array.from({ length: 18 }, () => {
 let bagSignature = "",
   bagOwnerId = null,
   selectedItem = null;
+const itemDisplay = {
+  training_token: {
+    icon: "token-medal", unit: "枚",
+    purpose: "在松风营地或星落遗迹完成教官训练后获得的纪念徽记。",
+  },
+  expedition_letter: {
+    icon: "camp-letter", unit: "封",
+    purpose: "受托递送的营地书信，交付后可获得星图拓片。",
+  },
+  star_chart_rubbing: {
+    icon: "chart-rubbing", unit: "张",
+    purpose: "收信人回赠的星图拓片，记录着你为营地送信的旅程。",
+  },
+};
 function inspectItem(item) {
   selectedItem = item?.id;
   el("bagDetail").hidden = !item;
@@ -137,11 +152,19 @@ function inspectItem(item) {
     button.setAttribute("aria-pressed", button.dataset.itemId === item.id);
   }
   el("itemName").textContent = item.name;
-  el("itemCount").textContent = "持有 " + item.quantity + " 枚";
-  el("itemPurpose").textContent =
-    item.id === "training_token"
-      ? "在松风营地或星落遗迹完成教官训练后获得的纪念徽记。"
-      : "";
+  const detail = itemDisplay[item.id];
+  el("itemCount").textContent = "持有 " + item.quantity + " " + (detail?.unit ?? "件");
+  const adventure = snapshot?.adventure;
+  const keeper = adventure?.letterContacts?.keeper;
+  const destination = adventure?.scenes.find(s => s.id === keeper?.sceneId);
+  let purpose = detail?.purpose ?? "";
+  if (destination && keeper?.name) {
+    if (item.id === "expedition_letter")
+      purpose = "把这封书信亲手交给" + destination.name + "的" + keeper.name + "。";
+    if (item.id === "star_chart_rubbing")
+      purpose = destination.name + "的" + keeper.name + "为感谢你递送书信而回赠的拓片。";
+  }
+  el("itemPurpose").textContent = purpose;
 }
 function showInventory(character) {
   const inventory = character?.inventory ?? [];
@@ -163,11 +186,7 @@ function showInventory(character) {
     const button = node("button", null, "bag-item");
     button.dataset.itemId = item.id;
     button.setAttribute("aria-label", item.name + "，数量 " + item.quantity);
-    const icon = node(
-      "i",
-      null,
-      item.id === "training_token" ? "token-medal" : "generic-item",
-    );
+    const icon = node("i", null, itemDisplay[item.id]?.icon ?? "generic-item");
     icon.setAttribute("aria-hidden", "true");
     button.append(icon, node("b", "×" + item.quantity, "item-quantity"));
     button.onclick = () => inspectItem(item);
@@ -248,16 +267,16 @@ function showRoles(roles) {
   });
   el("list").replaceChildren(...cards);
 }
-function npcAction(id) {
+function npcAction(id, op = "interact", args = {npcId:id}) {
   const npc = snapshot?.adventure?.npcs.find((n) => n.id === id);
   if (!npc) return;
   cancelMovement();
   if (npc.nearby) {
-    act("interact", { npcId: id });
+    act(op, args);
     return;
   }
   goal = { x: npc.x, y: npc.y };
-  approach = id;
+  approach = {id, op, args};
   stride = 2;
   nextMove = 0;
   mark(goal);
@@ -287,6 +306,54 @@ function showNpcs(npcs) {
     return row;
   });
   el("npcs").replaceChildren(...rows);
+}
+function showQuest(msg) {
+  const stage = msg?.character?.expeditionLetterStage;
+  const adventure = msg?.adventure;
+  const visible = Boolean(adventure && [0, 1, 2].includes(stage));
+  el("letterQuest").hidden = !visible;
+  if (!visible) return;
+  const button = el("questAction");
+  const recipient = stage === 0 ? "guide" : "keeper";
+  const contact = adventure.letterContacts?.[recipient];
+  const scene = adventure.scenes.find(s => s.id === contact?.sceneId);
+  const reward = msg.character.inventory?.find(i => i.id === "star_chart_rubbing");
+  el("questStage").textContent = ["待领取", "送信中", "已完成"][stage];
+  button.disabled = false;
+  if (stage === 2) {
+    el("questTarget").textContent = scene && contact?.name
+      ? scene.name + "的" + contact.name + "已收到书信。"
+      : "书信已交付。";
+    button.textContent = "查看拓片";
+    button.disabled = !reward;
+    button.onclick = () => {
+      popup("bag", true);
+      inspectItem(reward);
+      el("bag").scrollIntoView({block:"nearest"});
+    };
+    return;
+  }
+  const action = stage === 0 ? "accept" : "deliver";
+  const here = scene && adventure.sceneId === scene.id;
+  if (!adventure.letterContacts?.guide || !adventure.letterContacts?.keeper ||
+      !scene || !contact?.name || (here && !adventure.npcs.some(n => n.id === recipient))) {
+    el("questTarget").textContent = "任务联系人暂不可用。";
+    button.textContent = "暂不可用";
+    button.disabled = true;
+    button.onclick = null;
+    return;
+  }
+  el("questTarget").textContent = stage === 0
+    ? "到" + scene.name + "找" + contact.name + "领取书信。"
+    : "把营地书信交给" + scene.name + "的" + contact.name + "。";
+  button.textContent = here ? (stage === 0 ? "领取书信" : "交付书信") : "前往" + scene.name;
+  button.onclick = () => {
+    if (here) npcAction(recipient, "quest", {action});
+    else {
+      cancelMovement();
+      act("travel", {sceneId:scene.id});
+    }
+  };
 }
 function showRanks(msg) {
   const ranks = msg.leaderboard ?? [];
@@ -385,6 +452,7 @@ function update(msg) {
   el("population").textContent = "附近 " + msg.members.length + " 人";
   el("coords").textContent = me ? me.x + " / " + me.y : "";
   showNpcs(info?.npcs ?? []);
+  showQuest(msg);
   showRanks(msg);
   showMap(msg);
   draw(msg, el("hero").textContent);
@@ -434,6 +502,7 @@ function connect(rejoin = false) {
     if (msg.error) {
       cancelMovement();
       rollback();
+      showQuest(snapshot);
       message(msg.error);
     } else if (msg.registered) {
       el("login").elements.account.value =
@@ -619,11 +688,11 @@ function pump() {
   const now = performance.now();
   if (
     approach &&
-    snapshot.adventure?.npcs.some((n) => n.id === approach && n.nearby)
+    snapshot.adventure?.npcs.some((n) => n.id === approach.id && n.nearby)
   ) {
-    const id = approach;
+    const {op, args} = approach;
     cancelMovement();
-    send("interact", { npcId: id });
+    send(op, args);
     return;
   }
   let movement;

@@ -45,7 +45,30 @@ def replace_config(path, replacements):
     path.write_text(source)
 
 
-def configure(directory, ports, database):
+def expedition_letter_config(catalog_path):
+    try:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        positions = []
+        for role in ("guide", "keeper"):
+            matches = [npc for npc in catalog["npcs"] if npc["id"] == role]
+            if not matches:
+                continue
+            if len(matches) > 1:
+                raise ValueError(f"需要唯一的送信 NPC {role}")
+            shard, x, y = (matches[0][key] for key in ("sceneId", "x", "y"))
+            if not all(type(value) is int for value in (shard, x, y)):
+                raise ValueError(f"{role} 的分片与坐标必须是整数")
+            if shard not in (1, 2) or not (0 <= x <= 10000 and 0 <= y <= 10000):
+                raise ValueError(f"{role} 的分片或坐标越界")
+            positions.append(f"{role} = {{ shard_id = {shard}, x = {x}, y = {y} }}")
+        if len(positions) < 2:
+            return "expedition_letter = { enabled = false },"
+        return "expedition_letter = { " + ", ".join(positions) + " },"
+    except (ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"场景目录 {catalog_path} 配置无效：{error}") from error
+
+
+def configure(directory, ports, database, catalog_path):
     config = directory / "configs"
     shutil.copytree(ROOT / "configs", config, ignore=shutil.ignore_patterns("logs", "data"))
     changes = {
@@ -58,6 +81,7 @@ def configure(directory, ports, database):
                                "metrics_port = 9105": f"metrics_port = {ports['queue_metrics']}",
                                ":2379": f":{ports['etcd']}"},
         "services/realm.lua": {
+            "    realm = {": "    realm = {\n        " + expedition_letter_config(catalog_path),
             "scene = {\n            enabled = false": "scene = {\n            enabled = true",
             "port = 7200": f"port = {ports['scene']}",
             "targets = {},": ('targets = { { shard_id = 2, host = "127.0.0.1", '
@@ -143,10 +167,11 @@ def run(preset, local_mongodb):
             raise RuntimeError("REALMMESH_DEMO_PORT 必须在 1..65535 之间。")
         ports = allocate_ports(web_port)
         database = "realmmesh_browser_demo" if local_mongodb else "realmmesh"
-        config, second = configure(directory, ports, database)
+        catalog_path = Path(os.environ.get("REALMMESH_DEMO_CATALOG", DEMO / "adventure.json")).resolve()
+        config, second = configure(directory, ports, database, catalog_path)
         env = service_environment(directory)
         client_env = dict(os.environ, SSL_CERT_FILE=str(directory / "tls/edge.pem"),
-                          REALMMESH_DEMO_REGISTER_DB=database)
+                          REALMMESH_DEMO_REGISTER_DB=database, REALMMESH_DEMO_CATALOG=str(catalog_path))
         db_wrapper = [] if local_mongodb else [ROOT / "scripts/with-shared-mongodb.sh"]
         mesh_command = [*db_wrapper, mesh, "--tick-rate", "60"]
         if local_mongodb:

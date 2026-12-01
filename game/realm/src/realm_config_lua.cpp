@@ -23,6 +23,31 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
+[[nodiscard]] common::SceneLocation letter_location(
+    const sol::table& options, const char* npc, common::SceneLocation fallback) {
+    const auto value = options.raw_get<sol::object>(npc);
+    if (value == sol::lua_nil) return fallback;
+    const auto path = std::string{"realm.expedition_letter."} + npc;
+    if (!value.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
+    const auto fields = value.as<sol::table>();
+    const auto integer = [&](const char* field, lua_Integer low, lua_Integer high) {
+        const auto item = fields.raw_get<sol::object>(field);
+        // Lua 的数值字符串与小数在转换为 lua_Integer 时可能被隐式转换。
+        auto* lua = item.lua_state();
+        item.push();
+        const bool is_integer = lua_isinteger(lua, -1);
+        const auto number = lua_tointeger(lua, -1);
+        lua_pop(lua, 1);
+        if (!is_integer || number < low || number > high)
+            throw std::invalid_argument(path + "." + field + " must be an integer in range");
+        return number;
+    };
+    return {
+        static_cast<std::uint64_t>(integer("shard_id", 1, common::scene_counter_max)),
+        static_cast<std::int32_t>(integer("x", 0, common::scene_coordinate_max)),
+        static_cast<std::int32_t>(integer("y", 0, common::scene_coordinate_max))};
+}
+
 }  // namespace
 
 RealmConfig parse_realm_config(const sol::table& root) {
@@ -53,6 +78,20 @@ RealmConfig parse_realm_config(const sol::table& root) {
             static_cast<std::size_t>(config.retry_after.count())))};
     config.max_events_per_frame = optional_positive(
         root, "max_events_per_frame", config.max_events_per_frame);
+    const auto letter = table.raw_get<sol::object>("expedition_letter");
+    if (letter != sol::lua_nil) {
+        if (!letter.is<sol::table>())
+            throw std::invalid_argument("realm.expedition_letter must be a table");
+        const auto options = letter.as<sol::table>();
+        const auto enabled = options.raw_get<sol::object>("enabled");
+        if (enabled != sol::lua_nil) {
+            if (enabled.get_type() != sol::type::boolean)
+                throw std::invalid_argument("realm.expedition_letter.enabled must be boolean");
+            config.expedition_letter_enabled = enabled.as<bool>();
+        }
+        config.expedition_letter_guide = letter_location(options, "guide", config.expedition_letter_guide);
+        config.expedition_letter_keeper = letter_location(options, "keeper", config.expedition_letter_keeper);
+    }
     const sol::object scene = table.raw_get<sol::object>("scene");
     if (scene != sol::lua_nil) {
         if (!scene.is<sol::table>())

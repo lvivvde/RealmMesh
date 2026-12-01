@@ -623,6 +623,46 @@ TEST_F(PlayerDataStoreTest, RanksCommittedExperienceWithinEachRealm) {
     EXPECT_EQ(reader.experience_leaderboard(1).front().name, "Hero1");
 }
 
+TEST_F(PlayerDataStoreTest, ExpeditionLetterAdvancesOncePerOwnedCharacter) {
+    provision_player(42, "messenger");
+    auto store = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    store.provision_character({7002, 42, 1, "Scout"});
+    // 模拟已经存在的角色。旧记录没有任务字段，领取前无需批量迁移。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id: NumberLong(7001)}, {$unset:{expedition_letter_stage:1}})"));
+    EXPECT_FALSE(store.update_expedition_letter(43, 1, 7001, false));
+    EXPECT_FALSE(store.update_expedition_letter(42, 2, 7001, false));
+    const auto early = store.update_expedition_letter(42, 1, 7001, true);
+    ASSERT_TRUE(early);
+    EXPECT_EQ(early->expedition_letter_stage, 0U);
+    const auto accept = store.update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(accept);
+    EXPECT_EQ(accept->expedition_letter_stage, 1U);
+    const auto retry = store.update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(retry->expedition_letter_stage, 1U);
+    auto other = open_store();
+    auto pending = std::async(std::launch::async, [&] {
+        return other.update_expedition_letter(42, 1, 7001, true);
+    });
+    const auto first = store.update_expedition_letter(42, 1, 7001, true);
+    const auto second = pending.get();
+    ASSERT_TRUE(first && second);
+    EXPECT_EQ(first->expedition_letter_stage, 2U);
+    EXPECT_EQ(second->expedition_letter_stage, 2U);
+    const auto completed = open_store().update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(completed);
+    EXPECT_EQ(completed->expedition_letter_stage, 2U);
+    EXPECT_EQ(completed->exp, 0U);
+    EXPECT_EQ(completed->last_training_seq, 0U);
+    EXPECT_EQ(completed->training_tokens, 0U);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "3");
+    const auto scout = other.realm_character(42, 1, 7002);
+    ASSERT_TRUE(scout);
+    EXPECT_EQ(scout->expedition_letter_stage, 0U);
+}
+
 TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     provision_player(42, "player");
     auto store = open_store();

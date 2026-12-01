@@ -24,6 +24,9 @@ enum MessageId {
 
   // 同账号新会话受理后推给旧会话,随后服务器关闭旧会话。
   MESSAGE_ID_S2C_REALM_SESSION_DISPLACED = 1409;
+
+  MESSAGE_ID_C2S_EXPEDITION_LETTER = 1410;
+  MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT = 1411;
 }
 
 message CharacterSummary {
@@ -33,6 +36,8 @@ message CharacterSummary {
   uint32 level = 4;
   // 已持久化的训练徽记总数，早期角色与早期服务端回包缺省为 0。
   uint64 training_tokens = 5;
+  // 0 未领取，1 携带中，2 已交付并获得星图拓片。
+  uint32 expedition_letter_stage = 6;
 }
 
 message ListCharacters {}
@@ -77,3 +82,16 @@ message TrainResult {
 }
 
 message RealmSessionDisplaced {}
+
+message ExpeditionLetterRequest {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACCEPT = 1;
+    DELIVER = 2;
+  }
+  Action action = 1;
+}
+
+message ExpeditionLetterResult {
+  CharacterSummary character = 1;
+}

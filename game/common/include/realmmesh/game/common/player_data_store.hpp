@@ -60,6 +60,7 @@ struct RealmCharacter final {
     std::uint64_t exp{0};
     std::uint64_t last_training_seq{0};
     std::uint64_t training_tokens{0};
+    std::uint32_t expedition_letter_stage{0};
 };
 
 /// Realm 经验榜的公开条目。同经验共享名次，下一名按已占席位计算。
@@ -127,6 +128,10 @@ public:
         std::uint32_t realm_id,
         std::uint64_t character_id) = 0;
     /// 角色不属于该账号与 Realm 时返回 nullopt。
+    /// 角色送信：领取仅允许 0→1，交付仅允许 1→2。重复或越序请求返回已有状态。
+    [[nodiscard]] virtual std::optional<RealmCharacter> update_expedition_letter(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool deliver) = 0;
     [[nodiscard]] virtual std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) = 0;
 };
@@ -214,6 +219,9 @@ public:
         std::uint64_t account_id,
         std::uint32_t realm_id,
         std::uint64_t character_id) const;
+    [[nodiscard]] std::optional<RealmCharacter> update_expedition_letter(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool deliver) override;
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) override;
 

@@ -59,6 +59,8 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1407 | C2S | `Train` |
 | 1408 | S2C | `TrainResult` |
 | 1409 | S2C | `RealmSessionDisplaced` |
+| 1410 | C2S | `ExpeditionLetterRequest` |
+| 1411 | S2C | `ExpeditionLetterResult` |
 | 1501 | C2S | `EnterScene`（已接线） |
 | 1502 | S2C | `SceneCommandResult` |
 | 1503 | C2S | `MoveInScene`（已接线） |
@@ -78,7 +80,7 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1803 | Chat→Realm | `ChatInternalPush`（仅内部线，C2独立监听） |
 | 1999 | S2C | `EdgeError` |
 
-1101–1305 定义在 `edge/v1/edge.proto`，1401–1409 定义在 `realm/v1/realm.proto`；两者共用
+1101–1305 定义在 `edge/v1/edge.proto`，1401–1411 定义在 `realm/v1/realm.proto`。两者共用
 `common/v1/Envelope`（协议版本不变）与 1999 `EdgeError`。
 
 已退役的 ID（1001、1002、1101、1102、1103、1104、1201、1202）永久作废、不得复用：
@@ -126,7 +128,7 @@ Session 进入选角阶段。
 ## Realm Session 业务
 
 Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` / `CreateCharacter` /
-`SelectCharacter`）→ 选定角色后进入**游戏中**（`Train`）。请求按会话串行处理，回包回显
+`SelectCharacter`）→ 选定角色后进入**游戏中**（如训练、送信）。请求按会话串行处理，回包回显
 请求的 `request_id`；拒绝统一用 `EdgeError`（1999），除下表注明外会话保持可用。
 
 | 消息 | 成功回包 | 规则 |
@@ -135,6 +137,9 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `CreateCharacter{name}` | `CharacterCreated`：新角色经验 0、等级 1、训练徽记 0 | 名字为 1–16 个 Unicode 码点、首尾无空白、无控制字符；名字在本 Realm 内唯一；每账号每 Realm 至多 3 个角色 |
 | `SelectCharacter{character_id}` | `CharacterSelected`：角色当前状态与已确认的 `training_seq` | 角色须归属本账号与本 Realm；成功即记为上次选择并进入游戏中 |
 | `Train{seq}` | `TrainResult{character_id, exp, level, seq, replayed, training_tokens}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
+| `ExpeditionLetterRequest{action}` | `ExpeditionLetterResult{character}` | 仅游戏中。1 为领取，2 为交付。Realm 要求角色已在目标 NPC 的分片内激活，且确认位置距其最多两格（曼哈顿距离）。 |
+
+`CharacterSummary.expedition_letter_stage`（字段 6）在创建、列表、选角和送信确认中表示未领取（0）、携信（1）或已交付（2）。旧版摘要缺省为 0。同一角色在正确地点重复提交已完成的动作，返回当前阶段。处于阶段 1 的背包中有一封营地书信，阶段 2 的背包中有一张星图拓片。
 
 创建、列表和选择角色的 `CharacterSummary.training_tokens`（字段 5）与训练回包的
 `TrainResult.training_tokens`（字段 6）均为该角色当前的训练徽记总数。每次成功提交新训练，
@@ -156,6 +161,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `3008` | 角色已满级 |
 | `3009` | 训练序号非法（既不是 `training_seq + 1` 也不是 `training_seq`） |
 | `3010` | 玩家数据源不可用，或训练规则执行出错；持久提交结果可能不确定，不能据此认定未生效。训练按原序号重试，建角先按原名字查询已提交角色 |
+| `3011` | 送信动作无效、角色尚未携信就要求交付，或角色没有可用于与目标 NPC 交互的确认位置 |
 | `429` | 本会话排队请求过多或 Realm 数据访问满载，带 `retry_after_seconds`，请求未执行 |
 
 同一账号在一个 Realm 内至多一个 Realm Session。新会话兑换成功后，Realm 向旧会话推送

@@ -6,6 +6,7 @@
 #include <future>
 #include <initializer_list>
 #include <map>
+#include <utility>
 #include <vector>
 #include "../realm/journey_fixture.hpp"
 #include "constrained_tls_stream.hpp"
@@ -372,6 +373,7 @@ TEST_F(
 class SceneTransferJourneyTest : public SceneJourneyTest {
 protected:
     virtual bool start_second_scene() const { return true; }
+    virtual std::pair<int, int> second_scene_entry() const { return {200, 300}; }
     void start_b() {
         scene_b_.emplace(root_b_.path());
         wait_for_port(port_b_, "scene-b");
@@ -411,12 +413,14 @@ protected:
             root_b_.path() / "common/discovery.lua",
             "http://127.0.0.1:2379",
             etcd_.endpoint());
+        const auto [entry_x, entry_y] = second_scene_entry();
         rewrite(
             realm_root_.path() / "services/realm.lua",
             "targets = {},",
             "targets = {{ shard_id = 2, host = \"127.0.0.1\", port = " +
                 std::to_string(port_b_) +
-                ", instance_id = \"scene-dev-02\", server_identity = \"scene-dev-02.scene.service\", entry_x = 200, entry_y = 300 }},");
+                ", instance_id = \"scene-dev-02\", server_identity = \"scene-dev-02.scene.service\", entry_x = " +
+                std::to_string(entry_x) + ", entry_y = " + std::to_string(entry_y) + " }},");
         if (dynamic_scene()) configure_dynamic_scene(root_b_.path(), database);
         if (start_second_scene()) start_b();
     }
@@ -543,7 +547,11 @@ protected:
     std::uint16_t port_b_{0};
 };
 #ifdef REALMMESH_DEMO_NODE
-TEST_F(SceneTransferJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
+class BrowserSceneJourneyTest : public SceneTransferJourneyTest {
+protected:
+    std::pair<int, int> second_scene_entry() const override { return {0, 0}; }
+};
+TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
     const auto script = std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) /
                         "tests/scripts/browser-demo-journey.mjs";
     const auto verify = std::to_string(ports_.login_verify);
@@ -567,6 +575,53 @@ TEST_F(SceneTransferJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) 
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 #endif
+
+TEST_F(SceneTransferJourneyTest, ExpeditionLetterChecksBothNpcsAndReturnsOnePersistentReward) {
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_NE(player, nullptr);
+    const auto act = [&](bool deliver) { return player->expedition_letter(deliver, soon()); };
+    constexpr auto denied = common::edge_error_expedition_letter_unavailable;
+    EXPECT_EQ(act(false).error_code, denied);  // 已选角，尚未进入 Scene。
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    ASSERT_TRUE(scene_move(*player, 2, 10, 10).ok());
+    EXPECT_EQ(act(false).error_code, denied);
+
+    std::uint64_t seq = 3;
+    const auto visit_keeper = [&] {
+        ASSERT_TRUE(player->scene()->transfer_scene(seq++, 2, soon()).ok());
+        // 本夹具的遗迹入口在 (200,300)，远离绫星。按 Scene 允许的步幅走近。
+        EXPECT_EQ(act(true).error_code, denied);
+        ASSERT_TRUE(scene_move(*player, seq++, 100, 300).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 300).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 200).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 100).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 2).ok());
+    };
+    visit_keeper();
+    EXPECT_EQ(act(true).error_code, denied);   // 已在 NPC 身边，但无信可交。
+    EXPECT_EQ(act(false).error_code, denied);  // 靠近另一个 NPC 不能领信。
+    ASSERT_TRUE(player->scene()->transfer_scene(seq++, 1, soon()).ok());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto accepted = act(false);
+        ASSERT_TRUE(accepted.ok()) << accepted.error_code;
+        EXPECT_EQ(accepted.value.expedition_letter_stage, 1U);
+    }
+    visit_keeper();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto delivered = act(true);
+        ASSERT_TRUE(delivered.ok()) << delivered.error_code;
+        EXPECT_EQ(delivered.value.expedition_letter_stage, 2U);
+        EXPECT_EQ(delivered.value.exp, 0U);
+        EXPECT_EQ(delivered.value.training_tokens, 0U);
+    }
+    player->close();
+    auto again = login();
+    ASSERT_NE(again, nullptr);
+    const auto selected_again = again->select_character(id, soon());
+    ASSERT_TRUE(selected_again.ok());
+    EXPECT_EQ(selected_again.value.character.expedition_letter_stage, 2U);
+}
 
 TEST_F(
     SceneTransferJourneyTest, TwoInstancesTransferReplayLeaveAndDatabaseAgree) {

@@ -21,11 +21,15 @@ std::string realm_error(client::RealmCallStatus status, int code) {
         return "账号已在其他设备登录，请重新进入游戏";
     if (status == client::RealmCallStatus::Disconnected)
         return "与 Realm 的连接已中断，请重新登录";
+    if (status == client::RealmCallStatus::Malformed)
+        return "无法确认 Realm 的应答，请重新登录以获取已保存的角色状态";
     switch (code) {
     case edge_error_invalid_character_name: return "角色名格式无效，请更换名字";
     case edge_error_character_name_taken: return "这个角色名已有人使用";
     case edge_error_character_limit_reached: return "角色数量已达到上限";
     case edge_error_character_not_owned: return "此账号无法选择这个角色";
+    case edge_error_realm_data_unavailable: return "角色数据暂时不可用，请稍后重试";
+    case edge_error_expedition_letter_unavailable: return "请确认任务阶段，并走到对应的任务 NPC 身边";
     case edge_error_max_level: return "你已达到最高等级，可以继续探索场景";
     default: return "Realm 请求失败：" + std::to_string(code);
     }
@@ -43,8 +47,14 @@ Json render_character(const client::RealmCharacterView& character) {
         inventory.push_back({{"id", "training_token"}, {"name", "训练徽记"},
                              {"quantity", character.training_tokens}});
     }
+    if (character.expedition_letter_stage == 1) {
+        inventory.push_back({{"id", "expedition_letter"}, {"name", "营地书信"}, {"quantity", 1}});
+    } else if (character.expedition_letter_stage == 2) {
+        inventory.push_back({{"id", "star_chart_rubbing"}, {"name", "星图拓片"}, {"quantity", 1}});
+    }
     return {{"id", std::to_string(character.character_id)}, {"name", character.name},
             {"level", character.level}, {"exp", character.exp},
+            {"expeditionLetterStage", character.expedition_letter_stage},
             {"inventory", std::move(inventory)}};
 }
 
@@ -197,7 +207,19 @@ int main(int argc, char** argv) {
                     state = checked(scene->get_scene_state(deadline));
                     next_refresh = client::Clock::now() + 5s;
                 }
-                if (op == "interact" || op == "travel") {
+                if (op == "quest") {
+                    const auto action = req.at("action").get<std::string>();
+                    if (action != "accept" && action != "deliver")
+                        throw std::runtime_error("未知的任务操作");
+                    // Realm 用已确认落点核验距离并提交进度；重试读取同一状态。
+                    const auto result = checked(session->expedition_letter(action == "deliver", deadline));
+                    if (result.character_id != selected->character.character_id)
+                        throw std::runtime_error("任务回包的角色不匹配，请重新登录");
+                    selected->character = result;
+                    out["dialogue"] = result.expedition_letter_stage == 2
+                        ? "书信已交付，星图拓片已收入背包。"
+                        : "已领取营地书信，书信已放入背包。";
+                } else if (op == "interact" || op == "travel") {
                     if (!state.has_snapshot()) throw std::runtime_error("场景尚未就绪");
                     const auto& position = state.confirmed_location();
                     std::uint64_t destination = 0;
