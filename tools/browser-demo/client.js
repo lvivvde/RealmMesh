@@ -30,8 +30,9 @@ let nextMove = 0,
   stickPointer = null;
 // 每次原生操作都会返回当前视图；空闲时只保留低频自检。
 const idleRefreshMs = 1000;
-const minHintIntervalMs = 100;
-let lastSceneRequest = -Infinity;
+// 提醒读取最多积攒两次额度，每 100 毫秒恢复一次。记录两次都恢复的时刻。
+const hintRefillMs = 100;
+let hintBudgetFullAt = 0;
 let sceneHintPending = false;
 let peersBeforeHint = null;
 function peerPositions(state) {
@@ -53,8 +54,11 @@ function send(op, args = {}) {
       peersBeforeHint = peerPositions(snapshot);
       sceneHintPending = false;
     }
-    lastSceneRequest = performance.now();
-    nextState = lastSceneRequest + idleRefreshMs;
+    const now = performance.now();
+    if (args.waitForSceneChange === true) {
+      hintBudgetFullAt = Math.max(hintBudgetFullAt, now) + hintRefillMs;
+    }
+    nextState = now + idleRefreshMs;
   }
   ws.send(JSON.stringify({ op, ...args }));
   return true;
@@ -510,6 +514,7 @@ function update(msg) {
 function connect(rejoin = false) {
   sceneHintPending = false;
   peersBeforeHint = null;
+  hintBudgetFullAt = 0;
   ws = new WebSocket(socketUrl, "realmmesh-scene-v1");
   el("connection").textContent = "连接中";
   el("connection").classList.remove("online");
@@ -531,9 +536,9 @@ function connect(rejoin = false) {
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.sceneChanged === true) {
+      if (ws.protocol !== "realmmesh-scene-v1") return;
       // 通知可能与正在处理的命令交错；只有命令的完整应答能清除 pendingOp。
       sceneHintPending = true;
-      nextState = Math.min(nextState, lastSceneRequest + minHintIntervalMs);
       pump();
       return;
     }
@@ -754,7 +759,9 @@ function pump() {
   } else if (direction) {
     movement = {dir: direction};
   }
-  const due = movement ? nextMove : nextState;
+  // 只剩一次额度时也能读取；普通操作可顺带更新视图，不占用提醒额度。
+  const stateDue = sceneHintPending ? hintBudgetFullAt - hintRefillMs : nextState;
+  const due = movement ? nextMove : stateDue;
   if (now < due) {
     pumpTimer = setTimeout(pump, Math.ceil(due - now));
   } else if (movement) {
@@ -763,7 +770,6 @@ function pump() {
       nextMove = now + 150;
     }
   } else {
-    const hinted = sceneHintPending && ws.protocol === "realmmesh-scene-v1";
-    send("state", hinted ? { waitForSceneChange: true } : {});
+    send("state", sceneHintPending ? { waitForSceneChange: true } : {});
   }
 }
