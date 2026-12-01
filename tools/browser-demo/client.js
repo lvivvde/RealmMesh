@@ -34,6 +34,7 @@ const idleRefreshMs = 1000;
 const hintRefillMs = 100;
 let hintBudgetFullAt = 0;
 let sceneHintPending = false;
+let partyHintPending = false;
 let peersBeforeHint = null;
 function peerPositions(state) {
   return JSON.stringify(state.members.filter(m => m.id !== state.self)
@@ -52,6 +53,7 @@ function send(op, args = {}) {
   if (op === "party") updatePartyControls();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
+    partyHintPending = false;
     if (sceneHintPending && snapshot) {
       peersBeforeHint = peerPositions(snapshot);
       sceneHintPending = false;
@@ -295,7 +297,7 @@ function showRoles(roles) {
         ? role.name
         : "等级 " + role.level + " · " + role.exp + " 经验";
     b.onclick = () => {
-      if (send("select", { id: role.id })) {
+      if (send("select", { id: role.id, partyHints: true })) {
         el("hero").textContent = role.name;
         message("正在进入场景…");
       }
@@ -588,6 +590,7 @@ function update(msg) {
 }
 function connect(rejoin = false) {
   sceneHintPending = false;
+  partyHintPending = false;
   peersBeforeHint = null;
   hintBudgetFullAt = 0;
   ws = new WebSocket(socketUrl, "realmmesh-scene-v1");
@@ -611,6 +614,13 @@ function connect(rejoin = false) {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
+    if (msg.partyChanged === true) {
+      if (playing && ws.protocol === "realmmesh-scene-v1") {
+        partyHintPending = true;
+        pump();
+      }
+      return;
+    }
     if (msg.sceneChanged === true) {
       if (ws.protocol !== "realmmesh-scene-v1") return;
       // 通知可能与正在处理的命令交错；只有命令的完整应答能清除 pendingOp。
@@ -640,6 +650,9 @@ function connect(rejoin = false) {
       el("login").elements.password.value = "";
       showRoles(msg.characters);
     } else if (msg.members) {
+      if (msg.party?.status === "incoming" && msg.party.relationId !== snapshot?.party?.relationId) {
+        partyHintPending = false;
+      }
       update(msg);
       // 移动方的确认可能比观察方原生事件先到。若可见玩家尚未变化，补读一次。
       if (peersBeforeHint !== null && peerPositions(msg) === peersBeforeHint) {
@@ -837,7 +850,8 @@ function pump() {
     movement = {dir: direction};
   }
   // 只剩一次额度时也能读取；普通操作可顺带更新视图，不占用提醒额度。
-  const stateDue = sceneHintPending ? hintBudgetFullAt - hintRefillMs : nextState;
+  const stateDue = sceneHintPending ? hintBudgetFullAt - hintRefillMs
+    : partyHintPending ? 0 : nextState;
   const due = movement ? nextMove : stateDue;
   if (now < due) {
     pumpTimer = setTimeout(pump, Math.ceil(due - now));

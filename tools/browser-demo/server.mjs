@@ -56,6 +56,20 @@ const sockets = new WebSocketServer({
 // 只从原生客户端应答登记可见性。通知只唤醒观察方，坐标仍由观察方自己的 Scene 返回。
 const views = new Map();
 const notified = new Set();
+// 顶替登录期间旧原生进程可能仍有一份已确认视图，无法判断归属时等正常刷新。
+function partySubscriber(characterId) {
+  let match;
+  for (const [ws, view] of views) {
+    if (ws.readyState !== 1 || view.self !== characterId) continue;
+    if (match) return;
+    match = view;
+  }
+  return match?.wakeForInvite;
+}
+function matchesCharacterId(requested, confirmed) {
+  return typeof requested === "string" && typeof confirmed === "string" &&
+    confirmed !== "" && requested.replace(/^0+/, "") === confirmed;
+}
 function visibleTo(actor, observer) {
   return actor && actor.sceneId === observer.sceneId &&
     (actor.members.has(observer.self) || observer.members.has(actor.self));
@@ -81,6 +95,8 @@ function sendNativeReply(ws, message, line) {
   const after = {
     self: me.id, x: me.x, y: me.y, sceneId: message.adventure.sceneId,
     name: message.character?.id === me.id ? message.character.name : undefined,
+    partyRelationId: message.party?.relationId,
+    wakeForInvite: before?.wakeForInvite,
     members: new Set(message.members.map(member => member.id)),
   };
   views.set(ws, after);
@@ -115,13 +131,27 @@ sockets.on("connection", (ws) => {
         fileURLToPath(new URL("./adventure.json", import.meta.url)),
     },
   });
-  let pending = false;
+  let pending;
+  let deferredInvite;
+  let partyHintOutstanding = false;
+  function wakeForInvite(relationId) {
+    if (ws.readyState !== 1 || partyHintOutstanding ||
+        views.get(ws)?.partyRelationId === relationId) return;
+    if (pending) {
+      // 已在读取原生会话。若这份回包已包含邀请，就省去另一次 state。
+      deferredInvite = relationId;
+      return;
+    }
+    partyHintOutstanding = true;
+    ws.send('{"partyChanged":true}');
+  }
   ws.on("message", (data, binaryMessage) => {
     if (pending || binaryMessage) return ws.close(1008);
     try {
       const request = JSON.parse(data.toString());
       if (typeof request?.op !== "string") return ws.close(1007);
-      pending = true;
+      pending = request;
+      partyHintOutstanding = false;
       notified.delete(ws);
       child.stdin.write(JSON.stringify(request) + "\n");
     } catch {
@@ -132,8 +162,30 @@ sockets.on("connection", (ws) => {
     if (!pending || ws.readyState !== 1) return;
     try {
       const message = JSON.parse(line);
-      if (!Object.hasOwn(message, "position")) pending = false;
+      if (Object.hasOwn(message, "position")) {
+        ws.send(line);
+        return;
+      }
+      const request = pending;
+      pending = null;
       sendNativeReply(ws, message, line);
+      if (request.op === "select" && matchesCharacterId(request.id, message.self) && message.party &&
+          views.get(ws)?.self === message.self) {
+        views.get(ws).wakeForInvite = ws.protocol === sceneProtocol && request.partyHints === true
+          ? wakeForInvite : undefined;
+      }
+      const party = message.party;
+      if (request.op === "party" && request.action === "invite" &&
+          party?.status === "outgoing" && matchesCharacterId(request.targetId, party.peerId) &&
+          typeof party.relationId === "string" && /^[1-9][0-9]*$/.test(party.relationId) &&
+          views.get(ws)?.self === message.self && message.self !== party.peerId) {
+        partySubscriber(party.peerId)?.(party.relationId);
+      }
+      if (deferredInvite) {
+        const relationId = deferredInvite;
+        deferredInvite = undefined;
+        if (partySubscriber(views.get(ws)?.self) === wakeForInvite) wakeForInvite(relationId);
+      }
     } catch {
       ws.close(1011);
     }
