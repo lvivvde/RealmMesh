@@ -196,12 +196,19 @@ int main(int argc, char** argv) {
     std::optional<client::RealmSelection> selected;
     realm::game::common::SceneState state;
     PartyState party_state;
-    auto next_refresh = client::Clock::now();
+    client::TimePoint next_refresh{};
+    const auto refresh_scene = [&](client::TimePoint deadline) {
+        // 空时刻表示必须先同步恢复，即使上一轮操作已有成功回执。
+        next_refresh = {};
+        state = checked(session->scene()->get_scene_state(deadline));
+        if (state.has_snapshot()) next_refresh = client::Clock::now() + 5s;
+    };
     for (std::string line; std::getline(std::cin, line);) try {
             auto req = Json::parse(line);
             auto op = req.at("op").get<std::string>();
             auto deadline = client::Clock::now() + 5s;
             Json out;
+            bool refresh_after_reply = false;
             if (op == "register" && !session) {
                 const auto name = req.at("account").get<std::string>();
                 const auto password = req.at("password").get<std::string>();
@@ -265,12 +272,17 @@ int main(int argc, char** argv) {
                 } else if (!selected) {
                     throw std::runtime_error("请先选择角色");
                 }
+                const bool wait_for_change = op == "state" && req.value("waitForSceneChange", false);
+                const bool due = client::Clock::now() >= next_refresh;
+                bool can_defer_refresh = due && next_refresh != client::TimePoint{} &&
+                    state.has_snapshot() &&
+                    state.phase() == ::realmmesh::protocol::scene::v1::PHASE_ACTIVE &&
+                    (op == "move" || wait_for_change);
                 const bool refresh_snapshot = op == "select" || op == "interact" ||
-                    op == "travel" || op == "meetParty" || client::Clock::now() >= next_refresh;
-                if (refresh_snapshot) {
-                    state = checked(scene->get_scene_state(deadline));
-                    next_refresh = client::Clock::now() + 5s;
-                }
+                    op == "travel" || op == "meetParty" || (due && !can_defer_refresh);
+                if (refresh_snapshot) refresh_scene(deadline);
+                if (can_defer_refresh) next_refresh = {};
+                bool confirmed_change = false;
                 if (op == "party") {
                     party_state = checked(party->party_command(party_action(req), deadline));
                 } else if (op == "equipment") {
@@ -353,19 +365,25 @@ int main(int argc, char** argv) {
                         dy = req.at("dy");
                     }
                     if (!dx && !dy) throw std::runtime_error("无效方向");
-                    auto reply = scene->move_in_scene(
-                        state.last_scene_seq() + 1,
-                        pos.x() + dx,
-                        pos.y() + dy,
-                        deadline);
-                    if (!reply.ok()) next_refresh = client::Clock::now();
+                    const auto seq = state.last_scene_seq() + 1;
+                    auto reply = scene->move_in_scene(seq, pos.x() + dx, pos.y() + dy, deadline);
+                    if (!reply.ok()) next_refresh = {};
                     auto moved = checked(std::move(reply));
-                    state.set_last_scene_seq(moved.scene_seq());
-                    *state.mutable_confirmed_location() = moved.location();
+                    if (!moved.replayed() &&
+                        moved.kind() == ::realmmesh::protocol::scene::v1::COMMAND_KIND_MOVE &&
+                        moved.scene_seq() == seq && moved.binding_epoch() == state.binding_epoch() &&
+                        moved.location().shard_id() == pos.shard_id() &&
+                        moved.location().x() == pos.x() + dx && moved.location().y() == pos.y() + dy) {
+                        state.set_last_scene_seq(seq);
+                        *state.mutable_confirmed_location() = moved.location();
+                        confirmed_change = true;
+                    } else {
+                        refresh_scene(deadline);
+                        can_defer_refresh = false;
+                    }
                 }
-                // 提醒可以先于 Scene 的权威事件到达；只给第一次读取一个等待窗口。
-                auto poll_window = op == "state" && !refresh_snapshot &&
-                    req.value("waitForSceneChange", false) ? 60ms : 2ms;
+                // 到期时只短等已在途的事件。若没有新事件，直接通过完整快照回答。
+                auto poll_window = wait_for_change && !due ? 60ms : 2ms;
                 while (auto notice = scene->poll_scene(client::Clock::now() + poll_window)) {
                     poll_window = 2ms;
                     auto* event =
@@ -375,9 +393,8 @@ int main(int argc, char** argv) {
                         event->shard_incarnation() !=
                             state.snapshot().shard_incarnation() ||
                         event->event_seq() > state.snapshot().event_seq() + 1) {
-                        next_refresh = client::TimePoint{};
-                        state = checked(scene->get_scene_state(deadline));
-                        if (state.has_snapshot()) next_refresh = client::Clock::now() + 5s;
+                        refresh_scene(deadline);
+                        can_defer_refresh = false;
                         break;
                     }
                     auto* snapshot = state.mutable_snapshot();
@@ -393,15 +410,20 @@ int main(int argc, char** argv) {
                         });
                     if (event->kind() ==
                         realm::game::common::SceneEvent::KIND_LEAVE) {
-                        if (it != members->end() &&
-                            it->binding_epoch() ==
-                                event->member().binding_epoch())
-                            members->erase(it);
-                    } else if (it == members->end())
+                        if (it == members->end() ||
+                            it->binding_epoch() != event->member().binding_epoch()) continue;
+                        members->erase(it);
+                    } else if (it == members->end()) {
                         *members->Add() = event->member();
-                    else if (
-                        it->binding_epoch() <= event->member().binding_epoch())
+                    } else {
+                        if (it->binding_epoch() > event->member().binding_epoch()) continue;
                         *it = event->member();
+                    }
+                    confirmed_change = true;
+                }
+                if (can_defer_refresh) {
+                    if (confirmed_change) refresh_after_reply = true;
+                    else refresh_scene(deadline);
                 }
                 if (!state.has_snapshot())
                     throw std::runtime_error("场景快照不可用");
@@ -424,6 +446,14 @@ int main(int argc, char** argv) {
                 }
             }
             std::cout << out.dump() << std::endl;
+            if (refresh_after_reply) {
+                // 本请求已交付权威变化，在读取下一条请求前校准。同一请求只输出一帧。
+                try {
+                    refresh_scene(deadline);
+                } catch (const std::exception&) {
+                    // refresh_scene 已要求下一次同步恢复。
+                }
+            }
         } catch (const std::exception& error) {
             std::cout << Json{{"error", error.what()}}.dump() << std::endl;
         }

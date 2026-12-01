@@ -13,7 +13,7 @@ const bridge = spawn(process.execPath, [fileURLToPath(serverFile), ...process.ar
   stdio: ['ignore', 'pipe', 'inherit']
 });
 const clients = [];
-const signal = AbortSignal.timeout(55000);
+const signal = AbortSignal.timeout(61000);
 async function connect(receiveWakeups = false) {
   const protocol = 'realmmesh-scene-v1';
   const ws = new WebSocket('ws://'+host+'/play', receiveWakeups ? [protocol] : [],
@@ -103,6 +103,14 @@ async function observeParty(send, status, peerSceneId) {
     await delay(50);
   }
   assert.fail(`另一会话未收到队伍状态 ${status}（队友场景 ${peerSceneId ?? '不限'}）`);
+}
+
+async function sceneStateReads() {
+  const response = await fetch('http://127.0.0.1:' + process.argv[7] + '/metrics', {signal});
+  assert.equal(response.status, 200);
+  const sample = (await response.text()).match(/^scene_command_duration_seconds_count\{operation="state"\} (\d+)$/m);
+  assert.ok(sample, '缺少 Realm 状态查询计数');
+  return Number(sample[1]);
 }
 
 async function checkLetterQuest(courier, observer) {
@@ -240,8 +248,24 @@ try {
   assert.equal(accepted.peerSceneId, '1');
   assert.equal((await observeParty(a, 'grouped', '1')).peerName, 'SceneBeta');
 
-  await a('move',{dx:-2,dy:-2});
-  await b('state');
+  // 三个原生客户端都越过 5 秒校准周期。此时没有网页定时轮询或其他场景操作。
+  await Promise.all([a('state'), b('state'), witness('state')]);
+  await delay(5100);
+  const reads = await sceneStateReads();
+  const waiting = await witness('state', {waitForSceneChange:true});
+  assert.equal(waiting.self, witnessId);
+  assert.equal(await sceneStateReads(), reads + 1, '没有新事件的观察者仍须查询权威快照');
+  // 已选角后查询名册只会得到 Realm 阶段错误 3003，可区分它与前一操作的场景帧。
+  const checkNextReply = send => assert.rejects(() => send('list'), /3003/);
+  const moved = await a('move',{dx:-2,dy:-2});
+  const [seen] = await Promise.all([b('state',{waitForSceneChange:true}), checkNextReply(a)]);
+  await checkNextReply(b);
+  for (const snapshot of [moved, seen]) {
+    const actor = snapshot.members.find(member => member.id === alpha);
+    assert.deepEqual([actor?.x, actor?.y], [1, 0], '移动者和观察者均应收到本次确认的位置');
+  }
+  // 两个原生会话已分别处理下一条命令，前一步的串行校准也应结束。
+  assert.equal(await sceneStateReads(), reads + 3, '到期的移动和观察应各执行一次权威校准');
   const beforeLeave = b.wakeupCount();
   const across = await a('travel',{sceneId:2});
   assert.equal(across.adventure.sceneId, 2);

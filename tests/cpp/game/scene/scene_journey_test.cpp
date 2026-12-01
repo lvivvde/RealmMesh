@@ -29,6 +29,11 @@ protected:
     virtual bool dynamic_scene() const { return false; }
     virtual bool constrain_realm_output() const { return false; }
     virtual void stop_extra_scene() {}
+    void enable_realm_metrics() {
+        realm_metrics_port_ = test_support::unused_loopback_ports(1).front();
+        rewrite(realm_root_.path() / "services/realm.lua", "metrics_port = 0",
+                "metrics_port = " + std::to_string(realm_metrics_port_));
+    }
     void configure_dynamic_scene(
         const std::filesystem::path& root, const std::string& database) {
         rewrite(
@@ -112,12 +117,7 @@ protected:
                 realm_root_.path() / "common/discovery.lua",
                 "required = false",
                 "required = true");
-            realm_metrics_port_ =
-                test_support::unused_loopback_ports(1).front();
-            rewrite(
-                realm_root_.path() / "services/realm.lua",
-                "metrics_port = 0",
-                "metrics_port = " + std::to_string(realm_metrics_port_));
+            enable_realm_metrics();
         }
         if (constrain_realm_output())
             rewrite(
@@ -551,6 +551,10 @@ protected:
 class BrowserSceneJourneyTest : public SceneTransferJourneyTest {
 protected:
     std::pair<int, int> second_scene_entry() const override { return {0, 0}; }
+    void prepare_services(const std::string& database) override {
+        SceneTransferJourneyTest::prepare_services(database);
+        enable_realm_metrics();
+    }
 };
 TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
     const auto script = std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) /
@@ -559,6 +563,7 @@ TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
     const auto queue = std::to_string(ports_.queue);
     const auto gateway = std::to_string(ports_.gateway);
     const auto web = std::to_string(test_support::unused_loopback_ports(1).front());
+    const auto metrics = std::to_string(realm_metrics_port_);
     const auto database_uri = player_data().uri();
     const auto child = ::fork();
     ASSERT_GE(child, 0);
@@ -567,7 +572,7 @@ TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
         ::setenv("REALMMESH_DEMO_REGISTER_DB", database_.c_str(), 1);
         ::execl(REALMMESH_DEMO_NODE, REALMMESH_DEMO_NODE, script.c_str(),
                 REALMMESH_DEMO_BINARY, verify.c_str(), queue.c_str(),
-                gateway.c_str(), web.c_str(), static_cast<char*>(nullptr));
+                gateway.c_str(), web.c_str(), metrics.c_str(), static_cast<char*>(nullptr));
         ::_exit(127);
     }
     int status = 0;
