@@ -120,6 +120,7 @@ enum class Accessory { TrainingToken, StarChartRubbing };
     const bsoncxx::document::view& view) {
     // 徽记随训练首次增发；旧角色的历史训练不补发。
     const auto tokens = view["training_tokens"];
+    const auto packs = view["supply_packs"];
     const auto letter = view["expedition_letter_stage"];
     const auto stage = letter ? domain_counter(letter) : 0;
     if (stage > 2) throw PlayerDataError("database contains an invalid expedition letter stage");
@@ -132,6 +133,7 @@ enum class Accessory { TrainingToken, StarChartRubbing };
         .expedition_letter_stage = static_cast<std::uint32_t>(stage),
         .training_token_equipped = equipped_from(view["training_token_equipped"]),
         .star_chart_rubbing_equipped = equipped_from(view["star_chart_rubbing_equipped"]),
+        .supply_packs = packs ? domain_counter(packs) : 0,
     };
 }
 
@@ -912,6 +914,7 @@ public:
                                                 kvp("expedition_letter_stage", std::int64_t{0}),
                                                 kvp("training_token_equipped", false),
                                                 kvp("star_chart_rubbing_equipped", false),
+                                                kvp("supply_packs", std::int64_t{0}),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -1037,6 +1040,34 @@ public:
         const auto update = make_document(
             kvp("$set", fields.view()),
             kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+        return update_owned_character(owner.view(), filter.view(), update.view());
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> redeem_camp_supply(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        std::uint64_t target_count) {
+        if (target_count == 0 || target_count > std::numeric_limits<std::int64_t>::max()) {
+            return realm_character(account_id, realm_id, character_id);
+        }
+        using bsoncxx::builder::basic::make_array;
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        if (target_count == 1) {
+            filter.append(kvp("$or", make_array(
+                make_document(kvp("supply_packs", std::int64_t{0})),
+                make_document(kvp("supply_packs", make_document(kvp("$exists", false)))))));
+        } else {
+            filter.append(kvp("supply_packs", static_cast<std::int64_t>(target_count - 1)));
+        }
+        // 余额恰好两枚时，必须先摘下徽记才能兑换。
+        constexpr std::int64_t price = 2;
+        filter.append(kvp("training_tokens", make_document(kvp("$gte", price))),
+                      kvp("$nor", make_array(make_document(
+                          kvp("training_tokens", price), kvp("training_token_equipped", true)))));
+        const auto update = make_document(kvp("$inc", make_document(
+            kvp("training_tokens", -price), kvp("supply_packs", std::int64_t{1}),
+            kvp("revision", std::int64_t{1}))));
         return update_owned_character(owner.view(), filter.view(), update.view());
     }
 
@@ -1581,6 +1612,7 @@ public:
                                         kvp("expedition_letter_stage", std::int64_t{0}),
                                         kvp("training_token_equipped", false),
                                         kvp("star_chart_rubbing_equipped", false),
+                                        kvp("supply_packs", std::int64_t{0}),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1662,6 +1694,7 @@ public:
                 kvp("expedition_letter_stage", std::int64_t{0}),
                 kvp("training_token_equipped", false),
                 kvp("star_chart_rubbing_equipped", false),
+                kvp("supply_packs", std::int64_t{0}),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }
@@ -2011,6 +2044,12 @@ std::optional<RealmCharacter> MongoPlayerDataStore::set_star_chart_rubbing_equip
     bool equipped) {
     return impl_->set_accessory_equipped(account_id, realm_id, character_id,
                                          Accessory::StarChartRubbing, equipped);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::redeem_camp_supply(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    std::uint64_t target_count) {
+    return impl_->redeem_camp_supply(account_id, realm_id, character_id, target_count);
 }
 
 std::optional<TrainingWriteResult> MongoPlayerDataStore::record_training(

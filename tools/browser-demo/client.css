@@ -610,6 +610,18 @@ kbd {
   padding: 6px 9px;
   white-space: nowrap;
 }
+.npc.trainer { flex-wrap: wrap; }
+.supply-offer {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0 0;
+}
+.supply-terms span, .supply-terms small { display: block; }
+.supply-terms span { font-size: 12px; }
+.supply-terms small { color: var(--muted); font-size: 11px; }
 #letterQuest {
   margin-top: 15px;
   padding: 13px;
@@ -841,6 +853,18 @@ kbd {
   height: 45%;
   background: #c5b787;
   transform: rotate(45deg);
+}
+.camp-supply-pack {
+  width: 64%;
+  height: 51%;
+  border: 1px solid #a38a5e;
+  border-radius: 4px;
+  background:
+    linear-gradient(90deg, transparent 42%, #645035 43% 51%, #b99b64 52% 56%, transparent 57%),
+    linear-gradient(transparent 40%, #6b5537 41% 50%, #c1a16a 51% 55%, transparent 56%),
+    linear-gradient(140deg, #c5ac7f, #8c7653 75%);
+  transform: rotate(-6deg);
+  box-shadow: 0 2px 2px #14241bb0;
 }
 .camp-letter, .chart-rubbing {
   position: relative;

@@ -66,6 +66,8 @@ inline constexpr int edge_error_expedition_letter_unavailable = 3011;
 inline constexpr int edge_error_equipment_unavailable = 3012;
 /// 组队指令、对方角色或当前组队关系不满足要求。
 inline constexpr int edge_error_party_unavailable = 3013;
+/// 兑换位置、徽记余额或营地补给包的目标数量不符合要求。
+inline constexpr int edge_error_camp_supply_unavailable = 3014;
 
 [[nodiscard]] inline std::span<const std::byte> protobuf_bytes(
     std::string_view value) noexcept {

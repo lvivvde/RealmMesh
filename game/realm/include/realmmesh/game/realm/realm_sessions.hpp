@@ -115,6 +115,9 @@ private:
     struct LetterRequest {
         bool deliver;
     };
+    struct SupplyRequest {
+        std::uint64_t target_count;
+    };
     enum class Accessory { TrainingToken, StarChartRubbing };
     struct EquipmentRequest {
         Accessory item;
@@ -127,7 +130,7 @@ private:
     };
     using RequestBody = std::variant<
         ListRequest, CreateRequest, SelectRequest, TrainRequest, LetterRequest,
-        EquipmentRequest, PartyRequest>;
+        EquipmentRequest, SupplyRequest, PartyRequest>;
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;
@@ -155,7 +158,7 @@ private:
     struct PendingData {
         edge::EdgeConnectionId session;
         std::uint64_t account_id{0};
-        std::uint64_t equipment_character_id{0};
+        std::uint64_t selected_character_id{0};
         Request request;
     };
 

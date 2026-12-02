@@ -41,6 +41,8 @@ struct RealmConfig {
     bool expedition_letter_enabled{true};
     common::SceneLocation expedition_letter_guide{1, 1, 1};
     common::SceneLocation expedition_letter_keeper{2, 1, 2};
+    bool camp_supply_enabled{true};
+    common::SceneLocation camp_supply_trainer{1, 4, 2};
     struct ChatTarget {
         std::string instance_id{"chat-dev-01"};
         std::string server_identity{"chat-dev-01.chat.service"};

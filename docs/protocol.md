@@ -76,6 +76,8 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1416 | S2C | `PartyChanged`，使用 `PartyState` 载荷推送，`request_id = 0` |
 | 1417 | C2S | `SetStarChartRubbingEquipped` |
 | 1418 | S2C | `StarChartRubbingEquipmentResult` |
+| 1419 | C2S | `RedeemCampSupply` |
+| 1420 | S2C | `CampSupplyRedeemed` |
 | 1501 | C2S | `EnterScene`（已接线） |
 | 1502 | S2C | `SceneCommandResult` |
 | 1503 | C2S | `MoveInScene`（已接线） |
@@ -155,6 +157,9 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `ExpeditionLetterRequest{action}` | `ExpeditionLetterResult{character}` | 仅游戏中。1 为领取，2 为交付。Realm 要求角色已在目标 NPC 的分片内激活，且确认位置距其最多两格（曼哈顿距离）。 |
 | `SetTrainingTokenEquipped{equipped}` | `TrainingTokenEquipmentResult{character}` | 仅游戏中。显式传 `true` 穿戴训练徽记，传 `false` 摘下。穿戴要求当前角色至少持有一枚，重复设置同一状态仍返回当前摘要。 |
 | `SetStarChartRubbingEquipped{equipped}` | `StarChartRubbingEquipmentResult{character}` | 仅游戏中。显式传 `true` 佩戴已取得的拓片，传 `false` 摘下。重复设置返回当前角色摘要。 |
+| `RedeemCampSupply{target_count}` | `CampSupplyRedeemed{character}` | 在林教官处用两枚未佩戴的徽记兑换一个营地补给包。目标为本角色兑换后的补给包总数。 |
+
+`CharacterSummary.supply_packs`（字段 9，uint64）记录已持有的补给包数量，旧角色缺省为零。首次兑换传 1，此后每次传上一次确认数量加 1。在可兑换的位置重发已完成的当前目标，会返回当前角色摘要。跳过、回退或传 0 会被拒绝。遇到 `3010` 且写入结果不确定时，可携原目标重试。
 
 `PartyCommand` 仅在选角后受理。双方先各发一次 `GET` 读取当前状态并订阅推送。`INVITE` 只携带非零的 `target_character_id`，目标须为本 Realm 上另一名已订阅、未参与邀请或队伍的在线角色。受邀者可 `ACCEPT` 或 `DECLINE`，邀请者可 `CANCEL`，成队后任一方可 `LEAVE`。这四种操作只携带当前非零的 `relation_id`。`GET` 不带目标或关系号。编号在线格式中为 uint64。
 
@@ -191,6 +196,7 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `3011` | 送信动作无效、角色尚未携信就要求交付，或角色没有可用于与目标 NPC 交互的确认位置 |
 | `3012` | 穿戴请求缺少目标状态，或角色尚未获得指定饰品 |
 | `3013` | 组队动作或字段无效、目标当前无法组队、关系号已过期，或当前角色无权执行该动作 |
+| `3014` | 无可用的补给兑换点、位置未确认或距教官过远、可用徽记不足，或兑换目标无效 |
 | `429` | 本会话排队请求过多或 Realm 数据访问满载，带 `retry_after_seconds`，请求未执行 |
 
 同一账号在一个 Realm 内至多一个 Realm Session。新会话兑换成功后，Realm 向旧会话推送

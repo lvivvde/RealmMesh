@@ -45,25 +45,27 @@ def replace_config(path, replacements):
     path.write_text(source)
 
 
-def expedition_letter_config(catalog_path):
+def npc_config(catalog_path):
     try:
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-        positions = []
-        for role in ("guide", "keeper"):
+
+        def position(role):
             matches = [npc for npc in catalog["npcs"] if npc["id"] == role]
             if not matches:
-                continue
+                return None
             if len(matches) > 1:
-                raise ValueError(f"需要唯一的送信 NPC {role}")
+                raise ValueError(f"需要唯一的 NPC {role}")
             shard, x, y = (matches[0][key] for key in ("sceneId", "x", "y"))
             if not all(type(value) is int for value in (shard, x, y)):
                 raise ValueError(f"{role} 的分片与坐标必须是整数")
             if shard not in (1, 2) or not (0 <= x <= 10000 and 0 <= y <= 10000):
                 raise ValueError(f"{role} 的分片或坐标越界")
-            positions.append(f"{role} = {{ shard_id = {shard}, x = {x}, y = {y} }}")
-        if len(positions) < 2:
-            return "expedition_letter = { enabled = false },"
-        return "expedition_letter = { " + ", ".join(positions) + " },"
+            return f"{role} = {{ shard_id = {shard}, x = {x}, y = {y} }}"
+
+        guide, keeper, trainer = (position(role) for role in ("guide", "keeper", "trainer"))
+        letter = f"{guide}, {keeper}" if guide and keeper else "enabled = false"
+        supply = trainer or "enabled = false"
+        return f"expedition_letter = {{ {letter} }},\n        camp_supply = {{ {supply} }},"
     except (ValueError, KeyError, TypeError) as error:
         raise RuntimeError(f"场景目录 {catalog_path} 配置无效：{error}") from error
 
@@ -81,7 +83,7 @@ def configure(directory, ports, database, catalog_path):
                                "metrics_port = 9105": f"metrics_port = {ports['queue_metrics']}",
                                ":2379": f":{ports['etcd']}"},
         "services/realm.lua": {
-            "    realm = {": "    realm = {\n        " + expedition_letter_config(catalog_path),
+            "    realm = {": "    realm = {\n        " + npc_config(catalog_path),
             "scene = {\n            enabled = false": "scene = {\n            enabled = true",
             "port = 7200": f"port = {ports['scene']}",
             "targets = {},": ('targets = { { shard_id = 2, host = "127.0.0.1", '

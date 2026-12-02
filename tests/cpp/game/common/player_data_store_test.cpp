@@ -663,6 +663,66 @@ TEST_F(PlayerDataStoreTest, ExpeditionLetterAdvancesOncePerOwnedCharacter) {
     EXPECT_EQ(scout->expedition_letter_stage, 0U);
 }
 
+TEST_F(PlayerDataStoreTest, RedeemsCampSuppliesOnceAndKeepsTheEquippedToken) {
+    provision_player(42, "supplier");
+    auto store = open_store();
+    auto other = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    store.provision_character({7002, 42, 1, "Scout"});
+    // 旧角色已经持有六枚徽记，但还没有补给包字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},"
+        "{$set:{training_tokens:NumberLong(6)},$unset:{supply_packs:1}})"));
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, true));
+    EXPECT_FALSE(store.redeem_camp_supply(43, 1, 7001, 1));
+    EXPECT_FALSE(store.redeem_camp_supply(42, 2, 7001, 1));
+    const auto skipped = store.redeem_camp_supply(42, 1, 7001, 2);
+    ASSERT_TRUE(skipped);
+    EXPECT_EQ(skipped->supply_packs, 0U);
+    EXPECT_EQ(skipped->training_tokens, 6U);
+
+    auto duplicate = std::async(std::launch::async, [&] {
+        return other.redeem_camp_supply(42, 1, 7001, 1);
+    });
+    const auto first = store.redeem_camp_supply(42, 1, 7001, 1);
+    const auto replay = duplicate.get();
+    ASSERT_TRUE(first && replay);
+    for (const auto* character : {&*first, &*replay}) {
+        EXPECT_EQ(character->training_tokens, 4U);
+        EXPECT_EQ(character->supply_packs, 1U);
+        EXPECT_TRUE(character->training_token_equipped);
+    }
+    const auto second = store.redeem_camp_supply(42, 1, 7001, 2);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->supply_packs, 2U);
+    EXPECT_EQ(second->training_tokens, 2U);
+    const auto reserved = store.redeem_camp_supply(42, 1, 7001, 3);
+    ASSERT_TRUE(reserved);
+    EXPECT_EQ(reserved->supply_packs, 2U);
+    EXPECT_EQ(reserved->training_tokens, 2U);
+    EXPECT_TRUE(reserved->training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "4");
+
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, false));
+    const auto third = store.redeem_camp_supply(42, 1, 7001, 3);
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->training_tokens, 0U);
+    EXPECT_EQ(third->supply_packs, 3U);
+    for (const auto target : {0U, 1U, 3U, 4U}) {
+        const auto state = other.redeem_camp_supply(42, 1, 7001, target);
+        ASSERT_TRUE(state);
+        EXPECT_EQ(state->training_tokens, 0U);
+        EXPECT_EQ(state->supply_packs, 3U);
+    }
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+    const auto selected = open_store().choose_character(42, 1, 7001);
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->supply_packs, 3U);
+    const auto scout = other.realm_character(42, 1, 7002);
+    ASSERT_TRUE(scout);
+    EXPECT_EQ(scout->supply_packs, 0U);
+}
+
 TEST_F(PlayerDataStoreTest, EquipsOwnedTrainingTokenAndPublishesCommittedState) {
     provision_player(42, "player");
     auto store = open_store();

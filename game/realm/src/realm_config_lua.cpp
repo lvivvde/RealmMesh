@@ -5,6 +5,7 @@
 #include <sol/sol.hpp>
 
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,11 +24,27 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
-[[nodiscard]] common::SceneLocation letter_location(
-    const sol::table& options, const char* npc, common::SceneLocation fallback) {
+[[nodiscard]] std::optional<sol::table> npc_options(
+    const sol::table& realm, const char* feature, bool& enabled) {
+    const auto section = realm.raw_get<sol::object>(feature);
+    if (section == sol::lua_nil) return std::nullopt;
+    const auto path = std::string{"realm."} + feature;
+    if (!section.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
+    const auto options = section.as<sol::table>();
+    const auto flag = options.raw_get<sol::object>("enabled");
+    if (flag != sol::lua_nil) {
+        if (flag.get_type() != sol::type::boolean)
+            throw std::invalid_argument(path + ".enabled must be boolean");
+        enabled = flag.as<bool>();
+    }
+    return options;
+}
+
+[[nodiscard]] common::SceneLocation npc_location(
+    const sol::table& options, const char* feature, const char* npc, common::SceneLocation fallback) {
     const auto value = options.raw_get<sol::object>(npc);
     if (value == sol::lua_nil) return fallback;
-    const auto path = std::string{"realm.expedition_letter."} + npc;
+    const auto path = std::string{"realm."} + feature + "." + npc;
     if (!value.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
     const auto fields = value.as<sol::table>();
     const auto integer = [&](const char* field, lua_Integer low, lua_Integer high) {
@@ -78,19 +95,15 @@ RealmConfig parse_realm_config(const sol::table& root) {
             static_cast<std::size_t>(config.retry_after.count())))};
     config.max_events_per_frame = optional_positive(
         root, "max_events_per_frame", config.max_events_per_frame);
-    const auto letter = table.raw_get<sol::object>("expedition_letter");
-    if (letter != sol::lua_nil) {
-        if (!letter.is<sol::table>())
-            throw std::invalid_argument("realm.expedition_letter must be a table");
-        const auto options = letter.as<sol::table>();
-        const auto enabled = options.raw_get<sol::object>("enabled");
-        if (enabled != sol::lua_nil) {
-            if (enabled.get_type() != sol::type::boolean)
-                throw std::invalid_argument("realm.expedition_letter.enabled must be boolean");
-            config.expedition_letter_enabled = enabled.as<bool>();
-        }
-        config.expedition_letter_guide = letter_location(options, "guide", config.expedition_letter_guide);
-        config.expedition_letter_keeper = letter_location(options, "keeper", config.expedition_letter_keeper);
+    if (const auto letter = npc_options(table, "expedition_letter", config.expedition_letter_enabled)) {
+        config.expedition_letter_guide = npc_location(
+            *letter, "expedition_letter", "guide", config.expedition_letter_guide);
+        config.expedition_letter_keeper = npc_location(
+            *letter, "expedition_letter", "keeper", config.expedition_letter_keeper);
+    }
+    if (const auto supply = npc_options(table, "camp_supply", config.camp_supply_enabled)) {
+        config.camp_supply_trainer = npc_location(
+            *supply, "camp_supply", "trainer", config.camp_supply_trainer);
     }
     const sol::object scene = table.raw_get<sol::object>("scene");
     if (scene != sol::lua_nil) {

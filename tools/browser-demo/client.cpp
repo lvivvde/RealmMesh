@@ -33,6 +33,7 @@ std::string realm_error(client::RealmCallStatus status, int code) {
     case edge_error_character_not_owned: return "此账号无法选择这个角色";
     case edge_error_realm_data_unavailable: return "角色数据暂时不可用，请稍后重试";
     case edge_error_expedition_letter_unavailable: return "请确认任务阶段，并走到对应的任务 NPC 身边";
+    case edge_error_camp_supply_unavailable: return "请在林教官身边使用两枚未佩戴的训练徽记，并确认当前补给包数量";
     case edge_error_party_unavailable: return "组队状态已变更或对方暂时无法组队，请查看当前队伍";
     case edge_error_equipment_unavailable: return "请先通过训练获得训练徽记";
     case edge_error_max_level: return "你已达到最高等级，可以继续探索场景";
@@ -57,9 +58,14 @@ Json render_character(const client::RealmCharacterView& character) {
     } else if (character.expedition_letter_stage == 2) {
         inventory.push_back({{"id", "star_chart_rubbing"}, {"name", "星图拓片"}, {"quantity", 1}});
     }
+    if (character.supply_packs != 0) {
+        inventory.push_back({{"id", "camp_supply_pack"}, {"name", "营地补给包"},
+                             {"quantity", character.supply_packs}});
+    }
     return {{"id", std::to_string(character.character_id)}, {"name", character.name},
             {"level", character.level}, {"exp", character.exp},
             {"expeditionLetterStage", character.expedition_letter_stage},
+            {"supplyPacks", std::to_string(character.supply_packs)},
             {"trainingTokenEquipped", character.training_token_equipped},
             {"starChartRubbingEquipped", character.star_chart_rubbing_equipped},
             {"inventory", std::move(inventory)}};
@@ -313,6 +319,22 @@ int main(int argc, char** argv) {
                     selected->character = result;
                     out["dialogue"] = std::string(wear ? "已佩戴" : "已摘下") +
                                       (rubbing ? "星图拓片。" : "训练徽记。");
+                } else if (op == "redeemSupply") {
+                    const auto target = req.find("targetCount");
+                    if (target == req.end() || !target->is_string())
+                        throw std::runtime_error("请指定兑换后的补给包总数");
+                    const auto count = positive_id(target->get<std::string>());
+                    auto reply = session->redeem_camp_supply(count, deadline);
+                    if (reply.status == client::RealmCallStatus::Rejected) {
+                        std::cout << Json{{"error", realm_error(reply.status, reply.error_code)},
+                                          {"realmErrorCode", reply.error_code}}.dump() << std::endl;
+                        continue;
+                    }
+                    const auto result = checked(std::move(reply));
+                    if (result.character_id != selected->character.character_id || result.supply_packs != count)
+                        throw std::runtime_error("补给包兑换回包与目标不符，请重新登录查看背包");
+                    selected->character = result;
+                    out["dialogue"] = "营地补给包已入账，当前持有 " + std::to_string(count) + " 个。";
                 } else if (op == "quest") {
                     const auto action = req.at("action").get<std::string>();
                     if (action != "accept" && action != "deliver")

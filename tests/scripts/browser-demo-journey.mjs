@@ -136,6 +136,43 @@ async function sceneStateReads() {
   return Number(sample[1]);
 }
 
+async function checkSupplyExchange(customer, other) {
+  const train = () => customer('interact', {npcId:'trainer'});
+  const redeem = targetCount => customer('redeemSupply', {targetCount});
+  const otherBefore = (await other('state')).character;
+  await customer('move', {dx:2, dy:2});
+  await train();
+  await train();
+  const equipped = (await customer('equipment', {equipped:true})).character;
+  await assert.rejects(() => redeem('1'), /补给|徽记|兑换/);
+  assert.deepEqual((await customer('state')).character, equipped, '兑换必须留住佩戴中的徽记');
+  const funded = (await train()).character;
+  await customer('travel', {sceneId:2});
+  await assert.rejects(() => redeem('1'), /林教官|靠近|营地|兑换/);
+  await customer('travel', {sceneId:1});
+  await assert.rejects(() => customer('redeemSupply', {targetCount:'1', x:4, y:2}), /林教官|靠近|兑换/);
+  assert.deepEqual((await customer('state')).character, funded, '换场或伪造坐标都不能扣除徽记');
+  await customer('move', {dx:2, dy:2});
+  const first = (await redeem('1')).character;
+  const quantity = (role, id) => role.inventory.find(item => item.id === id)?.quantity;
+  assert.equal(first.supplyPacks, '1');
+  assert.equal(quantity(first, 'camp_supply_pack'), 1);
+  assert.equal(quantity(first, 'training_token'), 1);
+  assert.equal(first.trainingTokenEquipped, true);
+  assert.deepEqual((await redeem('1')).character, first, '重放同一目标只返回已确认的兑换结果');
+  await train();
+  const ready = (await train()).character;
+  await assert.rejects(() => redeem('3'), /补给|目标|兑换/);
+  assert.deepEqual((await customer('state')).character, ready);
+  const second = (await redeem('2')).character;
+  assert.equal(second.supplyPacks, '2');
+  assert.equal(second.inventory.filter(item => item.id === 'camp_supply_pack').length, 1);
+  assert.equal(quantity(second, 'camp_supply_pack'), 2);
+  assert.equal(quantity(second, 'training_token'), 1);
+  assert.deepEqual((await other('state')).character, otherBefore, '兑换只改变当前角色的背包');
+  return second;
+}
+
 async function checkLetterQuest(courier, observer) {
   const account = {account:'camp_courier', password:'courier-password'};
   const before = (await observer('state')).character;
@@ -392,7 +429,13 @@ try {
   assert.equal((await observeParty(b, 'solo')).relationId, '0');
   await assert.rejects(() => b('meetParty', toAlpha), /队伍|组队|队友|会合/);
   assert.equal((await b('state')).adventure.sceneId, 1);
+  const supplied = await checkSupplyExchange(witness, b);
   await witness.disconnect();
+  const customerAgain = await connect();
+  const {characters} = await customerAgain('login', witnessAccount);
+  assert.deepEqual(characters.find(character => character.id === witnessId), supplied);
+  assert.deepEqual((await customerAgain('select', {id:witnessId})).character, supplied);
+  await customerAgain.disconnect();
   const returning = await connect();
   const roster = await returning('login',registration);
   const saved = roster.characters.find(character => character.id === alpha);
@@ -600,12 +643,13 @@ async function runBrowserJourney() {
     await registrationPage.getByRole('button',{name:'登录营地'}).click();
     await registrationPage.getByRole('heading',{name:'选择出行角色'}).waitFor();
     await registrationPage.close();
-    const joinPage = async (account, password, name) => {
+    const joinPage = async (account, password, name, initScript) => {
       const page = await browser.newPage({viewport:{width:1000,height:900}});
+      if (initScript) await page.addInitScript(initScript);
       const errors = [];
       page.on('pageerror', err => errors.push(err.message));
       let latest;
-      const steps=[], meetings=[];
+      const steps=[], meetings=[], supplyTargets=[];
       const reads = {ordinary:0, hinted:0, rankChanges:0};
       page.on('websocket', socket => {
         let receivedHint = false;
@@ -620,6 +664,7 @@ async function runBrowserJourney() {
           } else if (action.op === 'state') reads.ordinary++;
           if(action.op==='move')steps.push(action);
           if(action.op==='meetParty')meetings.push(action);
+          if(action.op==='redeemSupply')supplyTargets.push(action.targetCount);
         });
         socket.on('framereceived', frame => {
           const value = JSON.parse(frame.payload.toString());
@@ -634,7 +679,7 @@ async function runBrowserJourney() {
       await page.getByRole('button', {name:'登录营地'}).click();
       await page.getByRole('button', {name}).click();
       await page.locator('#world').waitFor({state:'visible'});
-      return {page, state:()=>latest, errors, steps, reads, meetings};
+      return {page, state:()=>latest, errors, steps, reads, meetings, supplyTargets};
     };
     const a = await joinPage('camp_guest', 'camp-password', 'SceneAlpha');
     await a.page.getByRole('button',{name:'物品栏'}).click();
@@ -763,12 +808,24 @@ async function runBrowserJourney() {
     await a.page.getByRole('button',{name:'佩戴徽记',exact:true}).click();
     await a.page.locator('#equippedAccessory').filter({hasText:'训练徽记'}).waitFor();
     await row.locator('.rank-accessory').waitFor();
+    const redeemSupply = a.page.getByRole('button', {name:'兑换补给包', exact:true});
+    assert.equal(await redeemSupply.isDisabled(), true, '两枚徽记中有一枚已佩戴，无法兑换');
     await a.page.getByRole('button',{name:'摘下徽记',exact:true}).click();
     await a.page.locator('#equippedAccessory').filter({hasText:'空'}).waitFor();
     await row.locator('.rank-accessory').waitFor({state:'detached'});
     assert.ok(await row.isVisible());
     assert.ok(b.reads.rankChanges > 0, '观察窗口应收到排行提醒并显示最新饰品');
     assert.equal(await badge.locator('.item-quantity').innerText(),'×2');
+    await a.page.keyboard.press('Escape');
+    await redeemSupply.click();
+    await waitUntil(() => a.state().character.supplyPacks === '1');
+    assert.equal(await redeemSupply.isDisabled(), true, '已用完两枚徽记');
+    await a.page.getByRole('button',{name:'物品栏'}).click();
+    const pack = a.page.locator('#slots button[data-item-id="camp_supply_pack"]');
+    await pack.click();
+    await a.page.locator('#bagDetail').filter({hasText:'营地补给包'}).waitFor();
+    assert.equal(await pack.locator('.item-quantity').innerText(), '×1');
+    assert.equal(await badge.count(), 0);
     await a.page.keyboard.press('Escape');
     await a.page.getByRole('button',{name:'排行榜'}).click();
     await a.page.locator('#ranks .mine').filter({hasText:'SceneAlpha'}).waitFor();
@@ -778,7 +835,9 @@ async function runBrowserJourney() {
     await a.page.locator('#world').waitFor({state:'visible'});
     assert.ok(a.state().character.exp>oldExp);
     await a.page.getByRole('button',{name:'物品栏'}).click();
-    await badge.locator('.item-quantity').filter({hasText:'×2'}).waitFor();
+    await pack.locator('.item-quantity').filter({hasText:'×1'}).waitFor();
+    assert.equal(await badge.count(), 0, '重新选角后不会恢复已用于兑换的徽记');
+    assert.equal(b.state().character.inventory.some(item => item.id === 'camp_supply_pack'), false);
     assert.deepEqual(a.errors,[]);
     const courier = await joinPage('camp_courier', 'courier-password', 'CampCourier');
     const accessory = courier.page.locator('#equippedAccessory');
@@ -805,5 +864,65 @@ async function runBrowserJourney() {
     assert.equal(await rubbing.locator('.item-quantity').innerText(), '×1');
     assert.deepEqual(courier.errors,[]);
     await checkHintBudget(browser, a.state());
+    await Promise.all([a.page.close(), b.page.close(), courier.page.close()]);
+    await checkUncertainSupply(joinPage, waitUntil);
   } finally { await browser.close(); }
+}
+
+async function checkUncertainSupply(joinPage, waitUntil) {
+  const customer = await joinPage('party_witness', 'witness-password', 'PartyWitness', () => {
+    // 保留真实连接与服务端提交，仅将第一份成功回包在交给页面前替换为 3010。
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        const replaceConfirmation = event => {
+          const packet = JSON.parse(event.data);
+          if (!packet.dialogue?.startsWith('营地补给包已入账')) return;
+          this.removeEventListener('message', replaceConfirmation);
+          event.stopImmediatePropagation();
+          this.dispatchEvent(new MessageEvent('message', {data:JSON.stringify({
+            error:'角色数据暂时不可用，请稍后重试', realmErrorCode:3010
+          })}));
+        };
+        this.addEventListener('message', replaceConfirmation);
+      }
+    };
+  });
+  const {page} = customer;
+  const train = async () => {
+    const before = customer.state().character.exp;
+    await page.getByRole('button', {name:/林教官 · (前往|训练)/}).click();
+    await waitUntil(() => customer.state().character.exp > before);
+  };
+  const redeem = page.getByRole('button', {name:'兑换补给包', exact:true});
+  const status = page.locator('#supplyAvailability');
+  assert.equal(customer.state().character.supplyPacks, '2');
+  await train();
+  await train();
+  await redeem.click();
+  await page.locator('#feedback').filter({hasText:'角色数据暂时不可用'}).waitFor();
+  await train();
+  await status.filter({hasText:'点击重试'}).waitFor();
+  assert.equal(customer.state().character.inventory.find(item => item.id === 'training_token').quantity, 2);
+  assert.equal(await redeem.isEnabled(), true, '留出已佩戴的徽记后只剩一枚，仍可重试原兑换');
+  await page.getByRole('button', {name:'地图'}).click();
+  const map = page.locator('#map');
+  await map.getByRole('button', {name:'传送至星落遗迹'}).click();
+  await map.waitFor({state:'hidden'});
+  await page.getByRole('button', {name:'地图'}).click();
+  await map.getByRole('button', {name:'传送至松风营地'}).click();
+  await map.waitFor({state:'hidden'});
+  await status.filter({hasText:'回到林教官身边可重试'}).waitFor();
+  assert.equal(await redeem.isDisabled(), true);
+  await train();
+  await status.filter({hasText:'点击重试'}).waitFor();
+  await redeem.click();
+  await status.filter({hasText:'可兑换徽记 2 枚'}).waitFor();
+  assert.deepEqual(customer.supplyTargets, ['3', '3'], '重试沿用原目标，不能用新训练的徽记再换一份');
+  assert.equal(customer.state().character.trainingTokenEquipped, true);
+  await page.getByRole('button', {name:'物品栏'}).click();
+  for (const id of ['camp_supply_pack', 'training_token']) {
+    assert.equal(await page.locator(`#slots button[data-item-id="${id}"] .item-quantity`).innerText(), '×3');
+  }
+  assert.deepEqual(customer.errors, []);
 }

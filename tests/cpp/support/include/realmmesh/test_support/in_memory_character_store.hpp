@@ -155,7 +155,7 @@ public:
     [[nodiscard]] std::optional<RealmCharacter> set_training_token_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool equipped) override {
-        return update_accessory(account_id, realm_id, character_id,
+        return update_owned_character(account_id, realm_id, character_id,
             [equipped](RealmCharacter& character) {
                 if (equipped && character.training_tokens == 0) return;
                 character.training_token_equipped = equipped;
@@ -166,11 +166,24 @@ public:
     [[nodiscard]] std::optional<RealmCharacter> set_star_chart_rubbing_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool equipped) override {
-        return update_accessory(account_id, realm_id, character_id,
+        return update_owned_character(account_id, realm_id, character_id,
             [equipped](RealmCharacter& character) {
                 if (equipped && character.expedition_letter_stage != 2) return;
                 character.star_chart_rubbing_equipped = equipped;
                 if (equipped) character.training_token_equipped = false;
+            });
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> redeem_camp_supply(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        std::uint64_t target_count) override {
+        return update_owned_character(account_id, realm_id, character_id,
+            [target_count](RealmCharacter& character) {
+                const auto required = character.training_token_equipped ? 3U : 2U;
+                if (target_count == 0 || target_count - 1 != character.supply_packs ||
+                    character.training_tokens < required) return;
+                character.training_tokens -= 2;
+                character.supply_packs = target_count;
             });
     }
 
@@ -197,7 +210,7 @@ public:
 
 private:
     template <typename Update>
-    std::optional<RealmCharacter> update_accessory(
+    std::optional<RealmCharacter> update_owned_character(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         Update update) {
         std::unique_lock lock(mutex_);
