@@ -119,6 +119,17 @@ protected:
                             state, *common::scene_request_id(event.payload))));
                         continue;
                     }
+                    if (common::decode_redeem_camp_supply(event.payload)) {
+                        common::CampSupplyRedeemed result;
+                        auto* character = result.mutable_character();
+                        character->set_character_id(42);
+                        character->set_training_tokens(1);
+                        character->set_training_token_equipped(true);
+                        character->set_supply_packs(1);
+                        static_cast<void>(server_->send(event.session_id, common::encode(
+                            result, *common::realm_request_id(event.payload))));
+                        continue;
+                    }
                     if (const auto request = common::decode_set_star_chart_rubbing_equipped(event.payload)) {
                         EXPECT_TRUE(request->has_equipped());
                         common::StarChartRubbingEquipmentResult result;
@@ -216,6 +227,17 @@ protected:
     std::atomic_int state_reads_{0};
     std::jthread server_thread_;
 };
+TEST_F(SceneSessionTest, CampSupplyRequiresConfirmationOfRequestedTotal) {
+    auto session = connect();
+    ASSERT_TRUE(session);
+    const auto first = session->redeem_camp_supply(1, Clock::now() + 2s);
+    ASSERT_TRUE(first.ok());
+    EXPECT_EQ(first.value.supply_packs, 1U);
+    EXPECT_EQ(first.value.training_tokens, 1U);
+    EXPECT_TRUE(first.value.training_token_equipped);
+    EXPECT_EQ(session->redeem_camp_supply(2, Clock::now() + 2s).status, RealmCallStatus::Malformed);
+}
+
 TEST_F(SceneSessionTest, RubbingEquipmentRequiresConfirmedOwnedExclusiveSlot) {
     auto session = connect();
     ASSERT_TRUE(session);

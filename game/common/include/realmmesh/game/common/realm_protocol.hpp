@@ -27,13 +27,15 @@ using SetTrainingTokenEquipped = ::realmmesh::protocol::realm::v1::SetTrainingTo
 using TrainingTokenEquipmentResult = ::realmmesh::protocol::realm::v1::TrainingTokenEquipmentResult;
 using SetStarChartRubbingEquipped = ::realmmesh::protocol::realm::v1::SetStarChartRubbingEquipped;
 using StarChartRubbingEquipmentResult = ::realmmesh::protocol::realm::v1::StarChartRubbingEquipmentResult;
+using RedeemCampSupply = ::realmmesh::protocol::realm::v1::RedeemCampSupply;
+using CampSupplyRedeemed = ::realmmesh::protocol::realm::v1::CampSupplyRedeemed;
 using PartyCommand = ::realmmesh::protocol::realm::v1::PartyCommand;
 using PartyState = ::realmmesh::protocol::realm::v1::PartyState;
 using RealmSessionDisplaced =
     ::realmmesh::protocol::realm::v1::RealmSessionDisplaced;
 using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 
-/// 只认领 1401-1418。Edge 编号（含 1999）交给 edge_message_id。
+/// 只认领 1401-1420。Edge 编号（含 1999）交给 edge_message_id。
 [[nodiscard]] std::optional<RealmMessageId> realm_message_id(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<std::uint64_t> realm_request_id(
@@ -67,6 +69,10 @@ using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
     const SetStarChartRubbingEquipped& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::vector<std::byte> encode(
     const StarChartRubbingEquipmentResult& message, std::uint64_t request_id = 0);
+[[nodiscard]] std::vector<std::byte> encode(
+    const RedeemCampSupply& message, std::uint64_t request_id = 0);
+[[nodiscard]] std::vector<std::byte> encode(
+    const CampSupplyRedeemed& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::vector<std::byte> encode(
     const PartyCommand& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::vector<std::byte> encode(
@@ -102,6 +108,10 @@ using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 [[nodiscard]] std::optional<SetStarChartRubbingEquipped> decode_set_star_chart_rubbing_equipped(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<StarChartRubbingEquipmentResult> decode_star_chart_rubbing_equipment_result(
+    std::span<const std::byte> payload);
+[[nodiscard]] std::optional<RedeemCampSupply> decode_redeem_camp_supply(
+    std::span<const std::byte> payload);
+[[nodiscard]] std::optional<CampSupplyRedeemed> decode_camp_supply_redeemed(
     std::span<const std::byte> payload);
 [[nodiscard]] std::optional<PartyCommand> decode_party_command(
     std::span<const std::byte> payload);

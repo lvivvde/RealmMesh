@@ -625,6 +625,46 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     EXPECT_EQ(for_session(first).size(), 3U);
 }
 
+TEST_F(RealmSessionsTest, ReplacementSelectWaitsForTrainingRewardAndSequence) {
+    RealmConfig config;
+    config.data_workers = 2;
+    auto& realm = sessions(config);
+    const auto character_id = enter_game(first);
+
+    common::Train train;
+    train.set_seq(1);
+    store_.pause_next_call();
+    request(first, train, 3);
+    if (!store_.wait_for_paused_call(5s)) {
+        store_.open_gate();
+        FAIL() << "training write did not enter the store";
+    }
+
+    realm.enter(second, account);
+    common::SelectCharacter select;
+    select.set_character_id(character_id);
+    request(second, select, 1);
+    // 让另一账号的读取在空闲 worker 上执行完，确认同角色选角在等旧写。
+    const EdgeConnectionId peer{3};
+    realm.enter(peer, 43);
+    request(peer, common::ListCharacters{}, 1);
+    const auto peer_list = common::decode_character_list(reply(peer));
+    const bool selected_early = !for_session(second).empty();
+    store_.open_gate();
+    ASSERT_TRUE(peer_list);
+    EXPECT_FALSE(selected_early);
+
+    const auto selected = common::decode_character_selected(reply(second));
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->training_seq(), 1U);
+    EXPECT_EQ(selected->character().training_tokens(), 1U);
+    request(second, train, 2);
+    const auto replay = common::decode_train_result(reply(second, 2));
+    ASSERT_TRUE(replay);
+    EXPECT_TRUE(replay->replayed());
+    EXPECT_EQ(replay->training_tokens(), 1U);
+}
+
 TEST_F(RealmSessionsTest, ReplacementSelectSeesPriorEquipmentWriteAndReportsItToParty) {
     RealmConfig config;
     config.data_workers = 2;

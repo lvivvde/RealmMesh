@@ -63,6 +63,7 @@ struct RealmCharacter final {
     std::uint32_t expedition_letter_stage{0};
     bool training_token_equipped{false};
     bool star_chart_rubbing_equipped{false};
+    std::uint64_t supply_packs{0};
 };
 
 /// Realm 经验榜的公开条目。同经验共享名次，下一名按已占席位计算。
@@ -145,6 +146,11 @@ public:
     [[nodiscard]] virtual std::optional<RealmCharacter> set_star_chart_rubbing_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool equipped) = 0;
+    /// 每个补给包消耗两枚未佩戴的徽记。目标数量须等于已有数量加一。
+    /// 重试、越序或余额不足返回当前状态；角色归属不匹配返回 nullopt。
+    [[nodiscard]] virtual std::optional<RealmCharacter> redeem_camp_supply(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        std::uint64_t target_count) = 0;
     [[nodiscard]] virtual std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) = 0;
 };
@@ -241,6 +247,9 @@ public:
     [[nodiscard]] std::optional<RealmCharacter> set_star_chart_rubbing_equipped(
         std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
         bool equipped) override;
+    [[nodiscard]] std::optional<RealmCharacter> redeem_camp_supply(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        std::uint64_t target_count) override;
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) override;
 

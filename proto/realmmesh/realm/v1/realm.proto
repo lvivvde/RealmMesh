@@ -35,6 +35,8 @@ enum MessageId {
   MESSAGE_ID_S2C_PARTY_CHANGED = 1416;
   MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED = 1417;
   MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT = 1418;
+  MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY = 1419;
+  MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED = 1420;
 }
 
 message CharacterSummary {
@@ -50,6 +52,8 @@ message CharacterSummary {
   bool training_token_equipped = 7;
   // 星图拓片和训练徽记共用一个饰品槽。旧角色摘要缺省为未佩戴拓片。
   bool star_chart_rubbing_equipped = 8;
+  // 角色已兑换的营地补给包数量。旧角色缺省为 0。
+  uint64 supply_packs = 9;
 }
 
 message ListCharacters {}
@@ -123,6 +127,15 @@ message SetStarChartRubbingEquipped {
 }
 
 message StarChartRubbingEquipmentResult {
+  CharacterSummary character = 1;
+}
+
+message RedeemCampSupply {
+  // 本次兑换后的目标数量，首包为 1，重试时沿用同一目标。
+  uint64 target_count = 1;
+}
+
+message CampSupplyRedeemed {
   CharacterSummary character = 1;
 }
 

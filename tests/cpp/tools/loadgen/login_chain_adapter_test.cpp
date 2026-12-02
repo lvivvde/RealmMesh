@@ -41,6 +41,10 @@ public:
         bool, client::TimePoint) override {
         return {};
     }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> redeem_camp_supply(
+        std::uint64_t, client::TimePoint) override {
+        return {};
+    }
     [[nodiscard]] client::RealmReply<client::RealmCharacterView> set_training_token_equipped(
         bool, client::TimePoint) override {
         return {};

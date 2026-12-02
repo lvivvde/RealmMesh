@@ -629,6 +629,62 @@ TEST_F(SceneTransferJourneyTest, ExpeditionLetterChecksBothNpcsAndReturnsOnePers
     EXPECT_EQ(selected_again.value.character.expedition_letter_stage, 2U);
 }
 
+TEST_F(SceneTransferJourneyTest, CampSupplyRequiresTrainerAndCommitsEachTargetOnce) {
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_NE(player, nullptr);
+    const auto redeem = [&](std::uint64_t target) { return player->redeem_camp_supply(target, soon()); };
+    constexpr auto denied = common::edge_error_camp_supply_unavailable;
+    ASSERT_TRUE(player->train(1, soon()).ok());
+    ASSERT_TRUE(player->train(2, soon()).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 尚未进入 Scene。
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    ASSERT_TRUE(scene_move(*player, 2, 2, 1).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 距教官 (4,2) 三格。
+    ASSERT_TRUE(scene_move(*player, 3, 2, 2).ok());
+    EXPECT_EQ(redeem(0).error_code, denied);
+    EXPECT_EQ(redeem(2).error_code, denied);  // 余额足够，也不能跳过目标数量 1。
+    ASSERT_TRUE(player->set_training_token_equipped(true, soon()).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 两枚中有一枚正在佩戴。
+    ASSERT_TRUE(player->train(3, soon()).ok());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto result = redeem(1);
+        ASSERT_TRUE(result.ok()) << result.error_code;
+        EXPECT_EQ(result.value.character_id, id);
+        EXPECT_EQ(result.value.supply_packs, 1U);
+        EXPECT_EQ(result.value.training_tokens, 1U);
+        EXPECT_TRUE(result.value.training_token_equipped);
+    }
+    const auto trained = player->train(4, soon());
+    ASSERT_TRUE(trained.ok());
+    EXPECT_EQ(trained.value.training_tokens, 2U);
+    ASSERT_TRUE(player->set_training_token_equipped(false, soon()).ok());
+    const auto second = redeem(2);
+    ASSERT_TRUE(second.ok());
+    EXPECT_EQ(second.value.training_tokens, 0U);
+    EXPECT_EQ(second.value.supply_packs, 2U);
+    EXPECT_EQ(redeem(1).error_code, denied);
+    ASSERT_TRUE(player->train(5, soon()).ok());
+    ASSERT_TRUE(player->train(6, soon()).ok());
+
+    ASSERT_TRUE(player->scene()->transfer_scene(4, 2, soon()).ok());
+    // 前往遗迹中与教官相同的坐标，不能跨分片兑换。
+    ASSERT_TRUE(scene_move(*player, 5, 100, 300).ok());
+    ASSERT_TRUE(scene_move(*player, 6, 4, 300).ok());
+    ASSERT_TRUE(scene_move(*player, 7, 4, 200).ok());
+    ASSERT_TRUE(scene_move(*player, 8, 4, 100).ok());
+    ASSERT_TRUE(scene_move(*player, 9, 4, 2).ok());
+    EXPECT_EQ(redeem(3).error_code, denied);
+    player->close();
+    auto again = login();
+    ASSERT_NE(again, nullptr);
+    const auto reselected = again->select_character(id, soon());
+    ASSERT_TRUE(reselected.ok());
+    EXPECT_EQ(reselected.value.character.supply_packs, 2U);
+    EXPECT_EQ(reselected.value.character.training_tokens, 2U);
+    EXPECT_FALSE(reselected.value.character.training_token_equipped);
+}
+
 TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     using Command = common::PartyCommand;
     using State = common::PartyState;

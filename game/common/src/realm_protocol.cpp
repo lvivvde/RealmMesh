@@ -23,6 +23,8 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT:
     case realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED:
     case realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY:
+    case realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED:
     case realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND:
     case realm_v1::MESSAGE_ID_S2C_PARTY_STATE:
     case realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED:
@@ -238,6 +240,22 @@ std::optional<StarChartRubbingEquipmentResult> decode_star_chart_rubbing_equipme
     std::span<const std::byte> payload) {
     return detail::decode_message<StarChartRubbingEquipmentResult>(
         payload, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT);
+}
+
+std::vector<std::byte> encode(const RedeemCampSupply& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY, request_id);
+}
+
+std::vector<std::byte> encode(const CampSupplyRedeemed& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED, request_id);
+}
+
+std::optional<RedeemCampSupply> decode_redeem_camp_supply(std::span<const std::byte> payload) {
+    return detail::decode_message<RedeemCampSupply>(payload, realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY);
+}
+
+std::optional<CampSupplyRedeemed> decode_camp_supply_redeemed(std::span<const std::byte> payload) {
+    return detail::decode_message<CampSupplyRedeemed>(payload, realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED);
 }
 
 std::vector<std::byte> encode(const PartyCommand& message, std::uint64_t request_id) {

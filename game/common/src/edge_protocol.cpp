@@ -9,7 +9,7 @@ namespace edge_v1 = ::realmmesh::protocol::edge::v1;
 
 /// 本协议当前接受的 message_id。已退役编号 1001/1002/1101/1102/1103/
 /// 1104/1201/1202 在此没有分支,一律按未知消息拒绝;Realm 业务编号
-/// 1401-1418 归 realm_protocol 认领。
+/// 1401-1420 归 realm_protocol 认领。
 bool is_known_message_id(std::uint32_t value) {
     switch (static_cast<EdgeMessageId>(value)) {
     case edge_v1::MESSAGE_ID_C2S_HEARTBEAT_REQUEST:

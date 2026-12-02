@@ -26,7 +26,7 @@ struct Overloaded : Visitors... {
 template <typename... Visitors>
 Overloaded(Visitors...) -> Overloaded<Visitors...>;
 
-bool at_letter_npc(const common::SceneLocation& location, const common::SceneLocation& npc) {
+bool within_npc_reach(const common::SceneLocation& location, const common::SceneLocation& npc) {
     const auto dx = static_cast<std::int64_t>(location.x) - npc.x;
     const auto dy = static_cast<std::int64_t>(location.y) - npc.y;
     return location.shard_id == npc.shard_id && std::abs(dx) + std::abs(dy) <= 2;
@@ -199,6 +199,11 @@ bool RealmSessions::handle(
                 request = Request{.body = LetterRequest{decoded->action() == Letter::DELIVER}};
             }
             break;
+        case RealmMessageId::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY:
+            if (const auto decoded = common::decode_redeem_camp_supply(payload)) {
+                request = Request{.body = SupplyRequest{decoded->target_count()}};
+            }
+            break;
         case RealmMessageId::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
         case RealmMessageId::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED: {
             const auto parse = [&](const auto& decoded, Accessory item) {
@@ -263,7 +268,7 @@ void RealmSessions::complete(std::size_t max_completions) {
         const auto found = sessions_.find(data.session);
         if (found == sessions_.end() ||
             found->second.account_id != data.account_id) {
-            if (data.equipment_character_id != 0) {
+            if (data.selected_character_id != 0) {
                 const auto current = online_.find(data.account_id);
                 if (current != online_.end()) process_next(current->second, sessions_.at(current->second));
             }
@@ -286,7 +291,7 @@ void RealmSessions::process_next(edge::EdgeConnectionId id, Session& session) {
         if (select && select->character_id != 0 && session.phase == RealmSessionPhase::Selecting &&
             std::ranges::any_of(pending_, [&](const auto& entry) {
                 return entry.second.account_id == session.account_id &&
-                       entry.second.equipment_character_id == select->character_id;
+                       entry.second.selected_character_id == select->character_id;
             })) return;
         const auto request = std::move(session.waiting.front());
         session.waiting.pop_front();
@@ -396,7 +401,7 @@ bool RealmSessions::process(
                     ? scenes_->confirmed_location(id) : std::nullopt;
                 const auto& npc = letter.deliver ? config_.expedition_letter_keeper
                                                  : config_.expedition_letter_guide;
-                if (!location || !at_letter_npc(*location, npc)) {
+                if (!location || !within_npc_reach(*location, npc)) {
                     send_error(id, request.request_id, common::edge_error_expedition_letter_unavailable,
                                "expedition letter NPC is not within reach");
                     return false;
@@ -406,6 +411,22 @@ bool RealmSessions::process(
                      deliver = letter.deliver] {
                         return DataResult{.ok = true,
                             .value = store.update_expedition_letter(account_id, realm_id, character_id, deliver)};
+                    });
+            },
+            [&](const SupplyRequest& supply) {
+                if (selecting || !session.character) return mismatch();
+                const auto location = config_.camp_supply_enabled && scenes_
+                    ? scenes_->confirmed_location(id) : std::nullopt;
+                if (supply.target_count == 0 || !location ||
+                    !within_npc_reach(*location, config_.camp_supply_trainer)) {
+                    send_error(id, request.request_id, common::edge_error_camp_supply_unavailable,
+                               "invalid camp supply target or trainer out of reach");
+                    return false;
+                }
+                return submit(id, session, request,
+                    [&store, account_id, character_id = session.character->character_id, supply] {
+                        return DataResult{.ok = true,
+                            .value = store.redeem_camp_supply(account_id, realm_id, character_id, supply.target_count)};
                     });
             },
             [&](const EquipmentRequest& equipment) {
@@ -495,8 +516,8 @@ bool RealmSessions::submit(
                 PendingData{
                     .session = id,
                     .account_id = session.account_id,
-                    .equipment_character_id = std::holds_alternative<EquipmentRequest>(request.body)
-                        ? session.character->character_id : 0,
+                    // 游戏中提交的存储任务可更新角色摘要，新会话选角须等待它们完成。
+                    .selected_character_id = session.character ? session.character->character_id : 0,
                     .request = request});
             return true;
         case concurrency::WorkSubmitResult::Full:
@@ -618,6 +639,23 @@ void RealmSessions::finish(
                 *reply.mutable_character() = summary(*character);
                 outbox_.send(id, common::encode(reply, request.request_id));
             },
+            [&](const SupplyRequest& supply) {
+                const auto& character = std::get<std::optional<common::RealmCharacter>>(result.value);
+                if (!character) {
+                    send_error(id, request.request_id, common::edge_error_character_not_owned,
+                               "character not owned");
+                    return;
+                }
+                session.character = *character;
+                if (character->supply_packs != supply.target_count) {
+                    send_error(id, request.request_id, common::edge_error_camp_supply_unavailable,
+                               "camp supply target unavailable or insufficient spare training tokens");
+                    return;
+                }
+                common::CampSupplyRedeemed reply;
+                *reply.mutable_character() = summary(*character);
+                outbox_.send(id, common::encode(reply, request.request_id));
+            },
             [&](const EquipmentRequest& equipment) {
                 const auto& character =
                     std::get<std::optional<common::RealmCharacter>>(result.value);
@@ -721,6 +759,7 @@ common::CharacterSummary RealmSessions::summary(
     summary.set_exp(character.exp);
     summary.set_level(rule_.level(character.exp));
     summary.set_training_tokens(character.training_tokens);
+    summary.set_supply_packs(character.supply_packs);
     summary.set_expedition_letter_stage(character.expedition_letter_stage);
     summary.set_training_token_equipped(character.training_token_equipped);
     summary.set_star_chart_rubbing_equipped(character.star_chart_rubbing_equipped);

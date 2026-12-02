@@ -15,6 +15,7 @@ const socketUrl = new URL("play", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 let ws;
 let credentials = null;
+let unconfirmedSupply = null;
 let pendingOp = null,
   playing = false,
   queued = null,
@@ -51,6 +52,10 @@ function send(op, args = {}) {
   if (pendingOp || ws.readyState !== WebSocket.OPEN) return false;
   pendingOp = op;
   if (op === "equipment") showEquipmentAction();
+  if (op === "redeemSupply") {
+    unconfirmedSupply = { owner: snapshot.character.id, targetCount: args.targetCount };
+    showSupplyOffer();
+  }
   updatePartyControls();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
   if (playing) {
@@ -80,6 +85,7 @@ function act(op, args = {}) {
     const replaced = queued?.op;
     queued = { op, args };
     if (op === "equipment" || replaced === "equipment") showEquipmentAction();
+    if (op === "redeemSupply" || replaced === "redeemSupply") showSupplyOffer();
     updatePartyControls();
   }
 }
@@ -154,6 +160,10 @@ const itemDisplay = {
     icon: "token-medal", unit: "枚",
     name: "训练徽记", shortName: "徽记", symbol: "✥", equippedField: "trainingTokenEquipped",
     purpose: "完成训练获得的荣誉饰品，可佩戴展示。佩戴后仍计入持有总数。",
+  },
+  camp_supply_pack: {
+    icon: "camp-supply-pack", unit: "个",
+    purpose: "林教官以两枚训练徽记换给你的营地物资。补给包在这一格内叠放。",
   },
   expedition_letter: {
     icon: "camp-letter", unit: "封",
@@ -271,6 +281,7 @@ el("leaveBtn").onclick = () => {
   showAccessory(null);
   playing = false;
   snapshot = null;
+  showSupplyOffer();
   showParty(null);
   me = null;
   queued = null;
@@ -312,6 +323,7 @@ function node(tag, text, className) {
 }
 function showRoles(roles) {
   playing = false;
+  unconfirmedSupply = null;
   snapshot = null;
   me = null;
   queued = null;
@@ -361,6 +373,26 @@ function npcAction(id, op = "interact", args = {npcId:id}) {
   message("正在前往" + npc.name + "身边…");
   pump();
 }
+function showSupplyOffer() {
+  const offer = el("supplyOffer");
+  if (!offer) return;
+  const character = snapshot?.character;
+  offer.hidden = !playing || typeof character?.supplyPacks !== "string";
+  if (offer.hidden) return;
+  const tokens = character.inventory.find(item => item.id === "training_token")?.quantity ?? 0;
+  const available = tokens - (character.trainingTokenEquipped ? 1 : 0);
+  const nearby = snapshot.adventure.npcs.some(n => n.id === "trainer" && n.nearby);
+  const busy = pendingOp === "redeemSupply" || queued?.op === "redeemSupply";
+  el("redeemSupply").disabled = !nearby || busy || (!unconfirmedSupply && available < 2);
+  let status = "可兑换徽记 " + available + " 枚" + (character.trainingTokenEquipped ? "，已留出佩戴的 1 枚。" : "。");
+  if (busy) status = "正在兑换…";
+  else if (unconfirmedSupply) status = nearby
+    ? "上次兑换尚未确认，点击重试同一次兑换。"
+    : "上次兑换尚未确认，回到林教官身边可重试。";
+  else if (!nearby) status = "走近林教官可兑换。";
+  const label = el("supplyAvailability");
+  if (label.textContent !== status) label.textContent = status;
+}
 function showNpcs(npcs) {
   const key = JSON.stringify(npcs);
   if (npcKey === key) return;
@@ -381,6 +413,28 @@ function showNpcs(npcs) {
       ((cell % 4) * 100) / 3 + "% " + Math.floor(cell / 4) * 100 + "%";
     portrait.setAttribute("aria-hidden", "true");
     row.append(portrait, desc, b);
+    if (n.id === "trainer") {
+      row.classList.add("trainer");
+      const offer = node("div", null, "supply-offer");
+      offer.id = "supplyOffer";
+      const terms = node("div", null, "supply-terms");
+      const price = node("span", "2 枚训练徽记换 1 个营地补给包");
+      price.id = "supplyPrice";
+      const status = node("small", "");
+      status.id = "supplyAvailability";
+      terms.append(price, status);
+      const redeem = node("button", "兑换补给包");
+      redeem.id = "redeemSupply";
+      redeem.setAttribute("aria-describedby", "supplyPrice supplyAvailability");
+      redeem.onclick = () => {
+        if (redeem.disabled) return;
+        const targetCount = unconfirmedSupply?.targetCount ?? String(BigInt(snapshot.character.supplyPacks) + 1n);
+        cancelMovement();
+        act("redeemSupply", {targetCount});
+      };
+      offer.append(terms, redeem);
+      row.append(offer);
+    }
     return row;
   });
   el("npcs").replaceChildren(...rows);
@@ -628,11 +682,19 @@ function showMap(msg) {
   }
   el("dots").replaceChildren(...dots);
 }
-function update(msg) {
+function update(msg, repliedOp) {
   const previous = snapshot?.adventure?.sceneId;
   const previousCharacter = snapshot?.character;
   const previousParty = snapshot?.party;
   snapshot = msg;
+  if (unconfirmedSupply) {
+    // 训练只确认徽记数；移动、训练和普通状态帧中的补给包数来自桥的缓存。
+    const freshInventory = ["redeemSupply", "equipment", "quest"].includes(repliedOp);
+    if (msg.character?.id !== unconfirmedSupply.owner ||
+        (freshInventory && BigInt(msg.character.supplyPacks) >= BigInt(unconfirmedSupply.targetCount))) {
+      unconfirmedSupply = null;
+    }
+  }
   me = msg.members.find((m) => m.id === msg.self);
   const info = msg.adventure,
     place = info?.scenes.find((s) => s.id === info.sceneId)?.name ?? "边境营地";
@@ -671,6 +733,7 @@ function update(msg) {
   el("population").textContent = "附近 " + msg.members.length + " 人";
   el("coords").textContent = me ? me.x + " / " + me.y : "";
   showNpcs(info?.npcs ?? []);
+  showSupplyOffer();
   showQuest(msg);
   showRanks(msg);
   showParty(msg);
@@ -686,6 +749,7 @@ function update(msg) {
   }
 }
 function connect(rejoin = false) {
+  unconfirmedSupply = null;
   sceneHintPending = false;
   partyHintPending = false;
   peersBeforeHint = null;
@@ -700,11 +764,13 @@ function connect(rejoin = false) {
   };
   ws.onclose = () => {
     cancelMovement();
+    unconfirmedSupply = null;
     pendingOp = null;
     queued = null;
     message("连接已关闭，刷新页面重新登录");
     playing = false;
     showEquipmentAction();
+    showSupplyOffer();
     showParty(null);
     el("connection").textContent = "已断开";
     el("connection").classList.remove("online");
@@ -746,6 +812,11 @@ function connect(rejoin = false) {
       cancelMovement();
       rollback();
       showQuest(snapshot);
+      if (repliedOp === "redeemSupply") {
+        // 3010 可能发生在存储已经扣款后。只有业务明确拒绝才丢弃目标。
+        if (msg.realmErrorCode === 3014 || msg.realmErrorCode === 3007) unconfirmedSupply = null;
+        showSupplyOffer();
+      }
       message(msg.error);
     } else if (msg.registered) {
       el("login").elements.account.value =
@@ -761,7 +832,7 @@ function connect(rejoin = false) {
       if (msg.party?.status === "incoming" && msg.party.relationId !== snapshot?.party?.relationId) {
         partyHintPending = false;
       }
-      update(msg);
+      update(msg, repliedOp);
       // 移动方的确认可能比观察方原生事件先到。若可见玩家尚未变化，补读一次。
       if (peersBeforeHint !== null && peerPositions(msg) === peersBeforeHint) {
         nextState = Math.min(nextState, performance.now() + 120);

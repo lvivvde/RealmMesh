@@ -142,6 +142,10 @@ public:
             bool, TimePoint) override {
             return {};
         }
+        [[nodiscard]] RealmReply<RealmCharacterView> redeem_camp_supply(
+            std::uint64_t, TimePoint) override {
+            return {};
+        }
         [[nodiscard]] RealmReply<RealmCharacterView> set_training_token_equipped(
             bool, TimePoint) override {
             return {};

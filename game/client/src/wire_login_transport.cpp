@@ -160,6 +160,7 @@ private:
         .expedition_letter_stage = summary.expedition_letter_stage(),
         .training_token_equipped = summary.training_token_equipped(),
         .star_chart_rubbing_equipped = summary.star_chart_rubbing_equipped(),
+        .supply_packs = summary.supply_packs(),
     };
 }
 
@@ -525,6 +526,27 @@ public:
             return malformed<RealmCharacterView>();
         const auto stage = result->character().expedition_letter_stage();
         if (!valid_accessory(result->character()) || (stage != 2 && (deliver || stage != 1)))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
+        return reply;
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> redeem_camp_supply(
+        std::uint64_t target_count, TimePoint deadline) override {
+        const auto exchange = call(
+            [target_count](std::uint64_t id) {
+                common::RedeemCampSupply request;
+                request.set_target_count(target_count);
+                return common::encode(request, id);
+            },
+            realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED,
+            deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = common::decode_camp_supply_redeemed(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id() ||
+            target_count == 0 || result->character().supply_packs() != target_count ||
+            !valid_accessory(result->character()))
             return malformed<RealmCharacterView>();
         reply.value = to_character_view(result->character());
         return reply;
