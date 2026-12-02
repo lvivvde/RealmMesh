@@ -66,7 +66,8 @@ function send(op, args = {}) {
     nextState = now + idleRefreshMs;
   }
   const request = { op, ...args };
-  if (playing && rankVisible()) request.rankHints = true;
+  if (playing && panelVisible("rank")) request.rankHints = true;
+  if (playing && panelVisible("party")) request.partyAccessoryHints = true;
   ws.send(JSON.stringify(request));
   return true;
 }
@@ -286,17 +287,17 @@ el("leaveBtn").onclick = () => {
   message("正在返回角色名册…");
   connect(true);
 };
-function rankVisible() {
-  return !document.hidden && !el("rankPanel").hidden;
+function panelVisible(name) {
+  return !document.hidden && !el(name + "Panel").hidden;
 }
 function panel(name) {
-  const wasVisible = rankVisible();
+  const changed = el(name + "Panel").hidden;
   for (const id of ["npc", "rank", "party"]) {
     el(id + "Panel").hidden = name !== id;
     el(id + "Tab").setAttribute("aria-pressed", name === id);
   }
   if (name === "party") showParty(snapshot);
-  if (playing && wasVisible !== rankVisible()) {
+  if (playing && changed) {
     nextState = 0;
     pump();
   }
@@ -710,8 +711,12 @@ function connect(rejoin = false) {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.leaderboardChanged === true) {
-      if (playing && rankVisible() && ws.protocol === "realmmesh-scene-v1") {
+    if (msg.leaderboardChanged === true || msg.partyAccessoryChanged === true) {
+      // 桥会核对在途回包的队友饰品，仍旧时才会再次提醒。
+      if (msg.partyAccessoryChanged === true && pendingOp) return;
+      const visible = msg.leaderboardChanged === true ? panelVisible("rank") :
+        panelVisible("party") && snapshot?.party?.status === "grouped";
+      if (playing && visible && ws.protocol === "realmmesh-scene-v1") {
         nextState = 0;
         pump();
       }
@@ -923,7 +928,7 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
 window.addEventListener("blur", cancelMovement);
 document.addEventListener("visibilitychange", () => {
   cancelMovement();
-  if (rankVisible()) nextState = 0;
+  if (panelVisible("rank") || panelVisible("party")) nextState = 0;
   pump();
 });
 function pump() {

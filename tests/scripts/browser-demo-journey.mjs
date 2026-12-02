@@ -22,7 +22,7 @@ async function connect(receiveWakeups = false) {
   await once(ws, 'open', {signal});
   assert.equal(ws.protocol, receiveWakeups ? protocol : '');
   const events = new EventEmitter();
-  let hints = 0, partyHints = 0, rankHints = 0, acceptsPartyHints = false;
+  let hints = 0, partyHints = 0, rankHints = 0, accessoryHints = 0, acceptsPartyHints = false;
   ws.on('message', data => {
     const packet = JSON.parse(data);
     if (packet.sceneChanged === true) {
@@ -35,6 +35,11 @@ async function connect(receiveWakeups = false) {
       assert.deepEqual(packet, {partyChanged:true}, '提醒不携带队伍资料');
       partyHints++;
       events.emit('partyHint');
+    } else if (packet.partyAccessoryChanged === true) {
+      assert.ok(receiveWakeups, '旧协议不应收到队友换装提醒');
+      assert.deepEqual(packet, {partyAccessoryChanged:true}, '换装提醒只要求读取自己的队伍状态');
+      accessoryHints++;
+      events.emit('accessoryHint');
     } else if (packet.leaderboardChanged === true) {
       assert.ok(receiveWakeups, '旧协议不应收到排行提醒');
       assert.deepEqual(packet, {leaderboardChanged:true}, '排行提醒只说明有变化');
@@ -59,6 +64,11 @@ async function connect(receiveWakeups = false) {
   send.wakeupCount = () => hints;
   send.partyHintCount = () => partyHints;
   send.rankHintCount = () => rankHints;
+  send.accessoryHintCount = () => accessoryHints;
+  send.expectAccessoryHint = async before => {
+    if (accessoryHints === before) await once(events, 'accessoryHint', {signal:AbortSignal.timeout(5000)});
+    assert.equal(accessoryHints, before + 1);
+  };
   send.expectRankHint = async before => {
     if (rankHints === before) await once(events, 'rankHint', {signal:AbortSignal.timeout(5000)});
     assert.equal(rankHints, before + 1);
@@ -107,11 +117,12 @@ async function observeEquipment(send, id, exp, tokenEquipped, rubbingEquipped = 
   assert.fail('另一窗口未观察到目标角色的排行与装备');
 }
 
-async function observeParty(send, status, peerSceneId) {
+async function observeParty(send, status, peerSceneId, peerAccessory) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const {party} = await send('state');
     if (party?.status === status &&
-        (peerSceneId === undefined || party.peerSceneId === peerSceneId)) return party;
+        (peerSceneId === undefined || party.peerSceneId === peerSceneId) &&
+        (peerAccessory === undefined || party.peerAccessory === peerAccessory)) return party;
     await delay(50);
   }
   assert.fail(`另一会话未收到队伍状态 ${status}（队友场景 ${peerSceneId ?? '不限'}）`);
@@ -331,6 +342,29 @@ try {
   assert.equal(visible, false, '玩家转场后应退出原分片');
   assert.equal((await observeParty(b, 'grouped', '2')).relationId, offer.relationId);
   assert.equal((await witness('state')).party.status, 'solo');
+  const openParty = {partyAccessoryHints:true};
+  assert.equal((await b('state', openParty)).party.peerAccessory, 'training_token');
+  await witness('state', openParty);
+  await a('equipment', {equipped:true});
+  await assert.rejects(() => a('equipment', {itemId:'star_chart_rubbing', equipped:true}), /星图拓片/);
+  await b('state', openParty);
+  assert.equal(b.accessoryHintCount(), 0, '相同状态和失败的换装应保持静默');
+  assert.equal((await a('equipment', {equipped:false})).character.trainingTokenEquipped, false);
+  await b.expectAccessoryHint(0);
+  let observedAccessory = (await b('state', openParty)).party.peerAccessory;
+  if (observedAccessory !== '') {
+    await b.expectAccessoryHint(1);
+    observedAccessory = (await b('state', openParty)).party.peerAccessory;
+  }
+  assert.equal(observedAccessory, '', '一次提醒及可选补读应显示已摘下的饰品');
+  const openPanelHints = b.accessoryHintCount();
+  await b('state');  // 关闭队伍面板。
+  await a('equipment', {equipped:true});
+  await observeParty(b, 'grouped', '2', 'training_token');
+  assert.equal(b.accessoryHintCount(), openPanelHints, '关闭后仍能正常读取装备，期间无额外提醒');
+  await witness('state', openParty);
+  assert.equal(witness.accessoryHintCount(), 0, '打开面板的第三人不应收到队友换装提醒');
+
   const toAlpha = {relationId:offer.relationId, peerSceneId:'2'};
   await assert.rejects(() => witness('meetParty', toAlpha), /队伍|组队|队友|会合/);
   assert.equal((await witness('state')).adventure.sceneId, 1);
@@ -377,10 +411,12 @@ try {
   const noProtocolOffer = (await b('party', {action:'invite', targetId:alpha})).party;
   assert.equal((await observeParty(returning, 'incoming')).relationId, noProtocolOffer.relationId);
   await returning('party', {action:'decline', relationId:noProtocolOffer.relationId});
+  await b('state', openParty);
   const removed = await returning('equipment', {equipped:false});
   assert.equal(removed.character.trainingTokenEquipped, false);
   assert.deepEqual(removed.character.inventory, earnedInventory);
   await observeEquipment(b, alpha, trained.character.exp, false);
+  assert.equal(b.accessoryHintCount(), openPanelHints, '队伍已解散，旧队友不再收到换装提醒');
   await checkLetterQuest(spectator, b);
   assert.equal(b.rankHintCount(), 1, '关闭排行榜后仍可定时读取，期间的换装不会唤醒观察者');
   assert.equal(returning.rankHintCount(), 0);
@@ -464,15 +500,26 @@ async function checkHintBudget(browser, frame) {
     assert.match(await feedback.textContent(), /旅伴 邀请你组队/);
     await deliver({...frame, party:grouped});
     assert.doesNotMatch(await feedback.textContent(), /邀请你组队|可在「队伍」中回应/);
+    const accessoryHint = {partyAccessoryChanged:true};
+    const accessoryRead = {op:'state', partyAccessoryHints:true};
+    await deliver(accessoryHint);
+    assert.deepEqual(await requests(), [], '隐藏的队伍面板忽略迟到的换装提醒');
     await page.evaluate(() => document.getElementById('partyTab').click());
+    assert.deepEqual(await requests(), [accessoryRead], '打开队伍面板时登记换装订阅');
     const location = page.locator('#partyMembers .party-peer-scene');
     const meet = page.locator('[data-party-action="meet"]');
     assert.equal(await location.textContent(), '场景待确认');
     const accessory = page.locator('#partyMembers .party-peer-accessory');
     assert.equal(await accessory.textContent(), '饰品待确认');
+    await deliver({...frame, party:{...grouped, peerAccessory:''}});
+    await page.clock.runFor(1000);
+    assert.deepEqual(await requests(), [accessoryRead], '前台队伍面板的定期读取已发出');
+    await deliver(accessoryHint);
+    assert.deepEqual(await requests(), [], '在途读取等待自己的应答');
     await deliver({...frame, leaderboard:[], party:{...grouped, peerAccessory:'star_chart_rubbing'}});
     assert.equal(await accessory.getAttribute('data-item-id'), 'star_chart_rubbing');
     assert.match(await accessory.textContent(), /星图拓片/);
+    assert.deepEqual(await requests(), [], '在途应答已显示新饰品，无需再次读取');
     assert.equal(await meet.count(), 0);
     const unlisted = '9007199254740993';
     await deliver({...frame, party:{...grouped, peerSceneId:unlisted}});
@@ -487,11 +534,14 @@ async function checkHintBudget(browser, frame) {
     await deliver({...frame, party});
     assert.equal(await meet.isEnabled(), true);
     await meet.evaluate(button => button.click());
-    assert.deepEqual(await requests(), [{op:'meetParty', relationId, peerSceneId:String(away.id)}]);
+    assert.deepEqual(await requests(), [{op:'meetParty', relationId, peerSceneId:String(away.id), partyAccessoryHints:true}]);
+    await deliver(accessoryHint);
+    await deliver(accessoryHint);
+    assert.deepEqual(await requests(), [], '在途换装提醒不应结束会合请求');
     const error = '队友已切换场景，请重新确认。';
     await deliver({error});
     assert.equal(await feedback.textContent(), error);
-    assert.deepEqual(await requests(), [{op:'state'}], '会合失败后立即读取最新场景与队伍');
+    assert.deepEqual(await requests(), [accessoryRead], '会合失败与在途换装提醒只需一次队伍读取');
     assert.equal(await meet.isDisabled(), true);
     await meet.evaluate(button => button.click());
     await page.clock.runFor(200);
@@ -637,7 +687,7 @@ async function runBrowserJourney() {
     await meet(a).click();
     await waitUntil(() => a.state().adventure.sceneId === 1 &&
       b.state().members.some(member => member.id === a.state().self && member.x === 0 && member.y === 0));
-    assert.deepEqual(a.meetings, [{op:'meetParty', relationId, peerSceneId:'1'}]);
+    assert.deepEqual(a.meetings, [{op:'meetParty', relationId, peerSceneId:'1', partyAccessoryHints:true}]);
     for (const [viewer,peer] of [[a,b],[b,a]]) {
       await peerScene(viewer, peer).filter({hasText:'同场 · 松风营地'}).waitFor();
       assert.equal(viewer.state().party.relationId, relationId);

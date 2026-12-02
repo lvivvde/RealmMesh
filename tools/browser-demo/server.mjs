@@ -48,7 +48,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 const sceneProtocol = "realmmesh-scene-v1";
-const rankRefreshIntervalMs = 250;
+const equipmentHintIntervalMs = 250;
 const sockets = new WebSocketServer({
   noServer: true,
   maxPayload: 2048,
@@ -58,14 +58,27 @@ const sockets = new WebSocketServer({
 const views = new Map();
 const notified = new Set();
 // 顶替登录期间旧原生进程可能仍有一份已确认视图，无法判断归属时等正常刷新。
-function partySubscriber(characterId) {
+function uniqueView(characterId) {
   let match;
   for (const [ws, view] of views) {
     if (ws.readyState !== 1 || view.self !== characterId) continue;
     if (match) return;
     match = view;
   }
-  return match?.wakeForInvite;
+  return match;
+}
+function teammateOf(view) {
+  const party = view?.party;
+  if (party?.status !== "grouped" || !party.relationId || uniqueView(view.self) !== view) return;
+  const peer = uniqueView(party.peerId);
+  if (peer && peer !== view && peer.party?.status === "grouped" &&
+      peer.party.relationId === party.relationId && peer.party.peerId === view.self) return peer;
+}
+function equippedAccessory(character) {
+  if (typeof character?.trainingTokenEquipped !== "boolean" ||
+      typeof character.starChartRubbingEquipped !== "boolean") return;
+  if (character.starChartRubbingEquipped) return "star_chart_rubbing";
+  return character.trainingTokenEquipped ? "training_token" : "";
 }
 function matchesCharacterId(requested, confirmed) {
   return typeof requested === "string" && typeof confirmed === "string" &&
@@ -96,7 +109,7 @@ function notifyRankObservers(sender, before, after) {
     if (ws !== sender && view.ranks.some(row => row.id === after.self)) view.wakeForRank();
   }
 }
-function sendNativeReply(ws, message, line, op, wakeForRank) {
+function sendNativeReply(ws, message, line, op, wakeForRank, wakeForAccessory) {
   const me = message.adventure && Array.isArray(message.members) &&
     message.members.find(member => member.id === message.self);
   if (!me) {
@@ -107,7 +120,9 @@ function sendNativeReply(ws, message, line, op, wakeForRank) {
   const after = {
     self: me.id, x: me.x, y: me.y, sceneId: message.adventure.sceneId,
     name: message.character?.id === me.id ? message.character.name : undefined,
-    partyRelationId: message.party?.relationId,
+    party: message.party,
+    accessory: message.character?.id === me.id ? equippedAccessory(message.character) : undefined,
+    wakeForAccessory,
     wakeForInvite: before?.wakeForInvite,
     ranks: message.leaderboardAvailable === true && Array.isArray(message.leaderboard)
       ? message.leaderboard : [],
@@ -124,7 +139,13 @@ function sendNativeReply(ws, message, line, op, wakeForRank) {
     if (!Object.hasOwn(member, "name") && names.has(member.id)) member.name = names.get(member.id);
   }
   ws.send(JSON.stringify(message));
-  if (op === "equipment") notifyRankObservers(ws, before, after);
+  if (op === "equipment") {
+    notifyRankObservers(ws, before, after);
+    if (before?.self === after.self && before.accessory !== undefined &&
+        after.accessory !== undefined && before.accessory !== after.accessory) {
+      teammateOf(after)?.wakeForAccessory(after.party.relationId);
+    }
+  }
   if (!before || before.sceneId !== after.sceneId ||
       before.x !== after.x || before.y !== after.y) {
     notifyObservers(ws, before, after);
@@ -164,9 +185,44 @@ sockets.on("connection", (ws) => {
       ws.send('{"leaderboardChanged":true}');
     }, Math.max(0, nextRankRefresh - performance.now()));
   }
+  let accessorySubscribed = false;
+  let accessoryRelation;
+  let accessoryTimer;
+  let accessoryHintOutstanding = false;
+  let accessoryReadsLeft = 0;
+  let nextAccessoryHint = 0;
+  function wakeForAccessory(relationId) {
+    if (!accessorySubscribed) return;
+    accessoryRelation = relationId;
+    // 若第一份原生应答早于 PartyChanged 送达，再补读一次。
+    accessoryReadsLeft = 2;
+    flushAccessory();
+  }
+  function flushAccessory() {
+    if (!accessoryReadsLeft || pending || accessoryHintOutstanding || accessoryTimer) return;
+    const view = views.get(ws);
+    const peer = teammateOf(view);
+    if (!peer || view.party.relationId !== accessoryRelation || peer.accessory === undefined ||
+        view.party.peerAccessory === undefined || view.party.peerAccessory === peer.accessory) {
+      accessoryReadsLeft = 0;
+      return;
+    }
+    const delay = nextAccessoryHint - performance.now();
+    if (delay > 0) {
+      accessoryTimer = setTimeout(() => {
+        accessoryTimer = undefined;
+        flushAccessory();
+      }, Math.ceil(delay));
+      return;
+    }
+    accessoryReadsLeft--;
+    accessoryHintOutstanding = true;
+    nextAccessoryHint = performance.now() + equipmentHintIntervalMs;
+    ws.send('{"partyAccessoryChanged":true}');
+  }
   function wakeForInvite(relationId) {
     if (ws.readyState !== 1 || partyHintOutstanding ||
-        views.get(ws)?.partyRelationId === relationId) return;
+        views.get(ws)?.party?.relationId === relationId) return;
     if (pending) {
       // 已在读取原生会话。若这份回包已包含邀请，就省去另一次 state。
       deferredInvite = relationId;
@@ -180,6 +236,13 @@ sockets.on("connection", (ws) => {
     try {
       const request = JSON.parse(data.toString());
       if (typeof request?.op !== "string") return ws.close(1007);
+      accessorySubscribed = ws.protocol === sceneProtocol && request.partyAccessoryHints === true && views.has(ws);
+      accessoryHintOutstanding = false;
+      if (!accessorySubscribed) {
+        accessoryReadsLeft = 0;
+        clearTimeout(accessoryTimer);
+        accessoryTimer = undefined;
+      }
       rankSubscribed = ws.protocol === sceneProtocol && request.rankHints === true && views.has(ws);
       if (!rankSubscribed) {
         clearTimeout(rankTimer);
@@ -189,7 +252,7 @@ sockets.on("connection", (ws) => {
       request.refreshLeaderboard = rankSubscribed && rankDirty;
       if (request.refreshLeaderboard) {
         rankDirty = false;
-        nextRankRefresh = performance.now() + rankRefreshIntervalMs;
+        nextRankRefresh = performance.now() + equipmentHintIntervalMs;
       }
       pending = request;
       partyHintOutstanding = false;
@@ -211,7 +274,8 @@ sockets.on("connection", (ws) => {
       pending = null;
       // 命令可能在查榜前失败。保留尚未消耗的提醒，交给下一次可见榜单读取。
       if (request.refreshLeaderboard && !Array.isArray(message.leaderboard)) rankDirty = true;
-      sendNativeReply(ws, message, line, request.op, wakeForRank);
+      sendNativeReply(ws, message, line, request.op, wakeForRank, wakeForAccessory);
+      flushAccessory();
       if (request.op === "select" && matchesCharacterId(request.id, message.self) && message.party &&
           views.get(ws)?.self === message.self) {
         views.get(ws).wakeForInvite = ws.protocol === sceneProtocol && request.partyHints === true
@@ -222,12 +286,12 @@ sockets.on("connection", (ws) => {
           party?.status === "outgoing" && matchesCharacterId(request.targetId, party.peerId) &&
           typeof party.relationId === "string" && /^[1-9][0-9]*$/.test(party.relationId) &&
           views.get(ws)?.self === message.self && message.self !== party.peerId) {
-        partySubscriber(party.peerId)?.(party.relationId);
+        uniqueView(party.peerId)?.wakeForInvite?.(party.relationId);
       }
       if (deferredInvite) {
         const relationId = deferredInvite;
         deferredInvite = undefined;
-        if (partySubscriber(views.get(ws)?.self) === wakeForInvite) wakeForInvite(relationId);
+        if (uniqueView(views.get(ws)?.self)?.wakeForInvite === wakeForInvite) wakeForInvite(relationId);
       }
     } catch {
       ws.close(1011);
@@ -239,6 +303,7 @@ sockets.on("connection", (ws) => {
   ws.on("error", () => child.kill());
   ws.on("close", () => {
     clearTimeout(rankTimer);
+    clearTimeout(accessoryTimer);
     const previous = views.get(ws);
     views.delete(ws);
     notified.delete(ws);
