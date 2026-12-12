@@ -38,6 +38,9 @@ FriendConfig load_friend_config(const service_host::LayeredConfig& config) {
         positive(
             section.raw_get<sol::object>("max_requests"),
             common::friend_list_max)};
+    const auto blocklist = section.raw_get<sol::object>("max_blocklist");
+    if (blocklist.valid())
+        result.max_blocklist = positive(blocklist, common::friend_list_max);
     const auto budget = section.raw_get<sol::object>("requests_per_round");
     if (budget.valid()) result.requests_per_round = positive(budget, 64);
     const auto duration = [&](const char* name, std::uint32_t maximum,

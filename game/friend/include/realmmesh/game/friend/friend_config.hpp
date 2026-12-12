@@ -18,6 +18,7 @@ struct FriendConfig {
     std::chrono::milliseconds request_lifetime{std::chrono::days{7}};
     std::chrono::milliseconds idempotency_lifetime{std::chrono::days{1}};
     std::chrono::milliseconds future_tolerance{std::chrono::seconds{30}};
+    std::size_t max_blocklist{200};
 };
 
 [[nodiscard]] FriendConfig load_friend_config(

@@ -519,8 +519,13 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 4 REMOVE | 双向解除好友关系。删除后在重放窗口内重试原 APPLY 或 ACCEPT 只返回原结果。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
 | 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和双方一致的建立时间 `since_ms`，`expires_at_ms` 为 0 |
 | 6 LIST_REQUESTS | 返回操作者收到的全部有效申请，每项含申请者的角色编号、Realm、当前名字、申请时间 `since_ms` 和到期时间 `expires_at_ms` |
+| 7 BLOCK | 拉黑目标，解除双方好友关系并清理两个方向的申请，返回 OK。重复拉黑保留首次时间。满额时拒绝新增并返回 LIST_FULL，保留原名单和申请 |
+| 8 LIST_BLOCKLIST | 只返回操作者自己的完整好友黑名单。每项含角色编号、Realm、当前名字和拉黑时间 `since_ms`，`expires_at_ms` 为 0 |
+| 9 UNBLOCK | 仅从操作者的好友黑名单移除目标，不恢复好友或申请。目标存在且未被自己拉黑时仍返回 OK |
 
-时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失、名字为空、含空字符、UTF-8 无效或回复超出单帧上限时，整次查询返回 UNAVAILABLE，回复不含部分名单。
+拉黑或解除拉黑时，目标为自己返回 INVALID，目标不存在返回 CHARACTER_NOT_FOUND。任意一方拉黑期间，新发起的 APPLY 和 ACCEPT 均返回 BLOCKED。服务在判断反向申请和申请是否存在之前检查双方黑名单，回复不含条目，也不指明屏蔽方。双方都解除后才能重新申请。重放旧的 BLOCK 或被屏蔽的请求只返回原结果。
+
+时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests`、`max_blocklist` 默认为 200、100、200，各可配置 1 至 256。旧配置省略 `max_blocklist` 时取默认值。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失、名字为空、含空字符、UTF-8 无效或回复超出单帧上限时，整次查询返回 UNAVAILABLE，回复不含部分名单。
 
 修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过容差的修改返回 EXPIRED。`future_tolerance_seconds` 默认为 30，范围为 1 至 30。`idempotency_lifetime_seconds` 控制数据库保留时长，默认和最小值为 86400 秒。延长保留时长不会扩大 24 小时的重放窗口。有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重试返回最初的业务结果。已因满额返回 LIST_FULL 的修改在名额释放后仍返回 LIST_FULL。已成功的申请到期后，重放原修改不会重新占用名额。重新申请须使用新的修改编号和签发时间。
 
@@ -528,15 +533,16 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 |---|---|
 | 1 OK、2 REQUEST_PENDING、3 FRIEND_ADDED、4 ALREADY_FRIENDS | 查询或操作完成、申请待处理、已建交、原已是好友 |
 | 5 INVALID、6 FORBIDDEN、7 CHARACTER_NOT_FOUND | 参数非法、服务授权或角色归属不匹配、目标角色不存在 |
-| 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、名单或申请队列已满 |
+| 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、好友名单、申请队列或好友黑名单已满 |
 | 10 EXPIRED、11 ID_CONFLICT | 修改编号的时间窗或绑定校验失败 |
 | 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、本轮额度耗尽或有界工作池已满 |
+| 14 BLOCKED | 申请或同意受屏蔽。调用端取得该已提交结果后，会清除本次修改先前尝试留下的 `outcome_unknown` |
 
 `FriendCallResult` 是本地调用结果。`reply.status` 沿用上表，`state`、`attempts`、`instance_id` 和 `outcome_unknown` 只在调用端使用。`instance_id` 指最后尝试的实例，未尝试时为空。
 
 | `state` | 调用端行为 |
 |---|---|
-| `Replied` | 已取得业务结果或参数校验失败。包括 FORBIDDEN、EXPIRED、ID_CONFLICT 和 LIST_FULL，直接交给调用者处理 |
+| `Replied` | 已取得业务结果或参数校验失败。包括 FORBIDDEN、EXPIRED、ID_CONFLICT、LIST_FULL 和 BLOCKED，直接交给调用者处理 |
 | `IdentityRejected` | 身份配置无效、证书校验失败、收到明确的 TLS 拒绝或 ALPN 不匹配，停止尝试，检查双方证书和允许列表 |
 | `NoInstance` | 完整快照中没有获准且地址可用的端点，未拨号 |
 | `Unavailable` | 无完整快照，或连接失败、回复缺失、服务返回 UNAVAILABLE。已有快照时，可在预算内换实例 |
