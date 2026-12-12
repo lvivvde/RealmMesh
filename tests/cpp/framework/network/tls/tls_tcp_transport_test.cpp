@@ -154,7 +154,7 @@ void expect_server_tcp_no_delay(int client_socket) {
         int no_delay = 0;
         size = sizeof(no_delay);
         ASSERT_EQ(::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, &size), 0);
-        EXPECT_EQ(no_delay, 1);
+        EXPECT_NE(no_delay, 0);
         return;
     }
     FAIL() << "accepted TLS connection not found";
