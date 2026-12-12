@@ -2,18 +2,24 @@
 
 #include "realmmesh/game/common/player_data_store.hpp"
 
-namespace realm::game::common {
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace realm::game::realm {
 
 class IsolatedCharacterCreator final {
 public:
     explicit IsolatedCharacterCreator(
-        PlayerDataConfig config, std::chrono::milliseconds cleanup_reserve);
-    [[nodiscard]] CreateCharacterResult create(
+        common::PlayerDataConfig config, std::chrono::milliseconds cleanup_reserve);
+    [[nodiscard]] common::CreateCharacterResult create(
         std::uint64_t account_id, std::uint32_t realm_id,
         std::string_view name, std::size_t max_characters,
         std::chrono::steady_clock::time_point deadline) const;
 private:
-    PlayerDataConfig config_;
+    common::PlayerDataConfig config_;
     std::chrono::milliseconds cleanup_reserve_;
     std::string executable_;
 };

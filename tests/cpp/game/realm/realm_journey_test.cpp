@@ -1,7 +1,9 @@
 #include "journey_fixture.hpp"
 #include "realmmesh/network/tcp/tcp_listener.hpp"
 
+#include <nlohmann/json.hpp>
 #include <array>
+#include <fstream>
 #include <cerrno>
 #include <cstdio>
 #include <sstream>
@@ -124,6 +126,7 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     const auto started = client::Clock::now();
     const auto reply = session->create_character("DeadlineHero", started + 3s);
     const auto elapsed = client::Clock::now() - started;
+    const auto remaining_children = child_processes(realm_->pid());
     static_cast<void>(fault_mongo_.eval("admin", R"js(
 const entered = db.runCommand({waitForFailPoint: 'failCommand', timesEntered: 1, maxTimeMS: 1000});
 const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
@@ -132,7 +135,7 @@ if (!r.ok) throw new Error(JSON.stringify(r));
 )js"));
     expect_rejected(reply, common::edge_error_realm_data_unavailable, "in-flight deadline");
     EXPECT_LT(elapsed, 750ms);
-    EXPECT_EQ(child_processes(realm_->pid()), 0U);
+    EXPECT_EQ(remaining_children, 0U);
     const auto roster = session->list_characters(soon());
     ASSERT_TRUE(roster.ok());
     EXPECT_TRUE(roster.value.characters.empty());
@@ -146,9 +149,34 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     ASSERT_EQ(final_roster.value.characters.size(), 1U);
     EXPECT_EQ(final_roster.value.characters.front().name, "DeadlineHero");
     EXPECT_EQ(final_roster.value.characters.front().character_id, recovered.value.character_id);
-    RecordProperty("deadline_elapsed_us",
-        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+    const auto observed =
+        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+    RecordProperty("deadline_elapsed_us", std::to_string(observed));
     EXPECT_EQ(child_processes(realm_->pid()), 0U);
+    session.reset();
+    realm_.reset();
+    for (const auto& file : std::filesystem::directory_iterator(
+             realm_root_.path() / "logs" / "realm")) {
+        std::ifstream input(file.path());
+        std::string line;
+        while (std::getline(input, line)) {
+            const auto event = nlohmann::json::parse(line, nullptr, false);
+            if (!event.is_object() ||
+                event.value("event_name", "") != "realm_data_unavailable")
+                continue;
+            const auto& fields = event.at("attributes");
+            if (!fields.contains("released_us")) continue;
+            const auto released = fields.at("released_us").get<std::int64_t>();
+            const auto outbox = fields.at("outbox_us").get<std::int64_t>();
+            RecordProperty("deadline_released_us", std::to_string(released));
+            RecordProperty("deadline_outbox_us", std::to_string(outbox));
+            EXPECT_GT(released, 0);
+            EXPECT_LE(released, outbox);
+            EXPECT_LT(outbox, 750000);
+            return;
+        }
+    }
+    FAIL() << "missing Realm worker release and outbox timings";
 }
 
 TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {

@@ -17,10 +17,18 @@ message CreateRequest {
   uint32 max_characters = 12;
   uint32 lifetime_ms = 13;
 }
+
+enum CreateOutcome {
+  CREATE_OUTCOME_UNSPECIFIED = 0;
+  CREATED = 1;
+  NAME_TAKEN = 2;
+  LIMIT_REACHED = 3;
+}
+
 message CreateReply {
   uint32 version = 1;
   bool ok = 2;
-  uint32 outcome = 3;
+  CreateOutcome outcome = 3;
   uint64 character_id = 4;
   string name = 5;
   uint64 exp = 6;

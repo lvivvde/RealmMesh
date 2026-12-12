@@ -1,5 +1,5 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
-#include "realmmesh/game/common/isolated_character_creator.hpp"
+#include "realmmesh/game/realm/isolated_character_creator.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
@@ -35,6 +35,7 @@ using realm::game::common::RealmCharacter;
 using realm::game::common::TrainingWrite;
 using realm::game::common::TrainingWriteResult;
 using realm::edge::EdgeConnectionId;
+using realm::game::realm::IsolatedCharacterCreator;
 using realm::game::realm::RealmConfig;
 using realm::game::realm::RealmSessionPhase;
 using realm::game::realm::RealmSessions;
@@ -816,12 +817,43 @@ return {
     EXPECT_EQ(store_.stored(id)->exp, 10U);
 }
 
+TEST_F(RealmSessionsTest, InGameCreateKeepsPhaseErrorDuringPendingTraining) {
+    RealmConfig config;
+    config.data_workers = 1;
+    config.create_timeout = 40ms;
+    config.create_cleanup_reserve = 10ms;
+    IsolatedCharacterCreator creator({}, 10ms);
+    sessions_.emplace(
+        store_, rule_, outbox_, config, nullptr, nullptr, nullptr, &creator);
+    sessions_->enter(first, account);
+    store_.add(account, {.character_id = 5, .name = "Ranger"});
+    common::SelectCharacter select;
+    select.set_character_id(5);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first)));
+    store_.pause_next_call();
+    common::Train train;
+    train.set_seq(1);
+    request(first, train, 2);
+    EXPECT_TRUE(store_.wait_for_paused_call(2s));
+    common::CreateCharacter create;
+    create.set_name("Second");
+    request(first, create, 3);
+    const auto rejected = reply(first, 2);
+    store_.open_gate();
+    EXPECT_EQ(common::edge_request_id(rejected), 3u);
+    EXPECT_EQ(error_code(rejected), common::edge_error_phase_mismatch);
+    EXPECT_TRUE(common::decode_train_result(reply(first, 3)));
+    EXPECT_EQ(sessions_->phase(first), RealmSessionPhase::InGame);
+    sessions_.reset();
+}
+
 TEST_F(RealmSessionsTest, ExpiredCreatesLeaveBothQueuesWithoutStartingDatabaseWork) {
     RealmConfig config;
     config.data_workers = 1;
     config.create_timeout = 40ms;
     config.create_cleanup_reserve = 10ms;
-    common::IsolatedCharacterCreator creator({}, 10ms);
+    IsolatedCharacterCreator creator({}, 10ms);
     sessions_.emplace(
         store_, rule_, outbox_, config, nullptr, nullptr, nullptr, &creator);
     auto& realm = *sessions_;

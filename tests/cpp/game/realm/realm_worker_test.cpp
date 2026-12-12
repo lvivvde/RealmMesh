@@ -100,6 +100,15 @@ TEST(RealmWorkerTest, RejectsOversizeVersionMismatchAndTruncatedFrames) {
     }
 }
 
+TEST(RealmWorkerTest, RejectsIncompleteRequestBeforeOpeningDatabase) {
+    Worker worker;
+    realmmesh::protocol::player_data_internal::v1::CreateRequest request;
+    request.set_version(1);
+    request.set_lifetime_ms(1000);
+    worker.frame(request.SerializeAsString());
+    EXPECT_EQ(worker.exit_code(), 2);
+}
+
 TEST(RealmWorkerTest, ParentChannelLossTerminatesBlockedDatabaseOperation) {
     realm::test_support::MongodProcess mongo{
         realm::test_support::MongodProcess::TestCommands::Enabled};
