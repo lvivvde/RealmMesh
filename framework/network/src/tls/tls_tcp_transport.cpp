@@ -207,6 +207,9 @@ void TlsTcpTransport::service_connection(
         entry.io_need = entry.connection.accept_handshake();
         if (entry.io_need == TlsIoState::Ready) {
             entry.handshake_complete = true;
+            entry.verified_client_identity =
+                entry.connection.verified_client_identity(
+                    config_.tls->allowed_client_identities);
             entry.last_activity = std::chrono::steady_clock::now();
             events.push_back({
                 .kind = TransportEventKind::SessionOpened,
@@ -252,6 +255,7 @@ void TlsTcpTransport::service_connection(
                     .kind = TransportEventKind::MessageReceived,
                     .session_id = entry.session_id,
                     .payload = std::move(frame),
+                    .verified_client_identity = entry.verified_client_identity,
                 });
             }
             if (received.batch.status == ReceiveStatus::PeerClosed) {

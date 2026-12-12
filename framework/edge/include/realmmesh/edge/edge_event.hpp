@@ -29,6 +29,7 @@ struct EdgeEvent {
     bool established{false};
     std::vector<std::byte> payload;
     std::string source;
+    std::string verified_client_identity{};
 };
 
 }  // namespace realm::edge

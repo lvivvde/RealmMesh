@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 typedef struct ssl_st SSL;
@@ -62,6 +63,8 @@ public:
 
     [[nodiscard]] int native_handle() const noexcept;
     [[nodiscard]] TlsIoState accept_handshake();
+    [[nodiscard]] std::string verified_client_identity(
+        const std::vector<std::string>& allowed) const;
     [[nodiscard]] TlsReceiveBatch receive_frames(std::size_t max_read_bytes = 0);
     [[nodiscard]] bool has_pending_input() const noexcept;
     [[nodiscard]] TlsStreamBatch receive_stream();

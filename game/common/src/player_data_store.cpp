@@ -1,4 +1,5 @@
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/game/common/player_data_mongo_uri.hpp"
 
 #include "realmmesh/scripting/lua_runtime.hpp"
 
@@ -185,8 +186,11 @@ void ensure_driver_instance() {
 
 /// 超时只从 player_data 配置进入 URI;URI 自带同名参数会让两处配置
 /// 互相覆盖，直接拒绝。
-[[nodiscard]] mongocxx::uri configured_uri(
+}
+
+std::string player_data_mongo_uri(
     std::string uri, const MongoPlayerDataOptions& options) {
+    ensure_driver_instance();
     if (uri.empty()) throw PlayerDataError("player data uri must not be empty");
     const auto server_selection = timeout_ms(
         options.server_selection_timeout, "server_selection_timeout");
@@ -213,8 +217,10 @@ void ensure_driver_instance() {
     uri += "serverSelectionTimeoutMS=" + std::to_string(server_selection) +
            "&socketTimeoutMS=" + std::to_string(socket) +
            "&waitQueueTimeoutMS=" + std::to_string(pool_wait);
-    return mongocxx::uri{uri};
+    return uri;
 }
+
+namespace {
 
 [[nodiscard]] std::string credential_hash(
     std::string_view credential, CredentialHashCost cost) {
@@ -701,9 +707,9 @@ public:
         if (sodium_init() < 0) {
             throw PlayerDataError("failed to initialize credential hashing");
         }
-        ensure_driver_instance();
         translate_driver_errors([&] {
-            pool_.emplace(configured_uri(std::move(uri), options));
+            pool_.emplace(mongocxx::uri{
+                player_data_mongo_uri(std::move(uri), options)});
             auto client = pool_->acquire();
             require_replica_set(*client);
             ensure_schema(*client);
