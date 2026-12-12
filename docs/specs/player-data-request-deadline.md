@@ -77,7 +77,7 @@ abort 与会话析构。仅收紧套接字或 `maxTimeMS` 无法覆盖整次请�
 | 列表、选角、训练和换装中途阻塞 | `RealmTransactionFailureTest` 确认在预算加调度余量内收到 `3010`、没有残留工作进程，原会话仍可用 |
 | 提交确认持续失败 | `PlayerDataTransactionTest` 先丢失提交确认再注入瞬态提交错误。`RealmDefaultDeadlineTest` 沿用生产预算，客户端在 6 秒内收到 `3010`。`RealmTransactionFailureTest` 核对按原名字找回、选角提示和同序号训练只发一次奖励 |
 | abort 阻塞或提交断网 | `RealmTransactionFailureTest` 用同名创建触发真实 abort 并阻塞。`PlayerDataRetryFailureTest` 验证断网、持续冲突和故障解除后的恢复 |
-| 多次短操作累计超时 | 选角的多次短读耗尽原截止后，上次所选角色保持不变。连续编号冲突共用原事务预算 |
+| 多次短操作累计超时 | `RealmShortReadTest` 至少两次短读累计耗尽选角预算，确认收到 `3010`、原选角状态不变且可重试。`PlayerDataTransactionTest` 核对连续编号冲突共用原事务预算，达到截止即停止重试 |
 | 冷连接、选主、认证与 TLS | `RealmColdConnectionTest` 暂停专属后端并阻塞 SCRAM 认证。`RealmWorkerTest` 等到 TLS 握手首帧而不回复，核对工作进程及时退出 |
 | 父端断开和无效帧 | `RealmWorkerTest` 覆盖通道关闭、第二帧残片、错误版本、长度、过期和超长截止 |
 | 会话关闭或顶替 | `RealmSessionsTest` 确认旧结果不发布到新会话，撤回旧排队写后新会话可以重新选角 |

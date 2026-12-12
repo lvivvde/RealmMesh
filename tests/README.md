@@ -342,6 +342,11 @@ Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_dura
 
 `RealmTransactionFailureTest` 在独占副本集上阻塞真实读写或事务 abort。客户端必须在
 500 毫秒总预算加 250 毫秒调度余量内收到 `3010`，同时检查 Realm 没有存活或僵尸工作进程。
+`RealmShortReadTest` 单独把测试总预算设为 1300 毫秒，保留 100 毫秒回收时间。每次读取阻塞 675 毫秒，
+要求至少命中两次，在预算加 250 毫秒调度余量内收到 `3010`。核对上次所选角色未改变，解除故障后可重选。
+`PlayerDataTransactionTest.CharacterIdCollisionsShareTheOriginalBudget` 在 425 毫秒的事务预算中每次插入阻塞 125 毫秒后报告编号冲突。
+要求命中 2 到 4 次，750 毫秒内停止，未创建角色且故障解除后可再次建角。
+两例分别记录 `cumulative_reads` 和 `collision_attempts`。
 另用 `RealmDefaultDeadlineTest` 保留生产默认预算与 12 秒客户端截止，持续丢失提交确认时要求
 6 秒内收到 `3010`，并能按原名字找回已提交角色。选角与训练的确认丢失后分别重试，
 以原训练序号确认经验与徽记只增加一次。
@@ -357,11 +362,11 @@ Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_dura
 `InGameCreateKeepsPhaseErrorDuringPendingTraining` 核对训练阻塞时再次建角立即收到 `3003`。
 `PipelinedRequestsRunInArrivalOrder` 核对尚未完成选角时，紧随的训练会等待选角完成。
 `RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止和父端断开。
-该组还逐个操作验证参数不完整时在连接数据库前拒绝请求，Linux 和 macOS 使用各自的进程后端。
-还核对不完整的请求未发起数据库连接，真实建角结果能区分成功、名字占用和角色数达到上限。
+该组逐个操作验证参数不完整时在连接数据库前拒绝请求，Linux 和 macOS 使用各自的进程后端。
+真实建角回复须区分成功、名字占用和角色数达到上限。
 见[验收矩阵](../docs/specs/player-data-request-deadline.md#验收矩阵)。
 
 ```sh
 cmake --build --preset dev --target realm_journey_test realm_worker_test realm_sessions_test player_data_store_test configs_load_smoke_test bounded_work_pool_test
-ctest --preset dev -j 1 -R 'Realm(Worker|WorkerSaturation|ColdConnection|TransactionFailure|DefaultDeadline|Sessions)Test|PlayerData(Pool|Transaction|RetryFailure)Test|BoundedWorkPoolTest|RealmDataDeadline' --output-on-failure
+ctest --preset dev -j 1 -R 'Realm(Worker|WorkerSaturation|ColdConnection|ShortRead|TransactionFailure|DefaultDeadline|Sessions)Test|PlayerData(Pool|Transaction|RetryFailure)Test|BoundedWorkPoolTest|RealmDataDeadline' --output-on-failure
 ```

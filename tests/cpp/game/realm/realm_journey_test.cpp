@@ -87,11 +87,12 @@ protected:
             mode + ", data:" + data + "}); if (!r.ok) throw new Error(JSON.stringify(r));"
             "print(Number(r.count));"));
     }
-    void clear_fault(int minimum = 1) {
-        static_cast<void>(fault_mongo_.eval("admin",
+    int clear_fault(int minimum = 1) {
+        const auto after = fault_mongo_.eval("admin",
             "const r = db.runCommand({configureFailPoint:'failCommand', mode:'off'});"
             "if (!r.ok || Number(r.count) < " + std::to_string(fault_count_ + minimum) +
-            ") throw new Error(JSON.stringify(r));"));
+            ") throw new Error(JSON.stringify(r)); print(Number(r.count));");
+        return std::stoi(after) - fault_count_;
     }
     template <typename Call>
     void expect_deadline(std::string_view step, Call&& call,
@@ -295,16 +296,25 @@ TEST_F(RealmTransactionFailureTest, BlockedAbortReleasesTheWorkerBeforePublishin
     expect_rejected(session->create_character("Hero", soon()), 3005, "same name");
 }
 
-TEST_F(RealmTransactionFailureTest, ShortReadsCannotRestartTheSelectionDeadline) {
+class RealmShortReadTest : public RealmTransactionFailureTest {
+protected:
+    void prepare_services(const std::string& database) override {
+        RealmTransactionFailureTest::prepare_services(database);
+        rewrite(realm_root_.path() / "services" / "realm.lua",
+                "data_request_timeout_ms = 500", "data_request_timeout_ms = 1300");
+    }
+};
+
+TEST_F(RealmShortReadTest, ShortReadsCannotRestartTheSelectionDeadline) {
     auto session = login();
     ASSERT_NE(session, nullptr);
     const auto hero = session->create_character("Hero", soon());
     ASSERT_TRUE(hero.ok());
-    inject("{failCommands:['find'],blockConnection:true,blockTimeMS:225}");
+    inject("{failCommands:['find'],blockConnection:true,blockTimeMS:675}");
     expect_deadline("cumulative", [&](auto deadline) {
         return session->select_character(hero.value.character_id, deadline);
-    });
-    clear_fault(2);
+    }, 1550ms);
+    RecordProperty("cumulative_reads", clear_fault(2));
     const auto roster = session->list_characters(soon());
     ASSERT_TRUE(roster.ok());
     EXPECT_EQ(roster.value.last_selected_character_id, 0U);
