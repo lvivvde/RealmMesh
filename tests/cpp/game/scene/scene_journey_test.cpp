@@ -31,20 +31,21 @@ protected:
     virtual bool constrain_realm_output() const { return false; }
     virtual void stop_extra_scene() {}
     void enable_realm_metrics() {
-        realm_metrics_port_ = test_support::unused_loopback_ports(1).front();
+        realm_metrics_port_ = realm_ports_.reserve();
         rewrite(realm_root_.path() / "services/realm.lua", "metrics_port = 0",
                 "metrics_port = " + std::to_string(realm_metrics_port_));
     }
     void configure_dynamic_scene(
-        const std::filesystem::path& root, const std::string& database) {
+        const std::filesystem::path& root,
+        const std::string& database,
+        test_support::LoopbackPortReservations& ports) {
         rewrite(
             root / "services/scene.lua", "dynamic = false", "dynamic = true");
         rewrite(
             root / "common/discovery.lua",
             "required = false",
             "required = true");
-        const auto metrics_port =
-            test_support::unused_loopback_ports(1).front();
+        const auto metrics_port = ports.reserve();
         scene_metrics_ports_[root] = metrics_port;
         rewrite(
             root / "services/scene.lua",
@@ -65,7 +66,8 @@ protected:
             "REALMMESH_REALM_CERTIFICATE_FILE", (tls / "realm.pem").string());
         set_environment(
             "REALMMESH_REALM_PRIVATE_KEY_FILE", (tls / "realm.key").string());
-        scene_port_ = test_support::unused_loopback_ports(1).front();
+        test_support::LoopbackPortReservations scene_ports;
+        scene_port_ = scene_ports.reserve();
         copy_configs(
             scene_root_.path(),
             "return { services = { { name = \"scene\" } } }");
@@ -108,7 +110,7 @@ protected:
              .banned = false,
              .whitelisted = true});
         if (dynamic_scene()) {
-            configure_dynamic_scene(scene_root_.path(), database);
+            configure_dynamic_scene(scene_root_.path(), database, scene_ports);
             rewrite(
                 realm_root_.path() / "services/realm.lua",
                 "dynamic = false",
@@ -124,6 +126,7 @@ protected:
                 realm_root_.path() / "services/realm.lua",
                 "max_pending_output_bytes = 1048576",
                 "max_pending_output_bytes = 4096");
+        scene_ports.release();
         scene_.emplace(scene_root_.path());
         wait_for_port(scene_port_, "scene");
     }
@@ -375,6 +378,7 @@ protected:
     virtual bool start_second_scene() const { return true; }
     virtual std::pair<int, int> second_scene_entry() const { return {200, 300}; }
     void start_b() {
+        scene_b_ports_.release();
         scene_b_.emplace(root_b_.path());
         wait_for_port(port_b_, "scene-b");
     }
@@ -386,7 +390,7 @@ protected:
             "REALMMESH_SCENE2_CERTIFICATE_FILE", (tls / "scene2.pem").string());
         set_environment(
             "REALMMESH_SCENE2_PRIVATE_KEY_FILE", (tls / "scene2.key").string());
-        port_b_ = test_support::unused_loopback_ports(1).front();
+        port_b_ = scene_b_ports_.reserve();
         copy_configs(
             root_b_.path(), "return { services = { { name = \"scene\" } } }");
         const auto config = root_b_.path() / "services/scene.lua";
@@ -421,7 +425,8 @@ protected:
                 std::to_string(port_b_) +
                 ", instance_id = \"scene-dev-02\", server_identity = \"scene-dev-02.scene.service\", entry_x = " +
                 std::to_string(entry_x) + ", entry_y = " + std::to_string(entry_y) + " }},");
-        if (dynamic_scene()) configure_dynamic_scene(root_b_.path(), database);
+        if (dynamic_scene())
+            configure_dynamic_scene(root_b_.path(), database, scene_b_ports_);
         if (start_second_scene()) start_b();
     }
     void stop_extra_scene() override {
@@ -537,6 +542,7 @@ protected:
     }
     test_support::TemporaryDirectory root_b_{"scene-transfer-b-"};
     std::optional<MeshProcess> scene_b_;
+    test_support::LoopbackPortReservations scene_b_ports_;
     std::uint16_t port_b_{0};
 };
 #ifdef REALMMESH_DEMO_NODE
@@ -1236,11 +1242,11 @@ protected:
         set_environment(
             "REALMMESH_CHAT2_PRIVATE_KEY_FILE", (tls / "chat2.key").string());
 
-        const auto ports = test_support::unused_loopback_ports(4);
-        chat_a_port_ = ports[0];
-        chat_b_port_ = ports[1];
-        chat_a_metrics_ = ports[2];
-        chat_b_metrics_ = ports[3];
+        test_support::LoopbackPortReservations chat_a_ports, chat_b_ports;
+        chat_a_port_ = chat_a_ports.reserve();
+        chat_b_port_ = chat_b_ports.reserve();
+        chat_a_metrics_ = chat_a_ports.reserve();
+        chat_b_metrics_ = chat_b_ports.reserve();
         configure_chat(
             chat_a_root_.path(),
             "chat-dev-01",
@@ -1275,7 +1281,9 @@ protected:
             "                  host = \"127.0.0.1\", port = 1, channels = {2} },\n"
             "            },");
 
+        chat_a_ports.release();
         chat_a_.emplace(chat_a_root_.path());
+        chat_b_ports.release();
         chat_b_.emplace(chat_b_root_.path());
         wait_for_port(chat_a_port_, "chat-a");
         wait_for_port(chat_b_port_, "chat-b");

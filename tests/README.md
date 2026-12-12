@@ -262,6 +262,12 @@ Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
 检查查询失败后恢复、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
 查询失败与目标仍在注册表中两种情况。
 
+Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
+预留的套接字不监听，其他进程执行新程序时也不会继承它们。用
+`ctest --preset dev -j1 -R '^JourneyPortReservationTest' --output-on-failure`
+检查入口组和 Realm 启动前无法抢占端口、启动后能登录并完成心跳。出现分片就绪超时时，
+先在本轮 `ctest.log` 检查 Realm 的启动结果和端口绑定错误。
+
 每次运行写入`<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，冻结工作区和配置SHA256，
 保存发现清单、JUnit、GTest属性、实际HTTP指标（含零值拒绝系列）、原始服务日志和报告，并在
 目录旁生成tar.gz与`.sha256`。缺组、缺矩阵用例、缺数据库/回收/指标/日志、跳过、失败或运行中
