@@ -1,5 +1,6 @@
 #include "realmmesh/cluster/etcd_service_registry.hpp"
 #include "realmmesh/cluster/service_resolver.hpp"
+#include "realmmesh/test_support/registration_wait.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -9,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -151,6 +153,11 @@ std::string encoded_gateway_value() {
                       .dump());
 }
 
+std::string gateway_snapshot() {
+    return Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
+        .dump();
+}
+
 TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
     using Step = ScriptedEtcdHttpClient::Step;
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
@@ -213,6 +220,92 @@ TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     EXPECT_EQ(
         registry.discover("gateway"),
         std::vector<ServiceInstance>{gateway_instance()});
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(EtcdServiceRegistryTest, FailedReadDoesNotHideTheNextEmptySnapshot) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "read timeout"},
+        {"/v3/kv/range", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_FALSE(registry.try_discover("gateway"));
+    const auto recovered = registry.try_discover("gateway");
+    ASSERT_TRUE(recovered);
+    EXPECT_TRUE(recovered->empty());
+}
+
+TEST(RegistrationWaitTest, FailedReadCannotAuthorizeSameNameRestart) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-01"),
+        test_support::RegistrationState::Unknown);
+}
+
+TEST(RegistrationWaitTest, OnlyTheTargetInstanceMustLeave) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = gateway_snapshot();
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", response, {}},
+        {"/v3/kv/range", response, {}},
+        {"/v3/kv/range", response, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-02"),
+        test_support::RegistrationState::Absent);
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-01"),
+        test_support::RegistrationState::Present);
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway"),
+        test_support::RegistrationState::Present);
+}
+
+TEST(RegistrationWaitTest, RecoversFromTransientReadWhileOldInstanceIsAlive) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = gateway_snapshot();
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "timeout"},
+        {"/v3/kv/range", response, {}},
+        {"/v3/kv/range", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_NO_THROW(test_support::wait_for_registration_expiry(
+        registry, "gateway", "gateway-01", 1s, 1ms));
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(RegistrationWaitTest, TimeoutDistinguishesUnknownFromStillRegistered) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = gateway_snapshot();
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "read timeout"},
+        {"/v3/kv/range", response, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    for (const auto* reason : {"registration lookup failed: gateway/gateway-01",
+                               "old registration did not expire: gateway/gateway-01"}) {
+        try {
+            test_support::wait_for_registration_expiry(
+                registry, "gateway", "gateway-01", 1ms, 1ms);
+            FAIL() << "restart without a confirmed expiry";
+        } catch (const std::runtime_error& error) {
+            EXPECT_TRUE(std::string_view(error.what()).starts_with(reason));
+        }
+    }
     EXPECT_TRUE(http->complete());
 }
 
@@ -302,9 +395,7 @@ TEST(
     EtcdServiceRegistryTest,
     ResolverSeparatesUnknownEmptyAndCompleteSnapshots) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto populated =
-        Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
-            .dump();
+    const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", std::nullopt, "unavailable"},
         {"/v3/kv/range", R"({"kvs":[]})", {}},
@@ -327,9 +418,7 @@ TEST(
 }
 TEST(EtcdServiceRegistryTest, WatchIsNotReadyWhilePublishingChanges) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto populated =
-        Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
-            .dump();
+    const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", R"({"kvs":[]})", {}},
         {"/v3/kv/range", populated, {}},

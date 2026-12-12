@@ -441,9 +441,39 @@ public:
         return revoke_lease(lease_id);
     }
 
-    std::vector<ServiceInstance> discover(const ServiceType& type) const {
-        const auto result = try_discover(type);
-        return result.value_or(std::vector<ServiceInstance>{});
+    std::optional<std::vector<ServiceInstance>> try_discover(
+        const ServiceType& type) const {
+        const auto prefix = type_prefix(type);
+        Json response;
+        if (!call(
+                "/v3/kv/range",
+                {
+                    {"key", base64_encode(prefix)},
+                    {"range_end", base64_encode(prefix_range_end(prefix))},
+                },
+                response)) {
+            return std::nullopt;
+        }
+
+        std::vector<ServiceInstance> instances;
+        try {
+            for (const auto& key_value : response.value("kvs", Json::array())) {
+                const auto decoded =
+                    base64_decode(key_value.at("value").get<std::string>());
+                if (!decoded.has_value()) continue;
+                const auto instance = decode_instance(Json::parse(*decoded));
+                if (instance.has_value() && instance->type == type) {
+                    instances.push_back(std::move(*instance));
+                }
+            }
+        } catch (const Json::exception& exception) {
+            set_error(
+                "invalid etcd range response: " +
+                std::string(exception.what()));
+            return std::nullopt;
+        }
+        std::ranges::sort(instances, {}, &ServiceInstance::instance_id);
+        return instances;
     }
 
     WatchId watch(const ServiceType& type, ServiceEventHandler handler) {
@@ -627,41 +657,6 @@ private:
             "/v3/lease/revoke", {{"ID", std::to_string(lease_id)}}, response);
     }
 
-    std::optional<std::vector<ServiceInstance>> try_discover(
-        const ServiceType& type) const {
-        const auto prefix = type_prefix(type);
-        Json response;
-        if (!call(
-                "/v3/kv/range",
-                {
-                    {"key", base64_encode(prefix)},
-                    {"range_end", base64_encode(prefix_range_end(prefix))},
-                },
-                response)) {
-            return std::nullopt;
-        }
-
-        std::vector<ServiceInstance> instances;
-        try {
-            for (const auto& key_value : response.value("kvs", Json::array())) {
-                const auto decoded =
-                    base64_decode(key_value.at("value").get<std::string>());
-                if (!decoded.has_value()) continue;
-                const auto instance = decode_instance(Json::parse(*decoded));
-                if (instance.has_value() && instance->type == type) {
-                    instances.push_back(std::move(*instance));
-                }
-            }
-        } catch (const Json::exception& exception) {
-            set_error(
-                "invalid etcd range response: " +
-                std::string(exception.what()));
-            return std::nullopt;
-        }
-        std::ranges::sort(instances, {}, &ServiceInstance::instance_id);
-        return instances;
-    }
-
     void set_error(std::string error) const {
         const std::scoped_lock lock(error_mutex_);
         last_error_ = std::move(error);
@@ -739,7 +734,12 @@ bool EtcdServiceRegistry::unregister_instance(RegistrationId registration_id) {
 
 std::vector<ServiceInstance> EtcdServiceRegistry::discover(
     const ServiceType& type) const {
-    return impl_->discover(type);
+    return try_discover(type).value_or(std::vector<ServiceInstance>{});
+}
+
+std::optional<std::vector<ServiceInstance>> EtcdServiceRegistry::try_discover(
+    const ServiceType& type) const {
+    return impl_->try_discover(type);
 }
 
 WatchId EtcdServiceRegistry::watch(

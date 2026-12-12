@@ -55,6 +55,8 @@ public:
         RegistrationId registration_id) override;
     [[nodiscard]] std::vector<ServiceInstance> discover(
         const ServiceType& type) const override;
+    [[nodiscard]] std::optional<std::vector<ServiceInstance>> try_discover(
+        const ServiceType& type) const;
     [[nodiscard]] WatchId watch(
         const ServiceType& type, ServiceEventHandler handler) override;
     [[nodiscard]] bool cancel_watch(WatchId watch_id) override;
