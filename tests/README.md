@@ -147,6 +147,19 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 缓存；冷/热及生成头重建另外断言两个编译请求的 direct hit。[#119 后续评估](../docs/research/build-fixture-waits-119.md)
 记录局部收益与完整入口门槛的区别。
 
+## 四进程登录放行
+
+构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。
+每例用独立的 etcd 和隔离的 MongoDB 副本集数据库，10 个账号通过 TLS/TCP 登录。
+先启动 Login Verify、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
+零放行。随后启动 Gateway，分别把 Queue 的单批上限、Gateway 拉取额度和 Realm
+连接上限在临时配置中设为 3、4 和 5，其他两项保持开发默认值。
+
+逐批采样 Queue 的 `/metrics`，检查首批人数、已放行水位单调递增、单批上限、
+最终空队列和总批数。要求十个账号均完成 Handoff、进入 Realm 并通过心跳。
+报告里的 `elapsed_s` 从启动 Gateway 后开始观测时计时。这里只验证四进程放行行为，
+生产容量还需要单独测量。
+
 ## Scene S1–S5 验收
 
 `./scripts/run-scene-acceptance.sh --preset NAME --jobs N` 先构建再执行单分片状态机、

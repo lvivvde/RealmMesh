@@ -43,6 +43,16 @@ add_dev_services_test(
     "$<TARGET_FILE:new_chain_flow_test>"
     "$<TARGET_FILE:realm_mesh_loadgen>"
 )
+foreach(limit IN ITEMS Step Gateway Realm)
+    string(TOLOWER "${limit}" case_suffix)
+    add_dev_services_test(
+        FourProcessRelease${limit}
+        four_process_release_${case_suffix}
+        90
+        "$<TARGET_FILE:new_chain_flow_test>"
+        "$<TARGET_FILE:realm_mesh_loadgen>"
+    )
+endforeach()
 add_dev_services_test(
     FourProcessFailureRecovery
     four_process_failure_recovery
