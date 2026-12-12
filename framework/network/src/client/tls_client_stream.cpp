@@ -4,6 +4,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/sslerr.h>
 #include <openssl/x509v3.h>
 
 #include <fcntl.h>
@@ -80,6 +81,27 @@ constexpr std::chrono::milliseconds kStopCheckSlice{50};
     return ssl_error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
 }
 
+bool received_rejection(int ssl_error) {
+    if (ssl_error != SSL_ERROR_SSL) return false;
+    const auto code = ERR_peek_last_error();
+    if (ERR_GET_LIB(code) != ERR_LIB_SSL) return false;
+    switch (ERR_GET_REASON(code)) {
+    case SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE:
+    case SSL_R_SSLV3_ALERT_BAD_CERTIFICATE:
+    case SSL_R_SSLV3_ALERT_UNSUPPORTED_CERTIFICATE:
+    case SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED:
+    case SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED:
+    case SSL_R_SSLV3_ALERT_CERTIFICATE_UNKNOWN:
+    case SSL_R_TLSV1_ALERT_UNKNOWN_CA:
+    case SSL_R_TLSV1_ALERT_ACCESS_DENIED:
+    case SSL_R_TLSV1_ALERT_NO_APPLICATION_PROTOCOL:
+    case SSL_R_TLSV13_ALERT_CERTIFICATE_REQUIRED:
+        return true;
+    default:
+        return false;
+    }
+}
+
 struct SslContextDeleter {
     void operator()(SSL_CTX* value) const noexcept { SSL_CTX_free(value); }
 };
@@ -119,7 +141,17 @@ struct TlsClientStream::Impl final {
     std::unique_ptr<SSL_CTX, SslContextDeleter> context;
     std::unique_ptr<SSL, SslDeleter> ssl;
     std::string negotiated_alpn;
+    std::stop_token io_stop;
+    bool peer_rejected{false};
     bool closed{false};
+
+    bool wait_for_io(int error, StreamDeadline deadline) const {
+        return wait_ready(
+            descriptor,
+            events_for_ssl_error(error),
+            deadline,
+            io_stop.stop_possible() ? &io_stop : nullptr);
+    }
 
     ~Impl() {
         if (!closed) {
@@ -159,6 +191,10 @@ const std::string& TlsClientStream::negotiated_alpn() const noexcept {
     return impl_->negotiated_alpn;
 }
 
+bool TlsClientStream::peer_rejected() const noexcept {
+    return impl_->peer_rejected;
+}
+
 TlsClientStream::DialResult TlsClientStream::dial(
     std::string_view host,
     std::uint16_t port,
@@ -185,6 +221,7 @@ TlsClientStream::DialResult TlsClientStream::dial(
     }
 
     auto impl = std::make_unique<Impl>();
+    impl->io_stop = options.io_stop;
     // 客户端拨号(Chat 对端、TLS/TCP 拨号器)都经此创建套接字。Linux 直接带
     // SOCK_CLOEXEC,堵住其他线程恰在此刻 fork+exec 时的泄漏窗口;macOS 没有该标志，
     // 沿用原写法。
@@ -337,6 +374,7 @@ TlsClientStream::DialResult TlsClientStream::dial(
             result.failure = TlsDialFailure::Cancelled;
             return result;
         }
+        result.peer_rejected = received_rejection(error);
         result.verify_result = SSL_get_verify_result(impl->ssl.get());
         result.failure = TlsDialFailure::Handshake;
         return result;
@@ -359,6 +397,7 @@ bool TlsClientStream::write_all(std::span<const std::byte> data,
                                 StreamDeadline deadline) {
     std::size_t offset = 0;
     while (offset < data.size()) {
+        if (impl_->io_stop.stop_requested()) return false;
         std::size_t written = 0;
         ERR_clear_error();
         if (SSL_write_ex(
@@ -370,10 +409,10 @@ bool TlsClientStream::write_all(std::span<const std::byte> data,
         }
         const int error = SSL_get_error(impl_->ssl.get(), 0);
         if ((error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) &&
-            wait_ready(impl_->descriptor, events_for_ssl_error(error),
-                       deadline, nullptr)) {
+            impl_->wait_for_io(error, deadline)) {
             continue;
         }
+        impl_->peer_rejected = received_rejection(error);
         return false;
     }
     return true;
@@ -383,6 +422,7 @@ std::optional<std::size_t> TlsClientStream::read_some(
     std::span<std::byte> out,
     StreamDeadline deadline) {
     for (;;) {
+        if (impl_->io_stop.stop_requested()) return std::nullopt;
         std::size_t received = 0;
         ERR_clear_error();
         const int result =
@@ -395,10 +435,10 @@ std::optional<std::size_t> TlsClientStream::read_some(
             return 0;
         }
         if ((error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) &&
-            wait_ready(impl_->descriptor, events_for_ssl_error(error),
-                       deadline, nullptr)) {
+            impl_->wait_for_io(error, deadline)) {
             continue;
         }
+        impl_->peer_rejected = received_rejection(error);
         return std::nullopt;
     }
 }

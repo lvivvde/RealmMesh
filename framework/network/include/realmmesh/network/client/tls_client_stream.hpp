@@ -42,6 +42,7 @@ struct TlsClientOptions final {
     std::string certificate_chain_file;
     std::string private_key_file;
     std::string server_identity;
+    std::stop_token io_stop{};
 };
 
 struct ClientDialResult final {
@@ -61,6 +62,7 @@ public:
         TlsDialFailure failure{TlsDialFailure::None};
         int last_errno{0};
         long verify_result{0};
+        bool peer_rejected{false};
 
         [[nodiscard]] bool ok() const noexcept { return stream != nullptr; }
     };
@@ -81,6 +83,7 @@ public:
     [[nodiscard]] TransportProtocol protocol() const noexcept override;
     [[nodiscard]] ISecureByteStream* stream() noexcept override;
     [[nodiscard]] const std::string& negotiated_alpn() const noexcept;
+    [[nodiscard]] bool peer_rejected() const noexcept;
 
     [[nodiscard]] bool write_all(
         std::span<const std::byte> data,

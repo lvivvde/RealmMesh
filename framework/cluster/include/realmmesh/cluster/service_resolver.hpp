@@ -3,7 +3,7 @@
 #include "realmmesh/cluster/service_registry.hpp"
 
 #include <map>
-#include <mutex>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,13 +31,11 @@ public:
     endpoints() const;
 
 private:
-    void apply(const ServiceEvent& event);
+    struct Snapshot;
 
     IServiceRegistry& registry_;
-    ServiceType service_type_;
     network::TransportProtocol protocol_;
-    mutable std::mutex mutex_;
-    std::map<std::string, ServiceInstance> instances_;
+    std::shared_ptr<Snapshot> snapshot_;
     WatchId watch_id_{invalid_watch_id};
 };
 

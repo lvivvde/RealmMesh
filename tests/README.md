@@ -267,4 +267,8 @@ Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
 
 ## 好友服务
 
-运行 `ctest --preset dev -R "Friend(Journey|Protocol)Test" --output-on-failure`。两个独立 Friend 进程通过 etcd 发布端点，使用每个 Realm 的证书访问隔离的 MongoDB 副本集。用例覆盖离线申请、重启回读、幂等重放、越权、竞争最后一个申请名额、过期释放容量和资料缺失。
+运行 `ctest --preset dev -j1 -R '^Friend(Journey|FaultJourney|Protocol)Test' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
+
+`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+
+`FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。

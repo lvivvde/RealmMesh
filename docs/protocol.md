@@ -505,7 +505,7 @@ Chat重启后新Epoch不恢复旧回执的线语义。
 
 ## 好友服务内部 RPC
 
-Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。调用端 `realm::game::common::call_friend` 每次调用使用一条连接，截止最长 5 秒。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
+Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。`realm::game::common::call_friend` 向指定地址尝试一次。`FriendClient::call` 在同一个单调时钟截止时间内完成发现快照读取、连接、收发和切换，最长 5 秒。每次尝试使用一条新连接。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
 
 请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。名单查询只认操作者，省略目标、修改编号和签发时间。
 
@@ -529,3 +529,17 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、名单或申请队列已满 |
 | 10 EXPIRED、11 ID_CONFLICT | 修改编号的时间窗或绑定校验失败 |
 | 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、有界工作池已满 |
+
+`FriendCallResult` 是本地调用结果。`reply.status` 沿用上表，`state`、`attempts`、`instance_id` 和 `outcome_unknown` 只在调用端使用。`instance_id` 指最后尝试的实例，未尝试时为空。
+
+| `state` | 调用端行为 |
+|---|---|
+| `Replied` | 已取得业务结果或参数校验失败。包括 FORBIDDEN、EXPIRED、ID_CONFLICT 和 LIST_FULL，直接交给调用者处理 |
+| `IdentityRejected` | 身份配置无效、证书校验失败、收到明确的 TLS 拒绝或 ALPN 不匹配，停止尝试，检查双方证书和允许列表 |
+| `NoInstance` | 完整快照中没有获准且地址可用的端点，未拨号 |
+| `Unavailable` | 无完整快照，或连接失败、回复缺失、服务返回 UNAVAILABLE。已有快照时，可在预算内换实例 |
+| `Busy` | 客户端满额直接拒绝。若实例返回 BUSY，可在预算内换实例 |
+| `TimedOut` | 单次尝试超时且无法继续，或整次调用截止 |
+| `Stopped` | 客户端已停止，取消在途等待并拒绝新调用 |
+
+一次调用最多接触三个不同实例。仅遇到暂时故障、BUSY 或结果未知才自动切换。若修改可能已经发出且未取得确定结果，`outcome_unknown` 为真。后续实例繁忙、身份被拒或停止等待均不能证明先前的修改失败。只有重放取得事务记录中的原业务结果才能解除这次不确定性。调用服务须保留同一份请求，在有效期内以原编号、原签发时间、账号、操作者、操作和目标再次确认。不得自动另发新编号。查询失败时保留原视图，不能把资料读取失败当成空名单。
