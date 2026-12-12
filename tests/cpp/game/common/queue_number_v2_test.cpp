@@ -192,5 +192,5 @@ TEST(QueueNumberV2CodecTest, RejectsUnsafeConstructionAndIssueInputs) {
         static_cast<void>(codec().issue(invalid)), std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

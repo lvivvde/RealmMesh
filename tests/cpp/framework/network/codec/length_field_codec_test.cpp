@@ -124,5 +124,5 @@ TEST(LengthFieldCodecTest, RefusesToEncodeOversizedPayload) {
     EXPECT_THROW(codec.encode(bytes("12345")), std::length_error);
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

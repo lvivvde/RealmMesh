@@ -11,8 +11,6 @@
 
 namespace realm::game::scene {
 
-/// 单分片状态机。只产生候选;CONFIRM/ACTIVATE 表示 Realm 已持久提交。
-/// 所有方法由 Scene 帧线程串行调用,时间可注入以验证资源回收。
 class SceneShard final {
 public:
     using Clock = std::chrono::steady_clock;
@@ -68,4 +66,4 @@ private:
     std::map<std::uint64_t, Member> candidates_;
     std::vector<common::SceneEvent> events_;
 };
-}  // namespace realm::game::scene
+}

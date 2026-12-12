@@ -23,8 +23,6 @@ target_link_libraries(realm_queue_service PUBLIC
     realm_observability
     realm_service_host
 )
-# etcd v3 应答解析只在 queue_store 实现(.cpp),Lua 只用在配置解析与服务模块实现:
-# 私有依赖。包含 queue_config_lua.hpp 的目标自行链接 realm_scripting(#126)。
 target_link_libraries(realm_queue_service PRIVATE
     nlohmann_json::nlohmann_json
     realm_scripting

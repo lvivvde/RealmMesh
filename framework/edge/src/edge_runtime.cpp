@@ -214,7 +214,6 @@ void EdgeRuntime::process_outbound_commands() {
 void EdgeRuntime::process_command(OutboundCommand command) {
     switch (command.kind) {
     case CommandKind::Send: {
-        // established-only 契约:pending 或未知连接的发送都是契约违例。
         const auto record = connections_.record(command.connection_id);
         if (!record.has_value() || !record->established) {
             unknown_session_commands_.fetch_add(1);
@@ -225,8 +224,6 @@ void EdgeRuntime::process_command(OutboundCommand command) {
             successful_deliveries_.fetch_add(1);
         } else {
             failed_deliveries_.fetch_add(1);
-            // Queued 只代表 Runtime 已接管命令；实际交付失败必须让上层
-            // 最终观察到 ConnectionClosed，避免管线永久保留会话与额度。
             static_cast<void>(finish_close(command.connection_id));
         }
         break;
@@ -240,7 +237,6 @@ void EdgeRuntime::process_command(OutboundCommand command) {
         if (connections_.send(command.connection_id, command.payload) !=
             SendResult::Sent) {
             failed_deliveries_.fetch_add(1);
-            // 响应发不出去,连接不可用:终结并通知业务层。
             static_cast<void>(finish_close(command.connection_id));
             break;
         }
@@ -338,8 +334,6 @@ std::vector<EdgeEvent> EdgeRuntime::poll_events(
                 break;
             }
             case network::TransportEventKind::SessionClosed: {
-                // 已被本地关闭的连接此处查不到记录:终结已由 finish_close
-                // 的合成事件上报,不重复发布。
                 const auto closed = connections_.on_transport_closed(
                     transport->name(), event.session_id);
                 if (closed.has_value()) {
@@ -408,11 +402,9 @@ void EdgeRuntime::publish_event(EdgeEvent event) {
     }
 
     if (kind != EdgeEventKind::ConnectionClosed) {
-        // 队列满即视为该连接不可再服务;由此产生的终结事件同样进不了
-        // 队列,业务层以超时断连兜底。
         overload_disconnects_.fetch_add(1);
         static_cast<void>(connections_.close(connection_id));
     }
 }
 
-}  // namespace realm::edge
+}

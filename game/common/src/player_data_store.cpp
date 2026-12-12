@@ -54,12 +54,10 @@ constexpr std::string_view characters_collection = "characters";
 constexpr std::string_view metadata_collection = "store_metadata";
 constexpr std::string_view bootstrap_marker = "legacy_account_bootstrap";
 constexpr std::string_view schema_marker = "schema";
-/// 2:角色带 exp / last_training_seq,(realm_id, name) 唯一(#93)。
 constexpr std::int64_t schema_version = 2;
 constexpr std::size_t character_id_attempts = 8;
 constexpr int duplicate_key_code = 11000;
 
-/// 领域编号是 uint64,库内以 int64 按位存放：取值范围不收窄(ADR-0011)。
 [[nodiscard]] std::int64_t database_id(
     std::uint64_t value, std::string_view field) {
     if (value == 0) {
@@ -77,7 +75,6 @@ constexpr int duplicate_key_code = 11000;
     return std::bit_cast<std::uint64_t>(element.get_int64().value);
 }
 
-/// 经验、训练序号等非负计数;库内同样以 int64 存放。
 [[nodiscard]] std::int64_t database_counter(
     std::uint64_t value, std::string_view field) {
     if (value >
@@ -138,7 +135,6 @@ enum class Accessory { TrainingToken, StarChartRubbing };
     };
 }
 
-/// 随机非零 63 位角色编号:最高位恒 0,库内 int64 存放后仍为正数。
 [[nodiscard]] std::uint64_t random_character_id() {
     std::uint64_t value = 0;
     while (value == 0) {
@@ -156,8 +152,6 @@ enum class Accessory { TrainingToken, StarChartRubbing };
     return error.code().value() == duplicate_key_code;
 }
 
-/// 驱动与 BSON 异常统一映射为 PlayerDataError,调用方(Login Verifier 503、
-/// Gateway Unavailable)只需识别这一种数据源故障。
 template <typename Function>
 decltype(auto) translate_driver_errors(Function&& function) {
     try {
@@ -169,8 +163,6 @@ decltype(auto) translate_driver_errors(Function&& function) {
     }
 }
 
-/// 每进程只能存在一个驱动实例；三个服务在同一进程内(测试、all-in-one)
-/// 各自构造存储时共享它。
 void ensure_driver_instance() {
     static const mongocxx::instance instance{};
 }
@@ -336,7 +328,7 @@ struct BootstrapAccount final {
     return accounts;
 }
 
-}  // namespace
+}
 
 namespace {
 constexpr std::string_view scenes_collection = "character_scenes";
@@ -606,7 +598,7 @@ SceneWriteOutcome check_scene_transition(
     }
     return SceneWriteOutcome::Committed;
 }
-}  // namespace
+}
 
 namespace {
 bsoncxx::document::value instance_fields(const SceneInstanceState& record) {
@@ -738,8 +730,6 @@ public:
                 .whitelisted = domain_flag(view["whitelisted"]),
             };
         });
-        // Argon2 校验刻意耗时且占内存，放在连接归还连接池之后执行，避免
-        // 把同一进程的其他查询(含 Realm/Gateway 读路径)挡在口令校验之后。
         if (!record.has_value() || !credential_matches(hash, credential)) {
             return std::nullopt;
         }
@@ -801,7 +791,6 @@ public:
         return translate_driver_errors([&] {
             auto client = pool_->acquire();
             CharacterRoster roster;
-            // roster_seq 是账号内的创建序;导入/开通的角色没有它,排在前面。
             mongocxx::options::find ordered;
             ordered.sort(make_document(kvp("roster_seq", 1), kvp("_id", 1)));
             auto cursor = collection(*client, characters_collection)
@@ -864,8 +853,6 @@ public:
                                 const auto& checkpoint) {
                                 result.reset();
                                 missing_account = false;
-                                // 先写账号文档:同账号的并发创建在此写冲突,
-                                // 事务重试后看到对方已提交的角色再计数。
                                 mongocxx::options::find_one_and_update after;
                                 after.return_document(
                                     mongocxx::options::return_document::k_after);
@@ -935,8 +922,6 @@ public:
                             transaction_options());
                     } catch (const mongocxx::operation_exception& error) {
                         if (!is_duplicate_key(error)) throw;
-                        // 撞名(唯一索引)或撞号(_id):库中已有同名即撞名,
-                        // 否则换一个编号重试。
                         if (collection(*client, characters_collection)
                                 .find_one(make_document(
                                     kvp("realm_id", realm),
@@ -964,7 +949,6 @@ public:
         const auto account = database_id(account_id, "account_id");
         const auto character = realm_character(account_id, realm_id, character_id);
         if (!character.has_value()) return std::nullopt;
-        // 角色既不删除也不改派:归属一经确认,随后写账号没有竞态窗口。
         translate_driver_errors([&] {
             auto client = pool_->acquire();
             const auto result =
@@ -1161,7 +1145,6 @@ public:
                     return scene_state_from(key, stored->view());
                 } catch (const mongocxx::operation_exception& error) {
                     if (!is_duplicate_key(error)) throw;
-                    // 并发惰性初始化只创建一条记录；回读获胜者，不能覆盖已有状态。
                     const auto stored = collection(*client, scenes_collection)
                                             .find_one(filter.view());
                     if (!stored)
@@ -1475,8 +1458,6 @@ public:
             throw SceneWriteUncertain(
                 std::string("scene committed result invalid: ") + error.what());
         }
-        // CAS
-        // 明确未命中；只接受精确回放，绝不根据一次旧值回读推断另一笔超时写未提交。
         current = scene_state(write.character);
         if (!current) return {.outcome = SceneWriteOutcome::NotOwned};
         const auto conflict = check_scene_transition(*current, write);
@@ -1523,7 +1504,6 @@ public:
             auto client = pool_->acquire();
             mongocxx::options::update upsert;
             upsert.upsert(true);
-            // 只覆盖认证与准入字段；已选角色不受重新开通影响。
             try {
                 if (insert_only) {
                     static_cast<void>(collection(*client, accounts_collection).insert_one(
@@ -1593,8 +1573,6 @@ public:
                      .has_value()) {
                 throw PlayerDataError("account does not exist");
             }
-            // 归属字段放进过滤条件：同一编号已归属别的账号或 Realm 时不匹配，
-            // upsert 转为插入并撞上 _id 唯一约束，从而拒绝改派。
             mongocxx::options::update upsert;
             upsert.upsert(true);
             try {
@@ -1638,7 +1616,6 @@ public:
         const auto character = database_id(character_id, "character_id");
         translate_driver_errors([&] {
             auto client = pool_->acquire();
-            // 角色既不删除也不改派，先确认归属再写账号即无竞态窗口。
             mongocxx::options::find id_only;
             id_only.projection(make_document(kvp("_id", 1)));
             const auto owned =
@@ -1667,8 +1644,6 @@ public:
 
     [[nodiscard]] bool bootstrap_from_lua(
         const std::filesystem::path& accounts_file) {
-        // 每个服务启动都会进入这里;先做廉价检查，已导入的库不再读取与哈希
-        // Lua 账号。
         const bool pending = translate_driver_errors([&] {
             auto client = pool_->acquire();
             return bootstrap_pending(*client, nullptr);
@@ -1715,7 +1690,6 @@ public:
                     [&](mongocxx::client_session* transaction,
                         const auto& checkpoint) {
                         imported = false;
-                        // 哈希期间另一服务可能已完成导入，事务内重新确认。
                         if (!bootstrap_pending(*client, transaction)) return;
                         checkpoint();
                         // 先写标记：并发导入者在这里写冲突，事务
@@ -1743,7 +1717,6 @@ public:
                     },
                     transaction_options());
             } catch (const mongocxx::operation_exception& error) {
-                // 对方已提交的标记撞主键不是瞬时错误，不会被自动重试。
                 if (!is_duplicate_key(error) ||
                     bootstrap_pending(*client, nullptr)) {
                     throw;
@@ -1901,8 +1874,6 @@ private:
         static_cast<void>(collection(client, characters_collection)
                               .create_index(make_document(
                                   kvp("realm_id", 1), kvp("exp", -1), kvp("name", 1))));
-        // 角色名在 Realm 内按字节精确唯一(#93);库中已有重名时建索引失败,
-        // 服务拒绝启动,由运维先清理。
         static_cast<void>(collection(client, characters_collection)
                               .create_index(
                                   make_document(
@@ -1933,8 +1904,6 @@ private:
         if (version.get_int64().value < schema_version) migrate_to_v2(client);
     }
 
-    /// schema 1 → 2:给已有角色补经验与训练序号。幂等,几个服务并发
-    /// 启动时各执行一遍也只补一次。
     void migrate_to_v2(mongocxx::client& client) const {
         auto characters = collection(client, characters_collection);
         for (const std::string_view field : {"exp", "last_training_seq"}) {
@@ -1979,7 +1948,6 @@ private:
     std::chrono::milliseconds write_timeout_;
     std::chrono::milliseconds transaction_timeout_;
     CredentialHashCost credential_hash_cost_{CredentialHashCost::Interactive};
-    // mongocxx::pool 本身线程安全；可变状态只有它。
     mutable std::optional<mongocxx::pool> pool_;
 };
 
@@ -2128,4 +2096,4 @@ bool MongoPlayerDataStore::bootstrap_from_lua(
     return impl_->bootstrap_from_lua(accounts_file);
 }
 
-}  // namespace realm::game::common
+}

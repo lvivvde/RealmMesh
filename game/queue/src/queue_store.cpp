@@ -20,8 +20,6 @@ namespace {
 
 using Json = nlohmann::json;
 
-// base64 编解码与前缀 range_end 推导,与 etcd_service_registry 的同名
-// 文件内助手重复:注册中心未导出,暂不跨模块拉公共头(先例见 #41 裁决)。
 
 std::string base64_encode(std::string_view input) {
     static constexpr std::string_view alphabet =
@@ -104,8 +102,6 @@ struct RangePage final {
     bool more{false};
 };
 
-/// range 请求:range_end 为空 = 精确单 key；limit=0 = 不分页。调用失败
-/// 或应答不可解析返回 nullopt。
 [[nodiscard]] std::optional<RangePage> range_page(
     cluster::IEtcdHttpClient& client,
     const std::string& key,
@@ -164,8 +160,6 @@ range(
     return std::move(page->entries);
 }
 
-/// 额度整数字段:接受 JSON 无符号整数或十进制字符串(与注册中心同
-/// 宽容度);缺失/负数/非整返回 nullopt。
 [[nodiscard]] std::optional<std::uint64_t> budget_integer(
     const Json& value, const char* key) {
     const auto found = value.find(key);
@@ -176,7 +170,7 @@ range(
         return found->get<std::uint64_t>();
     }
     if (!found->is_string()) {
-        return std::nullopt;  // 含符号整数(负数)一律不认
+        return std::nullopt;
     }
     const auto text = found->get<std::string>();
     if (text.empty() || text.front() == '-') {
@@ -456,7 +450,7 @@ void validate_issuance_state(
     }
 }
 
-}  // namespace
+}
 
 EtcdQueueStore::EtcdQueueStore(
     Options options, std::shared_ptr<cluster::IEtcdHttpClient> client)
@@ -591,8 +585,6 @@ QueueIssueResult EtcdQueueStore::issue_or_recover(
         if (succeeded != body.end() && !succeeded->is_boolean()) {
             return fail_uncertain();
         }
-        // etcd JSON gateway omits the protobuf default `false`; missing is a
-        // compare miss, not a malformed response.
         if (succeeded == body.end() || !succeeded->get<bool>()) {
             const auto recovered = recovered_issue_result(
                 body, issuance_key, options_.snapshot_key, expires_at);
@@ -615,8 +607,6 @@ std::optional<BudgetAggregate> EtcdQueueStore::refresh_budgets() const {
     const auto gateway_prefix = options_.budget_prefix + "/gateway/";
     const auto realm_prefix = options_.budget_prefix + "/realm/";
 
-    // 任一前缀不可达即整体失败:本批停放优于用过期/残缺额度过量放行。
-    // 前缀查询:range_end 取前缀上界,空应答与失败同样 fail-closed。
     const auto gateway_kvs =
         range(*client_, gateway_prefix, prefix_range_end(gateway_prefix));
     const auto realm_kvs =
@@ -632,7 +622,7 @@ std::optional<BudgetAggregate> EtcdQueueStore::refresh_budgets() const {
         try {
             budget = Json::parse(value);
         } catch (const Json::exception&) {
-            continue;  // 损坏条目跳过,可用性优先
+            continue;
         }
         const auto conn_free = budget_integer(budget, "conn_free");
         const auto fetch_free = budget_integer(budget, "fetch_free");
@@ -660,17 +650,12 @@ std::optional<BudgetAggregate> EtcdQueueStore::refresh_budgets() const {
 }
 
 std::optional<QueueSnapshot> EtcdQueueStore::load_snapshot() const {
-    // 精确 key 读取(range_end 为空)。三态契约:无快照返回 nullopt
-    // (确属空状态,从零开始);etcd 不可达或快照损坏抛出——冷备未知
-    // 时从零重发会与存量号牌冲突,启动必须失败(fail-closed)。
     const auto kvs = range(*client_, options_.snapshot_key, "");
     if (!kvs.has_value()) {
         throw std::runtime_error(
             "queue snapshot load failed: etcd unavailable");
     }
     if (kvs->empty()) {
-        // snapshot 与 issuance 必须成对为空。只剩映射意味着权威状态被
-        // 部分删除；若从 next_number=1 启动，另一身份会复用存量号码。
         const auto issuance = range_page(
             *client_, options_.issuance_prefix + "/",
             prefix_range_end(options_.issuance_prefix + "/"), 1);
@@ -707,4 +692,4 @@ bool EtcdQueueStore::save_snapshot(
     return body.has_value();
 }
 
-}  // namespace realm::game::queue
+}

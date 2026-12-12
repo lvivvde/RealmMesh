@@ -14,8 +14,6 @@ runs:
       id: prepare
       shell: bash
       run: python3 tools/build-bench/ci_cache.py setup --source "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/realmmesh-ccache-acceptance" --preset '${{ inputs.preset }}' --jobs '${{ inputs.jobs }}'
-    # A deliberately absent key causes a real restore-action failure. The
-    # subsequent cold source build and unchanged full suite verify continuation.
     - name: Controlled unavailable-restore fixture
       id: unavailable
       uses: actions/cache/restore@v4

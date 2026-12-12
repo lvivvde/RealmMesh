@@ -12,7 +12,6 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 realmmesh_mongodb_root="${project_root}"
-# shellcheck source=lib/mongodb-tools.sh
 source "${project_root}/scripts/lib/mongodb-tools.sh"
 data_dir="${REALMMESH_MONGODB_DATA_DIR:-${project_root}/.runtime/mongodb}"
 port="${REALMMESH_MONGODB_PORT:-27017}"
@@ -37,8 +36,6 @@ mkdir -p "${data_dir}"
 mongod_pid=$!
 trap 'kill -TERM "${mongod_pid}" 2>/dev/null || true; wait "${mongod_pid}" 2>/dev/null || true' INT TERM EXIT
 
-# 副本集成员地址必须与服务 URI 中的主机一致，否则驱动会按 rs0 的成员表去连
-# 一个不可达的主机名。
 "${project_root}/scripts/mongodb-init-replset.sh" "${mongosh_bin}" "127.0.0.1:${port}"
 
 echo "mongod rs0 primary on 127.0.0.1:${port} (log: ${data_dir}/mongod.log)"

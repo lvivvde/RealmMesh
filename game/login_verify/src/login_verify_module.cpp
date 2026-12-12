@@ -11,8 +11,6 @@
 namespace realm::game::login_verify {
 namespace {
 
-/// HTTPS 请求循环形态:无接入面 runtime,tick 驱动服务边轮询并补发验签
-/// 响应。
 class LoginVerifyModule final : public service_host::ServiceModule {
 public:
     explicit LoginVerifyModule(
@@ -43,7 +41,7 @@ private:
     LoginVerifyService service_;
 };
 
-}  // namespace
+}
 
 LoginVerifyConfig load_login_verify_config(
     const service_host::LayeredConfig& config) {
@@ -60,4 +58,4 @@ std::unique_ptr<service_host::ServiceModule> make_login_verify_module(
     return std::make_unique<LoginVerifyModule>(context);
 }
 
-}  // namespace realm::game::login_verify
+}

@@ -30,7 +30,6 @@ std::chrono::system_clock::time_point at_time(std::int64_t seconds) {
     return std::chrono::system_clock::time_point(std::chrono::seconds{seconds});
 }
 
-// 测试自带的 hex 解码,独立于被测的 parse_identity_seed_hex。
 Ed25519Seed seed_from(std::string_view hex) {
     Ed25519Seed seed{};
     for (std::size_t index = 0; index < seed.size(); ++index) {
@@ -82,8 +81,6 @@ JsonObject valid_payload() {
     };
 }
 
-// 测试持有种子,可以为任意(含恶意)的 header/payload 造出合法签名,
-// 以覆盖 issue() 永远不会产出、但 validate() 必须拒绝的分支。
 std::string craft_token(
     const Ed25519Seed& seed,
     const JsonObject& header,
@@ -118,21 +115,12 @@ std::string craft_token(
         base64url_encode(std::as_bytes(std::span{signature}));
 }
 
-// 把指定位置换成另一个仍在 base64url 字母表内的字符:语法仍合法,
-// 但签名/语义必然失配。
 std::string flip_char(std::string_view token, std::size_t index) {
     std::string flipped{token};
     flipped[index] = flipped[index] == 'A' ? 'B' : 'A';
     return flipped;
 }
 
-// 互验 fixture(两条,同一种子、同 claims,签名实现不同):
-// RFC 8037 A.3 种子 9d61b19d…7f60 派生 Ed25519 私钥,公钥 = A.3 向量
-// d75a9801…511a;签名均为 64B 裸 R‖S。
-// ① Node(crypto.sign,PKCS8 DER = 302e020100300506032b657004220420 ‖ 种子):
-//    payload 键序与 JsonCodec 输出一致(排序)。
-// ② PyJWT(jwt.encode(payload, Ed25519PrivateKey, algorithm="EdDSA")):
-//    payload 保持字典插入序(iss 在前),恰好证明解析与键序无关。
 constexpr std::string_view node_signed_token =
     "eyJhbGciOiJFZERTQSIsImtpZCI6InRlc3Qta2lkIiwidHlwIjoiSldUIn0"
     ".eyJhdWQiOiJyZWFsbW1lc2gtYWNjZXNzIiwiZXhwIjoxNzAwMDAxODAwLCJpYXQiOjE3MD"
@@ -499,5 +487,5 @@ TEST(IdentityTokenTest, ParsesSeedHexStrictly) {
         std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

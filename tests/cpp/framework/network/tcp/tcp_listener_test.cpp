@@ -91,24 +91,12 @@ TEST(TcpListenerTest, AcceptsIpv4ThroughAnIpv6DualStackListener) {
     EXPECT_TRUE(listener.accept().has_value());
 }
 
-/// 进程级兜底:TCP 平台后端在静态初始化阶段(早于 main)把 SIGPIPE 置为
-/// 忽略,因此这里读回的"旧处置"必须是 SIG_IGN。这一层独立于
-/// SO_NOSIGPIPE/MSG_NOSIGNAL,覆盖未经传输层创建的原生套接字。
-///
-/// 放在本文件是刻意的:静态库只在用到其符号时才被拉进二进制,本可执行文件
-/// 因为用 TcpListener(→ create_stream_socket)才会链入平台后端 TU,这份初始化
-/// 才会真的执行;单独拆一个文件反而需要人为制造引用。
 TEST(TcpPlatformTest, IgnoresSigpipeProcessWide) {
     const auto previous = std::signal(SIGPIPE, SIG_IGN);
     ASSERT_NE(previous, SIG_ERR);
     EXPECT_EQ(previous, SIG_IGN);
 }
 
-/// 客户端在三次握手完成后、服务端 accept 之前就 RST 掉连接:内核仍会把这条
-/// 夭折连接从完成队列交出来(macOS 上对它做的首组套接字选项立即 EINVAL,
-/// Linux 则由 accept4 直接报 ECONNABORTED)。accept 路径必须把这类死连接
-/// 静默丢弃,而不是掀翻调用方的事件循环——M3 规模冒烟下客户端 RST 很常见,
-/// 该缺陷曾被定位为服务 tick 线程 terminate 的元凶。
 TEST(TcpListenerTest, AcceptDropsConnectionResetBeforeAccept) {
     using namespace std::chrono_literals;
 
@@ -118,8 +106,6 @@ TEST(TcpListenerTest, AcceptDropsConnectionResetBeforeAccept) {
     event_loop->add(to_event_loop_handle(listener.native_handle()), EventInterest::Read);
 
     for (int round = 0; round < 8; ++round) {
-        // 连接先落进完成队列,停一小拍再以 SO_LINGER{1,0} 发 RST,保证
-        // accept 之前内核已经见过复位。
         const int client_descriptor = connect_to_loopback(listener.local_port());
         const SocketGuard client{client_descriptor};
         std::this_thread::sleep_for(20ms);
@@ -131,8 +117,6 @@ TEST(TcpListenerTest, AcceptDropsConnectionResetBeforeAccept) {
             0);
         ASSERT_FALSE(event_loop->wait(500ms).empty());
 
-        // 夭折连接要么被 accept 交出来(内部跳过),要么已被内核丢弃
-        // (返回 nullopt);无论哪种,都不得抛异常。
         const auto accepted = listener.accept();
         if (accepted.has_value()) {
             const SocketGuard discarded{accepted->native_handle()};
@@ -140,5 +124,5 @@ TEST(TcpListenerTest, AcceptDropsConnectionResetBeforeAccept) {
     }
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

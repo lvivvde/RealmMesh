@@ -272,5 +272,5 @@ TEST(SceneShardTest, ConfiguredSecondShardRejectsFirstShardRoutes) {
     auto wrong = request(internal::OPERATION_SNAPSHOT);
     EXPECT_EQ(shard.handle(1, wrong).status(), internal::STATUS_NOT_FOUND);
 }
-}  // namespace
-}  // namespace realm::game::scene
+}
+}

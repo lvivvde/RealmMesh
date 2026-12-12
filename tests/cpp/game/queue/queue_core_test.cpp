@@ -121,7 +121,6 @@ TEST(QueueCoreTest, AdmitRateMeasuredOverFixedWindow) {
     static_cast<void>(core.release_batch(BudgetAggregate{3000, 3000}, at_time(0)));
     static_cast<void>(core.release_batch(BudgetAggregate{3000, 3000}, at_time(2)));
     EXPECT_EQ(core.admit_rate(at_time(2)), 600U);
-    // 只剩 t=2s 的 3000 在窗内(300/s),窗滑过后归零。
     EXPECT_EQ(core.admit_rate(at_time(11)), 300U);
     EXPECT_EQ(core.admit_rate(at_time(13)), 0U);
 }
@@ -143,9 +142,7 @@ TEST(QueueCoreTest, SnapshotRoundTripsThroughRestore) {
     EXPECT_EQ(restored.released_number(), 3U);
     EXPECT_EQ(restored.next_number(), 4U);
     EXPECT_EQ(restored.admit_rate(at_time(1)), 0U);
-    // 发号事务提交后的新快照由 QueueTicketing 恢复进域核心。
     restore_issued(restored, 4, at_time(1));
-    // 已发未放行 = 1,放行量只到 1。
     EXPECT_EQ(
         restored.release_batch(BudgetAggregate{100, 100}, at_time(2)), 1U);
     EXPECT_EQ(restored.released_number(), 4U);
@@ -196,5 +193,5 @@ TEST(QueueCoreTest, RestoreRejectsInconsistentSnapshot) {
     EXPECT_THROW(core.restore(future, at_time(0)), std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

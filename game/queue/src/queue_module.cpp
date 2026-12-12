@@ -10,7 +10,6 @@
 namespace realm::game::queue {
 namespace {
 
-/// HTTPS 请求循环形态:无接入面 runtime,tick 驱动服务边轮询与放行帧。
 class QueueModule final : public service_host::ServiceModule {
 public:
     explicit QueueModule(const service_host::ServiceModuleContext& context)
@@ -39,7 +38,7 @@ private:
     QueueService service_;
 };
 
-}  // namespace
+}
 
 QueueConfig load_queue_config(const service_host::LayeredConfig& config) {
     return parse_queue_config(service_host::lua_root(config));
@@ -50,4 +49,4 @@ std::unique_ptr<service_host::ServiceModule> make_queue_module(
     return std::make_unique<QueueModule>(context);
 }
 
-}  // namespace realm::game::queue
+}

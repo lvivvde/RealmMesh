@@ -65,7 +65,7 @@ namespace {
         static_cast<std::int32_t>(integer("y", 0, common::scene_coordinate_max))};
 }
 
-}  // namespace
+}
 
 RealmConfig parse_realm_config(const sol::table& root) {
     const sol::object section = root.raw_get<sol::object>("realm");
@@ -270,4 +270,4 @@ RealmConfig parse_realm_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::realm
+}

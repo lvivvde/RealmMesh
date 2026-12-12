@@ -21,10 +21,6 @@ using TimePoint = Clock::time_point;
 
 enum class PortFailureCategory { Protocol, Transport, Timeout };
 
-/// Recovery selected by a transport operation. Retry keeps the current
-/// credential chain; Restart discards Queue Number/Admission Grant and
-/// starts again at Login Verifier; Fail ends the chain without retry (the
-/// account itself is not admissible, e.g. edge error 1007).
 enum class PortRecovery { Retry, Restart, Fail };
 
 struct PortStatus final {
@@ -68,8 +64,6 @@ struct ProgressResult final {
 
 struct TicketMeResult final {
     std::uint64_t position{0};
-    /// Empty while queued; populated only with the short-lived Admission
-    /// Grant once the Queue Number's release window is open.
     std::string admission_grant;
     std::chrono::seconds admission_grant_ttl{0};
 };
@@ -79,8 +73,6 @@ struct HandoffResult final {
     std::vector<network::client::EndpointCandidate> realm_endpoints;
 };
 
-/// Gateway 与 Realm 的远程连接所有权。Transport 返回独占句柄；离开作用域
-/// 即关闭，调用方不再承担配对 drop 调用。
 class GatewaySession {
 public:
     GatewaySession() = default;
@@ -89,18 +81,12 @@ public:
     GatewaySession& operator=(const GatewaySession&) = delete;
 };
 
-/// Realm Session 业务调用的结局(#93)。Rejected 携带 EdgeError 码
-/// (3003-3010、429),会话仍可用;Displaced 表示同账号新会话入场、本会话
-/// 已被服务端关闭(1409);Disconnected 为连接断开或超时;Malformed 为
-/// 回包无法解码。后三者之后会话不可再用。
 enum class RealmCallStatus { Ok, Rejected, Displaced, Disconnected, Malformed };
 
 template <typename T>
 struct RealmReply final {
     RealmCallStatus status{RealmCallStatus::Disconnected};
-    /// 仅 Rejected:EdgeError.code。
     int error_code{0};
-    /// 仅 Rejected 且为 429:服务端建议的重试等待。
     std::chrono::seconds retry_after{0};
     T value{};
 
@@ -109,7 +95,6 @@ struct RealmReply final {
     }
 };
 
-/// 角色列表里的一项(1402/1404/1406 的 CharacterSummary)。
 struct RealmCharacterView final {
     std::uint64_t character_id{0};
     std::string name;
@@ -124,13 +109,11 @@ struct RealmCharacterView final {
 
 struct RealmRoster final {
     std::vector<RealmCharacterView> characters;
-    /// 0 表示本 Realm 尚无上次选择。
     std::uint64_t last_selected_character_id{0};
 };
 
 struct RealmSelection final {
     RealmCharacterView character;
-    /// 已提交的最后训练序号;下一次训练用 training_seq + 1。
     std::uint64_t training_seq{0};
 };
 
@@ -139,7 +122,6 @@ struct RealmTraining final {
     std::uint64_t exp{0};
     std::uint32_t level{0};
     std::uint64_t seq{0};
-    /// 重放上一次已提交的训练(seq == last)而非新写入。
     bool replayed{false};
     std::uint64_t training_tokens{0};
 };
@@ -155,16 +137,12 @@ public:
     RealmSession(const RealmSession&) = delete;
     RealmSession& operator=(const RealmSession&) = delete;
 
-    /// 已认证 Realm Session 的生命周期 Interface：心跳走生产
-    /// 1105/1106 wire，close 幂等地执行有序关闭。
     [[nodiscard]] virtual bool heartbeat(TimePoint deadline) = 0;
     virtual void close() noexcept = 0;
     [[nodiscard]] virtual SceneSession* scene() noexcept { return nullptr; }
     [[nodiscard]] virtual ChatSession* chat() noexcept { return nullptr; }
     [[nodiscard]] virtual PartySession* party() noexcept { return nullptr; }
 
-    /// Realm 业务(#93):选角阶段 list/create/select,游戏中阶段 train。
-    /// 阶段由服务端裁决,错位回 Rejected(3003)。一次只跑一个请求。
     [[nodiscard]] virtual RealmReply<RealmRoster> list_characters(
         TimePoint deadline) = 0;
     [[nodiscard]] virtual RealmReply<RealmCharacterView> create_character(
@@ -187,8 +165,6 @@ public:
         bool equipped, TimePoint deadline) = 0;
 };
 
-/// 登录链路唯一远程依赖 Seam。Session 参数把协议操作绑定到准确连接，
-/// 成功与失败路径都由 RAII 保证清理。
 class LoginChainTransport {
 public:
     virtual ~LoginChainTransport() = default;
@@ -232,7 +208,6 @@ struct LoginChainConfig final {
     std::chrono::milliseconds gateway_retry_delay{200};
     std::chrono::milliseconds realm_retry_delay{200};
     std::chrono::seconds enter_realm_ttl{60};
-    /// 压测策略只替换轮询节奏，不改变状态、凭据或回退语义。
     std::chrono::milliseconds pressure_poll_interval{10};
     void (*on_queue_position)(std::uint64_t){nullptr};
 };
@@ -240,8 +215,6 @@ struct LoginChainConfig final {
 enum class LoginTarget { Verify, Tickets, Poll, Gateway, GatewaySoak, Full };
 enum class PollingProfile { ClientRealistic, Pressure };
 
-/// 经过构造约束的一次运行。六个命名工厂杜绝 target 与数据字段的
-/// 随意组合。
 class LoginRun final {
 public:
     [[nodiscard]] static LoginRun verify(
@@ -377,8 +350,6 @@ private:
     std::variant<LoginSuccess, LoginFailure> value_;
 };
 
-/// 登录链路 Module：一个 run Interface，内部隐藏轮询、回退、竞速与
-/// 会话转移。
 class LoginChain final {
 public:
     explicit LoginChain(
@@ -431,4 +402,4 @@ private:
     PollingProfile polling_profile_{PollingProfile::ClientRealistic};
 };
 
-}  // namespace realm::game::client
+}

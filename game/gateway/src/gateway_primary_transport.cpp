@@ -24,7 +24,7 @@ namespace {
     return static_cast<std::size_t>(kind);
 }
 
-}  // namespace
+}
 
 std::vector<edge::EdgeEvent> EdgeRuntimePrimaryTransport::drain_events(
     std::size_t max_events) {
@@ -116,4 +116,4 @@ PrimaryTransportResult InMemoryGatewayPrimaryTransport::execute(
     return result;
 }
 
-}  // namespace realm::game::gateway
+}

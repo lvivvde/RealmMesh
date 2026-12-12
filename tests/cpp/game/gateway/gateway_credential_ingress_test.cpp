@@ -53,5 +53,5 @@ TEST(GatewayCredentialIngressTest, BoundsEnvelopeBeforeDecode) {
     EXPECT_EQ(check.status, GatewayIngressStatus::Oversized);
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

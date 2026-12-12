@@ -11,4 +11,4 @@ std::unique_ptr<IMessageTransport> make_quic_transport(
         "time");
 }
 
-}  // namespace realm::network
+}

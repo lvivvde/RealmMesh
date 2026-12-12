@@ -31,8 +31,6 @@ using common::JsonCodec;
 using common::JsonObject;
 using common::JsonValue;
 
-/// 放行响应按 spec 携带嵌套 admit_grant(JsonCodec 只编扁平对象):
-/// 截取嵌套对象解码;嵌套体内无子对象,首个 '}' 即闭合。
 [[nodiscard]] std::optional<JsonObject> decode_admit_grant(
     std::string_view body) {
     static constexpr std::string_view marker = "\"admit_grant\":";
@@ -48,8 +46,6 @@ using common::JsonValue;
     return JsonCodec::decode(body.substr(start, end - start + 1));
 }
 
-/// 只测 QueueHandler 外显行为:路由、Bearer 分档拒绝、幂等发号、
-/// 位次与放行重签。时间注入可推进,验证号牌时效。
 class QueueHandlerTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -85,7 +81,6 @@ protected:
             &metrics_);
     }
 
-    /// jti 需 32 字符小写 hex;suffix 变体保证不同身份。
     [[nodiscard]] static std::string jti(std::string_view suffix) {
         std::string hex(32 - suffix.size(), 'a');
         hex += suffix;
@@ -161,7 +156,6 @@ TEST_F(QueueHandlerTest, IssuesSequentialNumbersForDistinctIdentities) {
     ASSERT_TRUE(second_payload.has_value());
     EXPECT_EQ(std::get<std::int64_t>(second_payload->at("number")), 2);
 
-    // Queue Number v2 绑定身份 jti；它没有 admitted 准入 claim。
     const auto* token = std::get_if<std::string>(
         &first_payload->at("queue_number_token"));
     ASSERT_NE(token, nullptr);
@@ -169,8 +163,6 @@ TEST_F(QueueHandlerTest, IssuesSequentialNumbersForDistinctIdentities) {
     ASSERT_TRUE(claims.has_value());
     EXPECT_EQ(claims->number, 1U);
     EXPECT_EQ(claims->identity_jti, jti("01"));
-    // 号牌寿命 = min(身份 Token 到期, iat + queued_number_ttl)(#79):身份
-    // Token 的 1800s 比 3600s 的号牌 TTL 更短,凭据不得比它绑定的身份活得久。
     EXPECT_EQ(
         std::chrono::duration_cast<std::chrono::seconds>(
             claims->expires_at - claims->issued_at),
@@ -244,7 +236,6 @@ TEST_F(QueueHandlerTest, MissingOrMalformedBearerIs1001) {
 }
 
 TEST_F(QueueHandlerTest, InvalidIdentityIs1001) {
-    // 被篡改的身份 Token:换掉签名段末字符(仍三段式,必验签失败)。
     std::string token = identity_token(jti("01"));
     ASSERT_FALSE(token.empty());
     token.back() = token.back() == 'a' ? 'b' : 'a';
@@ -253,7 +244,6 @@ TEST_F(QueueHandlerTest, InvalidIdentityIs1001) {
     EXPECT_EQ(tampered.status, 401);
     EXPECT_EQ(code_of(tampered), QueueHandler::error_invalid_credentials);
 
-    // 非本服务签发(issuer 不符)。
     const auto foreign = handler_->handle(
         request(
             "POST",
@@ -268,7 +258,6 @@ TEST_F(QueueHandlerTest, InvalidIdentityIs1001) {
     EXPECT_EQ(foreign.status, 401);
     EXPECT_EQ(code_of(foreign), QueueHandler::error_invalid_credentials);
 
-    // 过期(now 越过 exp + 宽限)。
     const auto expired_token = identity_codec_->issue(IdentityClaims{
         .issuer = std::string{kIssuer},
         .account_id = 4242,
@@ -303,7 +292,6 @@ TEST_F(QueueHandlerTest, ProgressReportsWaterLevelsAndCachePolicy) {
         std::get<std::int64_t>(payload->at("server_time")),
         1'700'000'000);
 
-    // 放行后水位与实测速率进响应:发 30 号、步长内一次放 30 → 30/10s。
     for (int index = 0; index < 30; ++index) {
         ASSERT_EQ(
             handler_
@@ -333,7 +321,6 @@ TEST_F(QueueHandlerTest, QueuedNumberReportsLivePosition) {
     ASSERT_EQ(first.status, 202);
     ASSERT_EQ(second.status, 202);
 
-    // 放 1 号:1 号转放行,2 号仍在队,位次 = 2 - 1 = 1。
     ASSERT_EQ(
         core_->release_batch(
             BudgetAggregate{.gateway_admission = 100, .realm_connections = 1},
@@ -352,9 +339,7 @@ TEST_F(QueueHandlerTest, QueuedNumberReportsLivePosition) {
     ASSERT_TRUE(payload.has_value());
     EXPECT_EQ(std::get<std::string>(payload->at("status")), "queued");
     EXPECT_EQ(std::get<std::int64_t>(payload->at("position")), 1);
-    // 速率为 0(窗口未建立)时估时取 0(spec 裁决)。
     EXPECT_EQ(std::get<std::int64_t>(payload->at("estimated_wait_seconds")), 0);
-    // 未放行响应不带放行凭证。
     EXPECT_EQ(payload->find("queue_number_token"), payload->end());
 }
 
@@ -377,8 +362,6 @@ TEST_F(QueueHandlerTest, ReleasedNumberGetsIdentityBoundAdmissionGrant) {
     const auto admitted = handler_->handle(
         request("GET", "/v1/queue/tickets/me", *token));
     ASSERT_EQ(admitted.status, 200);
-    // 外层契约(§5.1):状态/位次/估时,无散置凭证字段;凭证嵌套在
-    // admit_grant 内且含号值(encode 键序确定,首尾段可比对)。
     EXPECT_TRUE(std::string_view{admitted.body}.starts_with(
         R"({"admit_grant":{"admission_grant":")"));
     EXPECT_TRUE(std::string_view{admitted.body}.ends_with(
@@ -386,19 +369,15 @@ TEST_F(QueueHandlerTest, ReleasedNumberGetsIdentityBoundAdmissionGrant) {
     const auto grant_payload = decode_admit_grant(admitted.body);
     ASSERT_TRUE(grant_payload.has_value());
     EXPECT_EQ(std::get<std::int64_t>(grant_payload->at("number")), 1);
-    // 剩余窗口必须由 Grant 自身的 exp 派生下发(而不是一个占位 0,更不能让
-    // 客户端拿自己的常量去猜):这里放行批次刚建立,窗口即配置的全长。
     const auto expires_in =
         std::get<std::int64_t>(grant_payload->at("expires_in"));
     EXPECT_EQ(expires_in, 300);
 
-    // 放行凭证与 Queue Number 分离，HTTP 只返回 Admission Grant。
     const auto* grant = std::get_if<std::string>(
         &grant_payload->at("admission_grant"));
     ASSERT_NE(grant, nullptr);
     EXPECT_FALSE(grant->empty());
 
-    // 原 Queue Number 可重复查询；Grant 保持确定性而非二次作为查询票据。
     const auto again = handler_->handle(
         request("GET", "/v1/queue/tickets/me", *token));
     ASSERT_EQ(again.status, 200);
@@ -451,7 +430,6 @@ TEST_F(QueueHandlerTest, InvalidOrExpiredNumberIs2001) {
     EXPECT_EQ(garbage.status, 401);
     EXPECT_EQ(code_of(garbage), QueueHandler::error_invalid_number);
 
-    // 过期号牌:签发于 now,查询时已越过 exp + 宽限。
     const auto stale = number_codec_->issue(common::QueueNumberV2Issue{
         .identity_jti = jti("01"),
         .number = 1,
@@ -489,8 +467,6 @@ TEST_F(QueueHandlerTest, HealthzAndQueryStrings) {
     EXPECT_EQ(progress.status, 200);
 }
 
-/// progress 判定点直写源站直查量(#34/#47):仅 GET 命中计数,
-/// 方法不符(405)不计。
 TEST_F(QueueHandlerTest, MetricsCountProgressRequests) {
     static_cast<void>(handler_->handle(request("GET", "/v1/queue/progress")));
     static_cast<void>(handler_->handle(
@@ -503,5 +479,5 @@ TEST_F(QueueHandlerTest, MetricsCountProgressRequests) {
         text.find("progress_requests_total 2\n"), std::string::npos);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

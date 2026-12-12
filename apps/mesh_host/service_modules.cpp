@@ -12,13 +12,11 @@ namespace realm::mesh_host {
 
 service_host::ServiceModuleRegistry game_service_modules() {
     service_host::ServiceModuleRegistry modules;
-    // #45:handoff 直连端点来自 Realm 发现,缺失退回静态下游。
     modules.add(
         "gateway",
         {.factory = game::gateway::make_gateway_module,
          .dependency = "realm",
          .mode2_waits_for_dependency = true});
-    // Scene 为 Realm 的可选发现依赖,不参与启动就绪门槛。
     modules.add(
         "realm",
         {.factory = game::realm::make_realm_module, .dependency = "scene"});
@@ -32,4 +30,4 @@ service_host::ServiceModuleRegistry game_service_modules() {
     return modules;
 }
 
-}  // namespace realm::mesh_host
+}

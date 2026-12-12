@@ -53,4 +53,4 @@ void ByteBuffer::compact_if_needed() {
     read_offset_ = 0;
 }
 
-}  // namespace realm::network
+}

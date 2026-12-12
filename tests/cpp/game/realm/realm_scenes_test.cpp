@@ -168,8 +168,6 @@ protected:
                     if (request->operation() == internal::OPERATION_SNAPSHOT &&
                         delay > 0)
                         ++delayed_snapshots_completed_;
-                    // 此测试服务不广播;SceneShard
-                    // 单测与多进程旅程验证真实推送。
                     static_cast<void>(shard_.drain_events());
                 }
                 if (inject_gap_.exchange(false) &&
@@ -285,7 +283,6 @@ TEST_F(
     while (!finished && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     const bool bounded = finished;
-    // 失败实现也能自行回收，避免回归测试把整个 CTest 挂住。
     store_.fail_revoke = false;
     stopper.join();
     EXPECT_TRUE(bounded);
@@ -514,7 +511,6 @@ TEST_F(RealmScenesTest, QueueLimitAndWaitingTimeAreIncludedInCommandDeadline) {
     enter({1}, 1, 20);
     ASSERT_TRUE(reply(20));
     EXPECT_EQ(common::decode_edge_error(*reply(20))->code(), 429);
-    // 已入队指令的三秒期限在阻塞初始化时仍计时。
     wait([&] {
         return reply(19).has_value();
     });
@@ -939,5 +935,5 @@ TEST_F(
     EXPECT_EQ(value->confirmed_location, old->confirmed_location);
     EXPECT_EQ(value->owner->scene_incarnation, "scene-boot-b-new");
 }
-}  // namespace
-}  // namespace realm::game::realm
+}
+}

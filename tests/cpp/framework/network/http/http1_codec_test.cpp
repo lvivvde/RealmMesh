@@ -242,7 +242,6 @@ TEST(Http1ParserTest, RejectsOversizedHeadBlocks) {
     EXPECT_EQ(
         parser.try_parse(complete).status, Http1ParseStatus::HeadersTooLarge);
 
-    // 不完整但已超限的头部同样即时拒绝——慢速发送不能绕开上限。
     const auto partial = std::string("GET / HTTP/1.1\r\n") + std::string(100, 'x');
     Http1Parser early_parser(64, 1024);
     auto incomplete = make_buffer(partial);
@@ -259,9 +258,6 @@ TEST(Http1ParserTest, ReportsMaxInputBound) {
             Http1Parser::default_max_body_bytes);
 }
 
-/// 头预算只覆盖终止符之前;头 + 超过头预算的合法 body 同批到达
-/// 必须照常解析(服务边一次事件会倾空全部可读字节,结论不得随
-/// 分块方式变化)。
 TEST(Http1ParserTest, ParsesCoDeliveredHeadAndLargeBody) {
     const std::string body(10 * 1024, 'x');
     const auto wire = std::string(
@@ -280,7 +276,6 @@ TEST(Http1ParserTest, ParsesCoDeliveredHeadAndLargeBody) {
     EXPECT_EQ(result.request->body, body);
     EXPECT_TRUE(buffer.empty());
 
-    // 逐字节到达的同一序列给出同一结论。
     Http1Parser byte_wise_parser;
     ByteBuffer byte_wise;
     std::optional<Http1ParseResult> fed;
@@ -293,7 +288,6 @@ TEST(Http1ParserTest, ParsesCoDeliveredHeadAndLargeBody) {
     EXPECT_EQ(fed->request->body, body);
 }
 
-/// 拒绝后同一解析器再喂来的字节不得产生第二个请求(规格测试决策)。
 TEST(Http1ParserTest, AfterRejectionSubsequentBytesProduceNoSecondRequest) {
     Http1Parser parser;
     auto buffer = make_buffer("GET / HTTP/1.1\r\nUser-Agent: t\r\n\r\n");
@@ -352,5 +346,5 @@ TEST(Http1ResponseTest, UsesReasonPhraseTable) {
     EXPECT_EQ(status_line(599), "HTTP/1.1 599");
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

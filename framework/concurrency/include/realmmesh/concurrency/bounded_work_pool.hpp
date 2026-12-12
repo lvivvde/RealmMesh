@@ -22,10 +22,6 @@ enum class WorkSubmitResult : std::uint8_t {
     Stopped,
 };
 
-/// 固定 N 个工作线程执行阻塞任务,结果经 drain() 交回单一属主线程。
-/// 容量统计「排队 + 运行中 + 已完成未取走」,因此属主线程先查 in_flight()
-/// 再提交不会与工作线程竞争出超额。任务不得抛异常(调用方自行包装)。
-/// 同一时刻 id 须唯一,由调用方保证。
 template <typename Result>
 class BoundedWorkPool final {
 public:
@@ -84,8 +80,6 @@ public:
         return drained;
     }
 
-    /// 排队中的任务直接丢弃;已完成未取走的结果直接丢弃;运行中的任务
-    /// 无法打断,跑完后丢弃结果、释放槽位。未知 id 忽略。
     void cancel(std::uint64_t id) {
         const std::scoped_lock lock(mutex_);
         const auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -115,7 +109,6 @@ public:
 
     [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 
-    /// 丢弃排队任务,等运行中的任务结束后回收全部工作线程。幂等。
     void stop() {
         {
             const std::scoped_lock lock(mutex_);
@@ -172,4 +165,4 @@ private:
     std::vector<std::jthread> workers_;
 };
 
-}  // namespace realm::concurrency
+}

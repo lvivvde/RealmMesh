@@ -111,9 +111,6 @@ TEST(ScriptedAccountFetchPortTest, StopIsTerminalForTheAdapterInstance) {
     EXPECT_TRUE(port.submitted_requests().empty());
 }
 
-/// 内存 PlayerDataReader:端口的契约(工作线程查询、每次重新确认准入、
-/// 存储故障映射为 Unavailable)与具体数据库无关；真实 MongoDB 的读写语义
-/// 由 player_data_store_test 覆盖。
 class FakePlayerDataReader final : public common::PlayerDataReader {
 public:
     struct State final {
@@ -150,7 +147,6 @@ TEST(PlayerDataAccountFetchPortTest, LoadsEligibilityWithoutBlockingSubmit) {
     PlayerDataAccountFetchPort port(
         std::make_unique<FakePlayerDataReader>(state), 1, 1);
     const auto now = std::chrono::steady_clock::now();
-    // 查询被挡在工作线程里，submit 仍立即返回。
     EXPECT_EQ(
         port.submit({AccountFetchAttemptId{1}, edge::EdgeConnectionId{1}, 42}, now),
         AccountFetchSubmitResult::Submitted);
@@ -182,7 +178,6 @@ TEST(PlayerDataAccountFetchPortTest, SlowQueriesDoNotSerializeAcrossWorkers) {
         port.submit({AccountFetchAttemptId{2}, edge::EdgeConnectionId{2}, 42}, now),
         AccountFetchSubmitResult::Submitted);
 
-    // 第一个查询卡住时,第二个工作线程仍接走第二个查询。
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     while (state->queries.load() < 2 &&
            std::chrono::steady_clock::now() < deadline) {
@@ -259,5 +254,5 @@ TEST(PlayerDataAccountFetchPortTest, RejectsMissingReaderZeroCapacityAndZeroWork
         std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

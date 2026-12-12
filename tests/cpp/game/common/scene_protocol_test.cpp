@@ -406,5 +406,5 @@ TEST(
     EXPECT_NE(scene_command_digest(command), digest);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

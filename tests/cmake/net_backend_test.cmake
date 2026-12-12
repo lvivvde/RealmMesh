@@ -1,6 +1,3 @@
-# Exercises the REALMMESH_NET_BACKEND contract (ADR-0002). Run through ctest;
-# each case shells out to `cmake -P` so configure failures are observed as
-# subprocess exits instead of aborting this script.
 cmake_minimum_required(VERSION 3.20)
 
 set(probe "${REALM_MESH_TEST_SOURCE_DIR}/tests/cmake/net_backend_probe.cmake")
@@ -61,24 +58,19 @@ function(expect_rejection system_name requested expected_message)
     message(STATUS "ok: ${system_name} + ${requested} rejected (${expected_message})")
 endfunction()
 
-# auto maps to the platform's own backend.
 expect_resolution(Linux auto epoll)
 expect_resolution(Darwin auto kqueue)
 
-# An explicit backend is legal on its own platform.
 expect_resolution(Linux epoll epoll)
 expect_resolution(Darwin kqueue kqueue)
 
-# A mismatch is rejected rather than silently resolved.
 expect_rejection(Linux kqueue "does not match platform")
 expect_rejection(Darwin epoll "does not match platform")
 
-# iocp is recognised everywhere, implemented nowhere, and points at ADR-0002.
 expect_rejection(Linux iocp "not implemented")
 expect_rejection(Darwin iocp "not implemented")
 expect_rejection(Windows auto "not implemented")
 
-# Unknown values are distinguished from recognised-but-unimplemented ones.
 expect_rejection(Linux bogus "not a known backend")
 
 message(STATUS "REALMMESH_NET_BACKEND contract holds")

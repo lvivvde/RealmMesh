@@ -31,4 +31,4 @@ private:
     std::unique_ptr<SSL_CTX, Deleter> context_;
 };
 
-}  // namespace realm::network
+}

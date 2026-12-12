@@ -308,5 +308,5 @@ TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
     }
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

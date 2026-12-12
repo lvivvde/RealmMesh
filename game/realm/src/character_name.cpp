@@ -6,8 +6,6 @@
 namespace realm::game::realm {
 namespace {
 
-/// 解码一个 UTF-8 码点并前移 position;非最短编码、代理区、超出
-/// U+10FFFF 或截断一律视为非法。
 [[nodiscard]] std::optional<char32_t> next_code_point(
     std::string_view text, std::size_t& position) noexcept {
     const auto byte = [&](std::size_t index) {
@@ -54,7 +52,6 @@ namespace {
     return value < 0x20 || (value >= 0x7F && value <= 0x9F);
 }
 
-/// Unicode White_Space 属性(PropList.txt)。
 [[nodiscard]] constexpr bool is_white_space(char32_t value) noexcept {
     return (value >= 0x09 && value <= 0x0D) || value == 0x20 ||
            value == 0x85 || value == 0xA0 || value == 0x1680 ||
@@ -63,7 +60,7 @@ namespace {
            value == 0x3000;
 }
 
-}  // namespace
+}
 
 bool is_valid_character_name(std::string_view name) noexcept {
     std::size_t position = 0;
@@ -80,4 +77,4 @@ bool is_valid_character_name(std::string_view name) noexcept {
     return count > 0 && !is_white_space(first) && !is_white_space(last);
 }
 
-}  // namespace realm::game::realm
+}

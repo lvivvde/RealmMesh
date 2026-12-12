@@ -162,5 +162,5 @@ TEST(QueueTicketingTest, ReturnsExplicitExpiredAndInvalidOutcomes) {
         QueueTicketQueryStatus::InvalidQueueNumber);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

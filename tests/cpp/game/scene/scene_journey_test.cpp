@@ -84,7 +84,6 @@ protected:
             realm_root_.path() / "services/realm.lua",
             "port = 7200",
             "port = " + std::to_string(scene_port_));
-        // 静态后备端口故意不可用,真实 Scene 地址只能来自 etcd 发现。
         rewrite(
             realm_root_.path() / "services/realm.lua",
             "port = " + std::to_string(scene_port_),
@@ -355,7 +354,6 @@ TEST_F(
     EXPECT_EQ(
         state.value.phase(),
         ::realmmesh::protocol::scene::v1::PHASE_UNAVAILABLE);
-    // Scene 仍缺失时重启 Realm:不能等待 Scene 就绪才开放既有业务。
     restart_realm();
     auto again = login();
     ASSERT_NE(again, nullptr);
@@ -903,7 +901,6 @@ TEST_F(
         "Scene SIGKILL and same-name restart retain target location; new incarnation/epoch; old binding rejected; other shard, heartbeat and training continue");
 }
 
-// 只在切换故障用例中替代 B 的 IO：生产 SceneShard + mTLS，暂停激活确认。
 class PausedActivationScene {
 public:
     explicit PausedActivationScene(std::uint16_t port) {
@@ -969,7 +966,6 @@ TEST_F(
     ASSERT_NE(first, nullptr);
     ASSERT_TRUE(scene_enter(*first, 1).ok());
     common::MongoPlayerDataStore database(player_data().uri(), database_);
-    // 让 B 的准备成功、激活停住；数据库已经越过唯一切换点。
     scene_b_.reset();
     auto paused = std::make_unique<PausedActivationScene>(port_b_);
     auto transfer = std::async(std::launch::async, [&] {
@@ -2369,5 +2365,5 @@ TEST_F(
         "fault_matrix_verification",
         "SO_RCVBUF_before_TLS+no_reads+server_4KiB_output_rejection+server_revocation+relogin");
 }
-}  // namespace
-}  // namespace realm::game::realm
+}
+}

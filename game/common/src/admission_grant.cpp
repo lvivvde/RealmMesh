@@ -43,7 +43,7 @@ std::int64_t epoch_seconds(std::chrono::system_clock::time_point value) {
         .count();
 }
 
-}  // namespace
+}
 
 void AdmissionGrantPolicy::validate() const {
     if (!valid_identifier(issuer, 128) ||
@@ -195,4 +195,4 @@ std::optional<AdmissionGrantClaims> AdmissionGrantVerifier::validate(
     };
 }
 
-}  // namespace realm::game::common
+}

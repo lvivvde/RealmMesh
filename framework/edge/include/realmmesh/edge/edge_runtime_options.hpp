@@ -1,7 +1,5 @@
 #pragma once
 
-// EdgeRuntime 的运行时参数：队列容量与 IO 循环节拍。单独成头，供服务配置
-// 只声明参数值而不带入运行时布局。
 #include <chrono>
 #include <cstddef>
 
@@ -14,4 +12,4 @@ struct EdgeRuntimeOptions {
     std::chrono::milliseconds io_poll_interval{2};
 };
 
-}  // namespace realm::edge
+}

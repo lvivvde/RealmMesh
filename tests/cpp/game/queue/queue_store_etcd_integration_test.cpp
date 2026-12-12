@@ -146,11 +146,8 @@ TEST(QueueStoreEtcdIntegrationTest, MeasuresIssuanceWriteLoadAgainstTarget) {
         "committed_numbers_per_second", per_second);
     std::cout << "queue issuance write load: " << per_second
               << " committed numbers/s\n";
-    // 吞吐是环境测量值，不是跨机器稳定的单测门槛；ADR-0006 记录
-    // 本机实测及其与 1700/s 设计假设的差距，#91 在目标 Linux
-    // 环境定门槛。
     EXPECT_GT(per_second, 0.0);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

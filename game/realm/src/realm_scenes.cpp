@@ -57,7 +57,7 @@ std::string digest(const common::SceneCommand& command) {
     }
     return bytes;
 }
-}  // namespace
+}
 
 class RealmScenes::Worker final {
     struct PeerSlot {
@@ -106,8 +106,7 @@ public:
         // 分片或转场可见性发生变化时置位；帧尾合并后读取最新绑定。
         std::atomic_bool shard_changed{false};
         std::atomic_size_t transfers{0};
-        std::vector<std::shared_ptr<Control>> pending;  // 仅帧线程。
-        // 以下只由场景编排线程访问；同一会话一次只恢复一个指令协程。
+        std::vector<std::shared_ptr<Control>> pending;
         Clock::time_point retire_after{Clock::now()};
         std::uint64_t peer_generation{0};
         bool busy{false}, cleaning{false}, reclaimed{false}, retiring{false};
@@ -948,7 +947,6 @@ private:
                     Clock::now() + scene_operation_timeout));
             finished = true;
         } catch (...) {
-            // 保持同一已认证连接时重试拥塞/暂时拒绝；连接已失效则旧成员随连接回收。
             try {
                 finished = peer(old).peer->incarnation() !=
                            old.owner->scene_incarnation;
@@ -1001,8 +999,6 @@ private:
             session->reclaimed = true;
         } catch (...) {
         }
-        // 运行时保留重试；停机时已发出的写均已结算，只尝试一次清理。
-        // 数据源故障时保留旧持久事实，由新 Realm incarnation 重新绑定。
         if (stopping_) session->reclaimed = true;
         session->cleaning = false;
     }
@@ -1459,8 +1455,6 @@ private:
                     session->cleaning = true;
                     scheduler_.spawn(cleanup(session));
                 }
-                // 不再向故障实例续发 REMOVE；等待在途调用结束后，由 Peer
-                // 析构关闭连接，Scene 按连接失效回收可见成员。
                 if (stopping_ && !session->retiring)
                     session->retirements.clear();
             }
@@ -1517,7 +1511,7 @@ private:
     std::map<std::uint64_t, std::shared_ptr<Session>> tracked_;
     scene_detail::Scheduler scheduler_;
     std::unique_ptr<scene_detail::DatabaseJobs> database_;
-    bool stopping_{false};  // 仅编排线程访问。
+    bool stopping_{false};
     std::jthread thread_;
 };
 RealmScenes::RealmScenes(
@@ -1565,4 +1559,4 @@ void RealmScenes::endpoint(
 void RealmScenes::discovery_ready(bool ready) {
     worker_->discovery_ready(ready);
 }
-}  // namespace realm::game::realm
+}

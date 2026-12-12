@@ -91,4 +91,4 @@ void GatewayFrame::stopped(
              stats.invalid_source_disconnects)}));
 }
 
-}  // namespace realm::game::gateway
+}

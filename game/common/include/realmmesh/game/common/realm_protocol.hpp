@@ -122,4 +122,4 @@ using RealmMessageId = ::realmmesh::protocol::realm::v1::MessageId;
 [[nodiscard]] std::optional<RealmSessionDisplaced>
 decode_realm_session_displaced(std::span<const std::byte> payload);
 
-}  // namespace realm::game::common
+}

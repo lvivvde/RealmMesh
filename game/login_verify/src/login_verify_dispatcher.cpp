@@ -23,7 +23,7 @@ namespace {
     return response;
 }
 
-}  // namespace
+}
 
 LoginVerifyDispatcher::LoginVerifyDispatcher(
     const LoginVerifyHandler& handler, Limits limits)
@@ -62,4 +62,4 @@ std::vector<LoginVerifyDispatcher::Completion> LoginVerifyDispatcher::drain(
     return completions;
 }
 
-}  // namespace realm::game::login_verify
+}

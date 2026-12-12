@@ -60,7 +60,7 @@ void record_dial_failure(network::client::TlsDialFailure failure,
     }
 }
 
-}  // namespace
+}
 
 std::optional<LoadgenLoginTarget> parse_loadgen_login_target(
     std::string_view text) {
@@ -161,4 +161,4 @@ LoginRunAdaptation adapt_login_run(const LoadgenLoginOptions& options) {
     return LoginRunConfigError::UnexpectedSoakHorizon;
 }
 
-}  // namespace realm::loadgen
+}

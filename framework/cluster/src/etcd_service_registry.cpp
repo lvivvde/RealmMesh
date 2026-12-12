@@ -249,7 +249,7 @@ std::string prefix_range_end(std::string prefix) {
     return std::string(1, '\0');
 }
 
-}  // namespace
+}
 
 class EtcdServiceRegistry::Impl final {
 public:
@@ -371,8 +371,6 @@ public:
             static_cast<void>(revoke_lease(*new_lease));
             return false;
         }
-        // 挂载的额度 key 与实例 key 同进退:逐个改写到新租约下,任一
-        // 失败则回收新租约、保留旧租约,下个刷新周期重试。
         for (const auto& [leased_key, leased_value] :
              registration.leased_keys) {
             const Json leased_request = {
@@ -423,9 +421,6 @@ public:
         };
         if (!call("/v3/kv/put", request, response)) return false;
 
-        // 只记成功写入的 key(失败时 etcd 与挂载表保持一致:新 key 无
-        // 需改写,已有 key 保留原值由 refresh 维持)。与 refresh 并发的
-        // 窗口内可能写在即将被回收的旧租约上,下个刷新周期改写恢复。
         const std::scoped_lock lock(mutex_);
         const auto found = registrations_.find(registration_id);
         if (found == registrations_.end()) return true;
@@ -567,8 +562,6 @@ private:
         std::int64_t lease_id;
         std::chrono::seconds lease_ttl;
         Clock::time_point next_refresh;
-        /// 已成功挂到本注册租约上的额度 key(见 put_leased);refresh
-        /// 重授租约时按此表在新租约下改写。
         std::map<std::string, std::string> leased_keys;
     };
 
@@ -772,4 +765,4 @@ std::shared_ptr<IEtcdHttpClient> make_etcd_http_client(
     return std::make_shared<EtcdHttpClient>(std::move(endpoint), timeout);
 }
 
-}  // namespace realm::cluster
+}

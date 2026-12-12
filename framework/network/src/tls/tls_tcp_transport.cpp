@@ -330,4 +330,4 @@ void TlsTcpTransport::update_interest(ConnectionEntry& entry) {
         to_event_loop_handle(entry.connection.native_handle()), interest);
 }
 
-}  // namespace realm::network
+}

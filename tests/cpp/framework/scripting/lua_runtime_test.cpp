@@ -138,5 +138,5 @@ TEST(LuaRuntimeTest, DoesNotExposeFileLoadingLibraries) {
     EXPECT_FALSE(exports.get<bool>("has_loadfile"));
 }
 
-}  // namespace
-}  // namespace realm::scripting
+}
+}

@@ -15,10 +15,6 @@
 #include <utility>
 #include <vector>
 
-// 统一使用 sol::lua_nil 而非 sol::nil:sol2 在 macOS 上会因 nil 宏已定义
-// (Objective-C)或 __MAC_OS_X_VERSION_MAX_ALLOWED 而把 SOL_NIL 置为关闭
-// (version.hpp),导致 sol::nil 在同一工程的不同翻译单元里时有时无。
-// 两者是同一个 lua_nil_t 值。
 
 namespace realm::service_host {
 namespace {
@@ -249,7 +245,6 @@ void read_logging_runtime_policy(
     return config;
 }
 
-/// 可选的表节段:缺失返回 nullopt,非表抛 invalid_argument。
 [[nodiscard]] std::optional<sol::table> optional_section(
     const sol::table& root, std::string_view field) {
     const sol::object value = root.raw_get<sol::object>(std::string(field));
@@ -261,7 +256,7 @@ void read_logging_runtime_policy(
     return value.as<sol::table>();
 }
 
-}  // namespace
+}
 
 HostConfig parse_host_config(const sol::table& root) {
     HostConfig config;
@@ -444,4 +439,4 @@ edge::EdgeConfig parse_edge_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::service_host
+}

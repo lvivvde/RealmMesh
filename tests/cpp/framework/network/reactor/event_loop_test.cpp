@@ -69,8 +69,6 @@ bool reports(
     return event != events.end() && (*event).*flag;
 }
 
-// Runs against whichever backend the platform selects (ADR-0001), so kqueue is
-// held to the same contract as epoll once that backend lands.
 TEST(EventLoopTest, CreatesAPlatformBackend) {
     EXPECT_NE(make_default_event_loop(), nullptr);
 }
@@ -110,9 +108,6 @@ TEST(EventLoopTest, StopsReportingAfterRemove) {
     EXPECT_TRUE(listener.accept().has_value());
 }
 
-// epoll reports this as EPOLLRDHUP/EPOLLHUP, kqueue as EV_EOF: both backends
-// must surface peer_closed for a half-closed peer, so the contract is asserted
-// against whichever backend the platform selected.
 TEST(EventLoopTest, ReportsPeerClosedWhenThePeerStopsWriting) {
     using namespace std::chrono_literals;
 
@@ -157,5 +152,5 @@ TEST(EventLoopTest, ReportsWritableOnlyWhileWriteInterestIsRegistered) {
         reports(event_loop->wait(100ms), handle, &ReadyEvent::writable));
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

@@ -24,14 +24,11 @@ set -uo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "${project_root}"
-# shellcheck source=lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
 
-# 生产/测试源码、第三方构建输入、CMake 模块与相关脚本，以及根目录的 CMake 文件。
 watch_dirs=(framework game apps tools tests configs proto third_party cmake scripts)
 watch_root_files=(CMakeLists.txt CMakePresets.json CMakeUserPresets.json)
 poll_interval="${REALMMESH_WATCH_POLL_INTERVAL:-2}"
-# 事件工具模式下的定时复查间隔(秒)。
 recheck_interval="${REALMMESH_WATCH_RECHECK_INTERVAL:-5}"
 debounce_seconds="${REALMMESH_WATCH_DEBOUNCE:-1}"
 
@@ -98,7 +95,6 @@ if [[ "${watch_tool}" != poll ]] && ! command -v "${watch_tool/inotify/inotifywa
     exit 64
 fi
 
-# 会话临时目录放快照与时间戳：第一轮配置前构建目录可能还不存在。
 state_dir="$(mktemp -d "${TMPDIR:-/tmp}/realmmesh-test-watch.XXXXXX")"
 stamp_file="${state_dir}/stamp"
 snapshot_file="${state_dir}/snapshot"
@@ -124,11 +120,6 @@ cleanup() {
     rm -rf -- "${state_dir}"
 }
 trap cleanup EXIT
-# INT / TERM 陷阱只记一笔，由主流程在安全点调用 stop_if_requested 退出。陷阱
-# 可能在任意两条命令之间运行:主 shell 正处在 take_snapshot >快照文件 的重定向里
-# 时，陷阱里的 echo 会写进快照文件;bash 3.2 甚至会在管道各段 fork 之间运行它，
-# 这时主 shell 还拿着管道读端，在陷阱里 exit 会让 EXIT 清理等着写满管道的子进程，
-# 互相卡死。
 stop_requested=0
 trap 'stop_requested=1' INT TERM
 stop_if_requested() {
@@ -146,8 +137,6 @@ existing_watch_paths() {
     done
 }
 
-# 构建目录若落在监听范围内(用户预设的 binaryDir 可以指到任何地方),排除它，
-# 免得自己的构建触发下一轮。第一轮配置之前解析不到，就先不排除。
 build_dir_prune=""
 refresh_build_dir_prune() {
     local build_dir
@@ -159,8 +148,6 @@ refresh_build_dir_prune() {
     esac
 }
 
-# 快照：每个受监听文件一行「修改时间(秒) 大小 路径」,按路径排序。
-# 排除 .git、__pycache__、构建目录与编辑器临时文件。
 take_snapshot() {
     local -a paths=()
     local path
@@ -179,7 +166,6 @@ take_snapshot() {
         fi | LC_ALL=C sort -k3
 }
 
-# 轮次开始：记快照与时间戳(同一秒内的再次保存靠时间戳识别)。
 mark_round_start() {
     touch "${stamp_file}"
     take_snapshot >"${snapshot_file}"
@@ -201,14 +187,10 @@ changes_pending() {
         ! -name '*.swp' ! -name '*.swx' ! -name '*~' ! -name '.#*' ! -name '#*#' \
         ! -name '.DS_Store' ! -name '4913' -print 2>/dev/null | head -n 1)"
     [[ -n "${newer}" ]] || return 1
-    # 时间戳命中的文件可能是上面那次快照之后才出现的(两次遍历之间新增):重记
-    # 当前快照，让 describe_changes 列得出它。
     take_snapshot >"${current_file}"
     return 0
 }
 
-# 列出相对本轮开始快照的变更(+ 新增、- 删除、~ 修改，最多 5 条),便于看清
-# 下一轮因何触发；同一秒内的再次保存只由时间戳识别，不在列表里。
 describe_changes() {
     awk '
         { path = $0; sub(/^[^ ]* [^ ]* /, "", path) }
@@ -242,8 +224,6 @@ start_watcher() {
     watcher_pid=$!
 }
 
-# 阻塞到快照出现变化或收到停止请求。事件工具先启动再检查，检查之后的变更
-# 必然唤醒它;它启动完成前的空档由定时复查兜底。
 wait_for_change() {
     if [[ "${watch_tool}" == poll ]]; then
         while :; do
@@ -259,10 +239,8 @@ wait_for_change() {
             stop_watcher
             return 0
         fi
-        # stop_watcher 杀掉其中的 sleep 时子 shell 会报 Terminated,丢掉它的 stderr。
         (sleep "${recheck_interval}"; kill "${watcher_pid}") 2>/dev/null &
         timer_pid=$!
-        # 陷阱会让 wait 提前返回，监听进程可能还活着：交给 stop_watcher 收掉。
         local watcher_status=0
         wait "${watcher_pid}" 2>/dev/null || watcher_status=$?
         stop_watcher
@@ -304,7 +282,6 @@ stop_if_requested
 if [[ "${once}" -eq 1 ]]; then
     exit "${status}"
 fi
-# 用法错误每轮都会重复，直接退出。
 [[ "${status}" -eq 64 ]] && exit 64
 
 while :; do

@@ -12,8 +12,6 @@
 
 namespace realm::network {
 
-/// edge 线的 ALPN 名:网关段与 Realm 段共用同一条线(ADR-0008),故服务端
-/// 默认值与客户端两段拨号器同源一处,避免两段各自漂移。
 inline constexpr std::string_view kEdgeAlpn = "realmmesh-edge/1";
 
 struct TransportConfig {
@@ -21,7 +19,6 @@ struct TransportConfig {
         std::string certificate_chain_file;
         std::string private_key_file;
         std::string alpn{kEdgeAlpn};
-        /// 非空时强制客户端证书;只信任此 CA,并匹配允许的 DNS SAN。
         std::string client_ca_file;
         std::vector<std::string> allowed_client_identities;
     };
@@ -41,4 +38,4 @@ struct TransportConfig {
     std::chrono::milliseconds idle_timeout{30'000};
 };
 
-}  // namespace realm::network
+}

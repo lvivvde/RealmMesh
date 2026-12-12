@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 隔离测试 CA 与服务身份。所有私钥仅在构建目录生成。
 set -euo pipefail
 out="$1"
 openssl_bin="$2"

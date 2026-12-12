@@ -90,7 +90,7 @@ GatewayAdmissionTransitionStatus transition_status(
     return GatewayAdmissionTransitionStatus::StoreUnavailable;
 }
 
-}  // namespace
+}
 
 GatewayAdmissionTransitionStatus GatewayAdmission::on_accept_result(
     GatewayAdmissionReservation& reservation,
@@ -104,8 +104,6 @@ GatewayAdmissionTransitionStatus GatewayAdmission::on_accept_result(
         reservation.terminal_ = true;
         return transition_status(store_->release(reservation.reservation_, now));
     }
-    // 在触碰远端前先终结本地 handle。HTTP 超时无法证明 transaction 未
-    // 提交，随后 release 会把已经 Consumed 的凭据重新打开。
     reservation.terminal_ = true;
     return transition_status(store_->commit(reservation.reservation_, now));
 }
@@ -131,4 +129,4 @@ bool GatewayAdmission::refresh_availability(
     return store_->probe();
 }
 
-}  // namespace realm::game::gateway
+}

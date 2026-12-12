@@ -41,4 +41,4 @@ private:
     WatchId watch_id_{invalid_watch_id};
 };
 
-}  // namespace realm::cluster
+}

@@ -16,16 +16,11 @@ target_include_directories(realm_service_host
         $<INSTALL_INTERFACE:include>
 )
 
-# 只依赖 framework/(ADR-0014):服务模块住在各自服务目录,由进程入口按名
-# 注册。
 target_link_libraries(realm_service_host PUBLIC
     realm_cluster
     realm_edge
     realm_observability
 )
-# Lua 合并脚本与宿主级/接入面节段解析只用在 layered_config_loader.cpp 与
-# service_config_lua.cpp,拓扑装载只用在 startup_topology_lua.cpp;公共头
-# 只带配置值与拓扑描述(#126、#127)。
 target_link_libraries(realm_service_host PRIVATE realm_scripting)
 
 target_compile_features(realm_service_host PUBLIC cxx_std_20)

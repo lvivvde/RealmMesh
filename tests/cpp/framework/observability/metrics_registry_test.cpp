@@ -194,5 +194,5 @@ TEST(MetricsRegistryTest, ConcurrentUpdatesKeepCountsConsistent) {
         "progress_requests_total " + std::to_string(threads * adds)));
 }
 
-}  // namespace
-}  // namespace realm::observability
+}
+}

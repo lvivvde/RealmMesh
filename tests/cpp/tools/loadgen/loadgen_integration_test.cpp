@@ -56,9 +56,6 @@ namespace {
 namespace service_host = ::realm::service_host;
 namespace common = ::realm::game::common;
 
-/// terminate 处理器(静态安装):裸 std::terminate(macOS 的 noexcept
-/// 违约等场景)不打印异常类型,CI 上只剩一行 "libc++abi: terminating",
-/// 无从定位;落一份 backtrace 到 stderr(无缓冲,随 abort 保留)。
 struct TerminateBacktraceInstaller final {
     TerminateBacktraceInstaller() {
         std::set_terminate([] {
@@ -74,11 +71,6 @@ struct TerminateBacktraceInstaller final {
 
 const TerminateBacktraceInstaller terminate_backtrace_installer;
 
-// 固定测试种子与凭据材料:身份 Token、Queue Number v2、Admission Grant
-// 各一把种子(角色不共材,Queue 侧 validate() 会拒绝共享签名密钥),外加
-// Grant 公钥(网关键环按 kid 索引)与准入消费摘要键。测试侧用同一份构造
-// 各 codec 做验签断言;外部服务组模式由 scripts/dev_services_test.sh 注入
-// 同一组值,改动必须两边同步。
 constexpr std::string_view kTestSeedHex =
     "0102030405060708090a0b0c0d0e0f10"
     "1112131415161718191a1b1c1d1e1f20";
@@ -92,8 +84,6 @@ constexpr std::string_view kConsumptionDigestKeyHex =
 constexpr std::string_view kQueueNumberKid = "queue-number-v2";
 constexpr std::string_view kGrantKid = "admission-grant-v1";
 
-/// TLS 证书/会话票据/签名种子与准入材料的环境变量守护:指向 CMake 预生成
-/// 的自签证书与固定测试密钥,析构还原。
 class ScopedLoadgenEnvironment final {
 public:
     ScopedLoadgenEnvironment() {
@@ -178,8 +168,6 @@ public:
     return contents;
 }
 
-/// 同时打开 count 个监听套接字后再取端口,保证端口互不相同(逐个取时
-/// 操作系统可能把刚释放的同一个临时端口再分回来)。
 [[nodiscard]] std::vector<std::uint16_t> unused_tcp_ports(std::size_t count) {
     std::vector<std::unique_ptr<network::TcpListener>> listeners;
     std::vector<std::uint16_t> ports;
@@ -193,8 +181,6 @@ public:
     return ports;
 }
 
-/// 单连接测试代理:先接住客户端 TCP,延迟后再连真实 Gateway 并双向转发。
-/// 延迟落在 TLS 握手之前,因此确定属于 dial 而非 attach。
 class DelayedTcpProxy final {
 public:
     DelayedTcpProxy(
@@ -298,7 +284,6 @@ private:
     std::thread thread_;
 };
 
-/// 拷贝真实 configs 到临时目录并确保服务发现关闭(本环境无 etcd)。
 [[nodiscard]] bool copy_configs_with_discovery_disabled(
     const std::filesystem::path& source, const std::filesystem::path& target) {
     std::error_code error;
@@ -333,11 +318,6 @@ private:
     return write_file(target / "common" / "discovery.lua", contents);
 }
 
-/// 生成压测账号表:count 个白名单机器人账号(credential 与 loadgen
-/// 默认一致;account_id 缺省按账号名派生)。账号经 player_data 空库导入
-/// 进入用例独占的 MongoDB 库(ADR-0011);机器人口令以最低 Argon2 成本
-/// 哈希,否则万级账号导入与单线程验票会把用例时长变成口令哈希的耗时
-/// 而非登录链路本身。
 void write_robot_accounts(
     const std::filesystem::path& root, std::size_t count) {
     const auto& mongod = test_support::MongodProcess::shared();
@@ -362,8 +342,6 @@ void write_robot_accounts(
     ASSERT_TRUE(write_file(root / "common" / "accounts.lua", contents));
 }
 
-/// base64(RFC 4648):fake etcd 的 KV 编解码(与 queue_store 内助手同
-/// 语义,注册中心助手未导出,测试内自备)。
 [[nodiscard]] std::string base64_encode_text(std::string_view input) {
     static constexpr std::string_view alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -389,10 +367,6 @@ void write_robot_accounts(
 }
 
 
-/// 用例自带的真实单节点 etcd:网关的准入消费存储要求线性一致 CAS
-/// (ADR-0009),进程内假 KV 证明不了这条契约,而"用假替身证明外部系统的
-/// 契约"会让缺陷无法归因。放行阀门的额度键没有预算 publisher 供血(发现
-/// 关闭的拓扑),由夹具在启动时写进同一实例。
 class TestEtcd final {
 public:
     TestEtcd()
@@ -400,10 +374,6 @@ public:
         process_.wait_ready();
         const auto client = cluster::make_etcd_http_client(
             endpoint_, std::chrono::milliseconds{500});
-        // 客户端端口可连 ≠ 单节点 etcd 已能服务:选举窗口内它会直接关闭
-        // 连接(实测 "Failed to read connection")。用真实写入做就绪探测,
-        // 而不是靠 sleep 猜;超时即抛错,绝不带着空额度继续往下跑——否则
-        // 症状会漂成"机器人全部超时",与根因相距甚远。
         wait_accepting_writes(*client);
         seed(
             *client,
@@ -471,19 +441,6 @@ private:
     std::string endpoint_;
 };
 
-/// 改写 scratch 配置端口:
-/// - login_verify/queue 的 listen_port = 0 是内核分配(开发语义);压测
-///   机器人须拨显式端口,改为测试预选的空闲端口(部署语义:显式指定)。
-/// - queue etcd_endpoint 指向夹具的 fake etcd(额度阀门供血)。
-/// - queue release_step 抬到 100000:即时放行,把 CI 缩减档的机器人
-///   时间花在链路本身而不是等放行节拍。
-/// - gateway listen_port = 8000 出现两次(TCP 与伴随传输),都指向同一
-///   空闲端口;downstream 是静态兜底出向端点(1303 grant 报文用,机器
-///   人不拨它);handoff_grace 抬长使 soak 保持段的会话不被宽限回收。
-/// - relax_ingress_limits:把 credential_ingress 的单来源速率/突发抬到
-///   合成负载之上(仍在协议硬上限内)。默认 20/s + burst 40 是**真实的
-///   生产护栏**,单来源的机器人负载(同一 127.0.0.1)必须先越过它才谈
-///   得上测水位;不抬的话压测测的是限流器而不是网关管线(#88)。
 void use_loadgen_free_ports(
     const std::filesystem::path& root,
     std::uint16_t login_verify_port,
@@ -521,8 +478,6 @@ void use_loadgen_free_ports(
                             "release_step = 100000");
     }
     if (fast_release_frames) {
-        // 放行帧收紧到 1s(解析走整数秒):轮询机器人的 admission 等待
-        // ≈ 一个放行帧间隔,收紧帧间隔即"放行节拍更快的部署档"建模。
         queue = replace_all(queue, "release_interval_seconds = 2",
                             "release_interval_seconds = 1");
     }
@@ -545,7 +500,6 @@ void use_loadgen_free_ports(
                               "handoff_grace_ms = 30000");
     }
     if (relax_ingress_limits) {
-        // 硬上限:rate ≤ 10000、burst ≤ 20000(gateway_credential_ingress.hpp)。
         gateway = replace_all(
             gateway, "source_rate_per_second = 20",
             "source_rate_per_second = 4000");
@@ -558,9 +512,6 @@ void use_loadgen_free_ports(
     }
     ASSERT_TRUE(write_file(gateway_path, gateway));
 
-    // 网关的准入消费存储(ADR-0009)与 realm/queue 的服务发现共用
-    // common/discovery.lua 的 endpoint:必须换成用例自己的 etcd,否则会
-    // 落到开发者 127.0.0.1:2379 上,消费记录跨用例存活。
     if (!etcd_endpoint.empty()) {
         const auto discovery_path = root / "common" / "discovery.lua";
         auto discovery = read_file(discovery_path);
@@ -581,14 +532,8 @@ void use_loadgen_free_ports(
     }
 }
 
-/// MeshHost 不自转线程(帧尾指标发布与 HTTPS poll 循环都靠外部 tick
-/// 驱动);测试期间 2ms 节拍持续驱动。tick 线程里的异常不允许逃逸成
-/// 裸 std::terminate(CI 上缓冲的日志会随 abort 丢光):捕获后落
-/// unbuffered stderr 并停摆驱动,让后续断言失败时还能看到 what()。
 class TickDriver final {
 public:
-    /// after_tick 在每次 mesh.tick() 之后、同一线程上调用:网关水位 gauge
-    /// 只在 tick 内的 advance() 里发布,这里观察能看到每一个发布过的状态。
     explicit TickDriver(
         service_host::MeshHost& mesh,
         std::function<void()> after_tick = {})
@@ -646,8 +591,6 @@ private:
     }
 }
 
-/// 取带标签序列值(名 + 标签子串匹配);序列缺席视为 0(gauge 在帧尾
-/// 发布后恒在,缺席只在帧尾未跑过时出现)。
 [[nodiscard]] double series_value(
     const MetricsSnapshot& snapshot, std::string_view key) {
     const auto found = std::find_if(
@@ -659,7 +602,6 @@ private:
     return found == snapshot.series.end() ? 0 : found->second;
 }
 
-/// 对端端口是 port 的已连接 TCP socket(IPv4/IPv6)。
 [[nodiscard]] bool connected_to_port(int descriptor, std::uint16_t port) {
     sockaddr_storage peer{};
     socklen_t length = sizeof(peer);
@@ -678,11 +620,6 @@ private:
     return false;
 }
 
-/// 进程当前打开的 fd 数(0..rlim_cur 逐个 F_GETFD):fd 不泄漏断言的
-/// 探针。基线口径两次一致即可,不求绝对完备。连到 excluded_peer_port
-/// 的 socket 不计:MongoDB 连接池按并发需求懒增长并常驻,上限由
-/// maxPoolSize 封顶,不随会话数增长;CPU 紧张时预热撑不满池,主跑补
-/// 上的那条连接会被误判为泄漏(#117)。
 [[nodiscard]] std::uint64_t count_open_fds(std::uint16_t excluded_peer_port) {
     rlimit limits{};
     rlim_t ceiling = 1024;
@@ -722,9 +659,6 @@ struct WaterSample final {
     };
 }
 
-/// L1 verify 定向:200 机器人打满 login_verify,断言零失败、计数一致、
-/// 宽松吞吐下限。CI 缩减档 ≤ 20s(本地参考:数百请求/秒;下限 10/秒
-/// 只是数量级守门,防服务端空转或链路断裂)。
 TEST(LoadgenIntegrationTest, L1VerifyDirectsTrafficAndCountersAgree) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -762,17 +696,13 @@ TEST(LoadgenIntegrationTest, L1VerifyDirectsTrafficAndCountersAgree) {
     EXPECT_EQ(report.poll.attempts, 0);
     EXPECT_EQ(report.attach.attempts, 0);
     EXPECT_EQ(report.handoff.attempts, 0);
-    // 宽松吞吐下限:200 请求 20s 内完成即 ≥ 10/秒。
     EXPECT_LT(wall, std::chrono::seconds{20});
 
-    // 服务侧计数一致(#34 口径):verify_requests_total == 机器人数。
     const auto metrics =
         parse_metrics_text(mesh.service("login_verify").prometheus_metrics());
     EXPECT_EQ(metrics.total("verify_requests_total"), 200);
 }
 
-/// L1 取号定向:300 机器人走 verify → tickets,断言零失败、签发计数
-/// 一致、号码牌全部验签通过(spec:号牌须能被同源键校验)。
 TEST(LoadgenIntegrationTest, L1TicketsIssueTokensAllValidate) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -815,13 +745,10 @@ TEST(LoadgenIntegrationTest, L1TicketsIssueTokensAllValidate) {
     EXPECT_EQ(report.poll.attempts, 0);
     EXPECT_EQ(report.attach.attempts, 0);
     EXPECT_EQ(report.handoff.attempts, 0);
-    // 吞吐下限(spec L1):300 号牌 30s 上限 ≈ 10/s 数量级守门;本机
-    // 参考亚秒。压在计数断言之后,失败时输出顺序不误导。
     EXPECT_LT(wall_seconds, 30);
 
     auto metrics =
         parse_metrics_text(mesh.service("queue").prometheus_metrics());
-    // 取号响应先于帧尾指标发布，限时等同一公开计数刷新。
     const auto metrics_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds{2};
     while (metrics.total("tickets_issued_total") < 300 &&
@@ -831,10 +758,6 @@ TEST(LoadgenIntegrationTest, L1TicketsIssueTokensAllValidate) {
     }
     EXPECT_EQ(metrics.total("tickets_issued_total"), 300);
 
-    // 号牌验签:取号接口签发的是 Queue Number v2,kid 与 queue.lua 的
-    // queue_number_kid 一致;测试侧用同源种子构造签发方同款 codec。v2 与
-    // v1 的关键差别是身份绑定——载荷必须带 identity_jti(#79),而准入
-    // 凭据另有独立的 Admission Grant(由网关验证,不在这里)。
     const auto queue_number_seed =
         common::parse_identity_seed_hex(kQueueNumberSeedHex);
     common::QueueNumberV2Codec codec(
@@ -850,7 +773,6 @@ TEST(LoadgenIntegrationTest, L1TicketsIssueTokensAllValidate) {
         const auto claims = codec.validate(token, now);
         ASSERT_TRUE(claims.has_value());
         EXPECT_GE(claims->number, 1);
-        // v2 的身份绑定:jti 必须是 32 位小写 hex(v1 载荷根本没有它)。
         EXPECT_EQ(claims->identity_jti.size(), 32U);
         EXPECT_TRUE(std::ranges::all_of(
             claims->identity_jti, [](char character) {
@@ -860,11 +782,6 @@ TEST(LoadgenIntegrationTest, L1TicketsIssueTokensAllValidate) {
     }
 }
 
-/// L1 网关 soak 缩减版:预热 → fd 基线 → 基线跑(attach p50 对照)→
-/// 主跑(100 机器人 handed-off 保持水位,150ms 采样)→ 排空 → fd 回归。
-/// 断言:三段水位快照与额度账自洽(段和 + conn_free 恒等管线容量)、
-/// handed-off 水位真实存在、attach 时延与边缘拉取时延(edge_fetch 增量
-/// 均值)相对自身基线均无漂移、fd 不泄漏。
 TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -878,7 +795,7 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     use_loadgen_free_ports(
         scratch.path(), login_verify_port, queue_port, gateway_port,
         ports.at(3), etcd.endpoint(), true, false, true,
-        /*relax_ingress_limits=*/true);
+        true);
     write_robot_accounts(scratch.path(), 150);
 
     service_host::MeshHost mesh(
@@ -888,9 +805,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
          {"gateway", {"login_verify"}, true}},
         mesh_host::game_service_modules());
     ASSERT_TRUE(mesh.start_all());
-    // 水位采样挂在 tick 线程上:每次 advance() 发布后取一次快照,不会像
-    // 独立定时线程那样在慢机器上整段错过阶段重叠。基线跑与主跑都采样,
-    // 采样开销两边相同,不污染时延对照;断言只看主跑的样本。
     std::vector<WaterSample> samples;
     std::mutex samples_mutex;
     std::atomic_bool sampling{false};
@@ -906,8 +820,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     const auto endpoints =
         loadgen_endpoints(login_verify_port, queue_port, gateway_port);
 
-    // 预热:吸收一次性开销(OpenSSL/Lua/日志句柄),fd 基线从这之后取。
-    // MongoDB 连接池的增长不计入 fd 探针(见 count_open_fds)。
     constexpr std::uint64_t warmup_robots = 16;
     LoadgenConfig warmup;
     warmup.target = LoadgenLoginTarget::Gateway;
@@ -921,7 +833,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
         std::cout << warmup_report.render();
     }
     EXPECT_EQ(warmup_report.completed, warmup_robots);
-    // 预热会话排空后再取基线:在途关闭会把基线虚高,放过真泄漏。
     for (int attempt = 0; attempt < 150; ++attempt) {
         const auto snapshot = sample_water(parse_metrics_text(
             mesh.service("gateway").prometheus_metrics()));
@@ -935,11 +846,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     const auto mongod_port = test_support::MongodProcess::shared().port();
     const auto fd_before = count_open_fds(mongod_port);
 
-    // 基线跑:取 attach p99 + 服务侧 fetch 均值,作无漂移对照。
-    // 对照口径必须与主跑**同并发**:准入现在是一次真实存储往返(etcd
-    // 线性一致消费记录,ADR-0009),attach 时延随并发排队增长是预期行为,
-    // 把 30 并发的 p99 拿去和 100 并发的 p99 比,量的是负载曲线而不是
-    // 漂移。同并发对照仍能抓住"病态劣化"(5 倍守门不变)。
     sampling.store(true, std::memory_order_relaxed);
     LoadgenConfig baseline;
     baseline.target = LoadgenLoginTarget::GatewaySoak;
@@ -992,9 +898,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     EXPECT_EQ(report.attach.latency.samples(), report.attach.attempts);
     EXPECT_EQ(report.handoff.latency.samples(), report.handoff.attempts);
 
-    // 水位断言:三段计数与额度账自洽(段和 + conn_free 恒等于管线连接
-    // 容量,任何时刻快照都成立);handed-off 水位真实存在(hold 语义下
-    // 100 个机器人全持,取 ≥ 50 宽松)。
     ASSERT_FALSE(main_samples.empty());
     double capacity = 0;
     double max_pending = 0;
@@ -1022,15 +925,10 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     EXPECT_GE(max_handed_off, 50);
     EXPECT_TRUE(saw_mixed_water);
 
-    // 时延无漂移:主跑 attach p99 相对自身基线不劣化超过 5 倍。1ms
-    // 是计时精度下限,避免极快环境把 0ms 基线变成关闭门禁的特例。
     const auto main_latency = report.attach.latency.summary();
     const auto base_p99_gate = std::max(base_latency.p99_ms, 1.0);
     EXPECT_LT(main_latency.p99_ms, base_p99_gate * 5);
 
-    // 服务侧拉取时延同口径对照(spec:soak 看的是服务时延,不只是客户
-    // 端 attach 代理):主跑相对基线的 edge_fetch 增量均值不劣化超过
-    // 5 倍 + 50ms 绝对余量(小样本噪声防护;增量口径排除基线摊薄)。
     const auto main_metrics =
         parse_metrics_text(mesh.service("gateway").prometheus_metrics());
     const auto main_fetch_sum =
@@ -1045,8 +943,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
         EXPECT_LT(main_mean, base_mean * 5.0 + 0.05);
     }
 
-    // 排空:机器人已断连,帧尾把会话清干净(宽限回收兜底 ≤ 30s,这里
-    // 15s 内应到位);conn_free 回到满容量。
     bool drained = false;
     for (int attempt = 0; attempt < 150; ++attempt) {
         const auto snapshot = sample_water(parse_metrics_text(
@@ -1060,10 +956,6 @@ TEST(LoadgenIntegrationTest, L1GatewaySoakHoldsWaterLevelWithoutFdLeak) {
     }
     EXPECT_TRUE(drained);
 
-    // fd 不泄漏:压测前后进程 fd 数只许回落不许增长(keep-alive 短连
-    // 的关闭会让 fd 数合法减少,故查方向而非求等)。异步关闭有抖动
-    // (对端 RST 的回收落在计数之后),给 2s 让在途关闭落定;真泄漏
-    // 不会随等待消失。
     bool fds_settled = false;
     for (int attempt = 0; attempt < 20; ++attempt) {
         if (count_open_fds(mongod_port) <= fd_before) {
@@ -1281,9 +1173,6 @@ TEST(LoadgenIntegrationTest, GatewayReadinessRecoversAfterEtcdOutage) {
     EXPECT_EQ(report.realm.failures, 0U);
 }
 
-/// M2 缩减版:250 机器人单趟全链路(verify → handed-off),断言完成率
-/// ≥ 99%、拉取失败率 < 1%(#34 口径 retry/(retry+count);延迟桩恒成
-/// 功,失败率应为 0)。CI 缩减档 ≤ 25s。
 TEST(LoadgenIntegrationTest, M2ReducedChainCompletesWithLowFetchFailure) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -1297,7 +1186,7 @@ TEST(LoadgenIntegrationTest, M2ReducedChainCompletesWithLowFetchFailure) {
     use_loadgen_free_ports(
         scratch.path(), login_verify_port, queue_port, gateway_port,
         ports.at(3), etcd.endpoint(), true, false, false,
-        /*relax_ingress_limits=*/true);
+        true);
     write_robot_accounts(scratch.path(), 250);
 
     service_host::MeshHost mesh(
@@ -1323,12 +1212,10 @@ TEST(LoadgenIntegrationTest, M2ReducedChainCompletesWithLowFetchFailure) {
         std::cout << report.render();
     }
 
-    EXPECT_GE(report.completed, 248);  // 完成率 ≥ 99%。
+    EXPECT_GE(report.completed, 248);
     EXPECT_EQ(report.attach.latency.samples(), report.attach.attempts);
     EXPECT_EQ(report.handoff.latency.samples(), report.handoff.attempts);
 
-    // 拉取失败率 < 1%:retry/(retry + count),count 为拉取次数直方图
-    // 计数(延迟桩恒成功,retry 应为 0)。
     const auto metrics =
         parse_metrics_text(mesh.service("gateway").prometheus_metrics());
     const auto retry_total = metrics.total("edge_fetch_retry_total");
@@ -1354,13 +1241,6 @@ TEST(LoadgenIntegrationTest, M2ReducedChainCompletesWithLowFetchFailure) {
     }
 }
 
-/// M3 冒烟规模按平台分档。Linux 是生产基线，也是完整规模的门槛:1 万
-/// 取号 + 2000 轮询。macOS 缩到 1/2(#104):GitHub Actions 的 macOS
-/// runner 承载不了瞬时上万 TLS 建连，用例曾间歇以 ssl_connect /
-/// connect_poll_timeout 失败(完成 9719、9797),失败全在建连阶段，与
-/// 登录链业务无关。缩档只缩规模，成功率仍是 ≥ 99.9%,不放宽比例;
-/// 轮询并发与机器人同比减半，波数(≈ 16)与放行等待不变。取号并发
-/// 32 已远低于建连瓶颈，两档相同。
 struct M3SmokeScale final {
     std::uint64_t queue_number_robots;
     std::uint64_t poll_robots;
@@ -1375,23 +1255,15 @@ constexpr std::uint64_t kM3SmokeDivisor = 1;
 constexpr M3SmokeScale kM3SmokeScale{
     kM3SmokeLinuxScale.queue_number_robots / kM3SmokeDivisor,
     kM3SmokeLinuxScale.poll_robots / kM3SmokeDivisor,
-    // 向上取整:125 → 63,保持波数不多于 Linux 档。
     (kM3SmokeLinuxScale.poll_concurrency + kM3SmokeDivisor - 1) /
         kM3SmokeDivisor};
 
-/// ≥ 99.9% 成功率的最少完成数(向下取整丢弃的 0.1%)。
 constexpr std::uint64_t at_least_99_9_percent(std::uint64_t robots) {
     return robots - robots / 1000;
 }
 static_assert(at_least_99_9_percent(10000) == 9990);
 static_assert(at_least_99_9_percent(5000) == 4995);
 
-/// M3 冒烟:1 万取号(Tickets 相位,32 并发)+ 并发 progress 轮询
-/// (2000 机器人 Poll 相位),合并成功率 ≥ 99.9%;macOS 按 kM3SmokeScale
-/// 缩档。账号表与取号机器人等量;号值跨两次跑连续，快释放下号牌即时
-/// 可兑换。#89 后每次成功取号都要跨线性一致的耐久提交边界;这里仍保留
-/// Linux 1 万规模与 99.9% 成功率，写入吞吐及 1700/s 差距由
-/// QueueStoreEtcdIntegrationTest 单独测量报告。
 TEST(LoadgenIntegrationTest, M3SmokeTenThousandTicketsAndConcurrentPolls) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -1413,10 +1285,6 @@ TEST(LoadgenIntegrationTest, M3SmokeTenThousandTicketsAndConcurrentPolls) {
     ASSERT_TRUE(mesh.start_all());
     const TickDriver driver(mesh);
 
-    // 取号并发 32(线程数 = 并发槽,不再一机器人一线程):并发突发
-    // 保持在 tick 驱动 accept 的 backlog(128)之下。窗口只约束机器人
-    // 能否起跑，不再重复承担存储吞吐门槛；窗口关闭时没起跑的机器人
-    // 记 skipped 单列(此前会被记成拨号超时,掩盖真实吞吐)。
     LoadgenConfig tickets_run;
     tickets_run.target = LoadgenLoginTarget::Tickets;
     tickets_run.robots = kM3SmokeScale.queue_number_robots;
@@ -1433,8 +1301,6 @@ TEST(LoadgenIntegrationTest, M3SmokeTenThousandTicketsAndConcurrentPolls) {
     EXPECT_GE(tickets_report.completed, tickets_min_completed);
     auto queue_metrics = parse_metrics_text(
         mesh.service("queue").prometheus_metrics());
-    // HTTP 响应先于 tick 帧尾的指标发布。等发布完成再核对原门槛，
-    // 不把客户端完成与指标刷新之间的短暂竞争算成取号丢失。
     const auto metrics_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds{2};
     while (queue_metrics.total("tickets_issued_total") < tickets_min_completed &&
@@ -1446,11 +1312,6 @@ TEST(LoadgenIntegrationTest, M3SmokeTenThousandTicketsAndConcurrentPolls) {
     EXPECT_GE(queue_metrics.total("tickets_issued_total"),
               tickets_min_completed);
 
-    // 并发 progress 轮询:放行走默认步长,帧间隔收紧到 1s(helper 的
-    // fast_release_frames)。轮询机器人取号后要等下一个放行帧才
-    // admitted,自带 ~1s 等待;默认 2s 帧下 2000/125 ≈ 16 波 × 2s 的
-    // admission 等待远超 30s 截止,末波机器人会撞上过期截止,dial
-    // 成片报 connection_error(实测恰好截断 500 个)。
     LoadgenConfig poll_run;
     poll_run.target = LoadgenLoginTarget::Poll;
     poll_run.robots = kM3SmokeScale.poll_robots;
@@ -1478,8 +1339,6 @@ TEST(LoadgenIntegrationTest, M3SmokeTenThousandTicketsAndConcurrentPolls) {
     EXPECT_EQ(poll_report.handoff.attempts, 0);
 }
 
-/// 成功拨号不属于 attach 时延:代理在 TLS 握手前延迟转发,总墙钟包含
-/// 人为停顿,attach 样本不应包含它。
 TEST(LoadgenIntegrationTest, SuccessfulGatewayDialTimeIsExcludedFromAttach) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -1526,8 +1385,6 @@ TEST(LoadgenIntegrationTest, SuccessfulGatewayDialTimeIsExcludedFromAttach) {
     EXPECT_LT(report.attach.latency.max(), dial_delay.count() * 3 / 4);
 }
 
-/// 网关拨号发生在 attach 计时器之外,但失败仍归 attach 相位:
-/// attach 有一次 connection_error 样本,并且 handoff 尚未开始。
 TEST(LoadgenIntegrationTest, GatewayDialFailureIsChargedToAttach) {
     const ScopedLoadgenEnvironment environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -1565,8 +1422,6 @@ TEST(LoadgenIntegrationTest, GatewayDialFailureIsChargedToAttach) {
     EXPECT_EQ(report.verify.failures, 0);
     EXPECT_EQ(report.tickets.failures, 0);
     EXPECT_EQ(report.poll.failures, 0);
-    // 共享链在 admit grace / 总窗口内按 200ms 重试 Gateway；每次拨号
-    // 失败仍精确落在 attach connection_error，且不会伪造 handoff。
     EXPECT_GT(report.attach.attempts, 1U);
     EXPECT_EQ(report.attach.failures, report.attach.attempts);
     ASSERT_TRUE(report.attach.by_kind.contains(FailureKind::ConnectionError));
@@ -1578,5 +1433,5 @@ TEST(LoadgenIntegrationTest, GatewayDialFailureIsChargedToAttach) {
     EXPECT_NE(report.render().find("dial_failures:"), std::string::npos);
 }
 
-}  // namespace
-}  // namespace realm::loadgen
+}
+}

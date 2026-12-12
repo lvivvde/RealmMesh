@@ -13,10 +13,6 @@
 #include <utility>
 #include <vector>
 
-// 统一使用 sol::lua_nil 而非 sol::nil:sol2 在 macOS 上会因 nil 宏已定义
-// (Objective-C)或 __MAC_OS_X_VERSION_MAX_ALLOWED 而把 SOL_NIL 置为关闭
-// (version.hpp),导致 sol::nil 在同一工程的不同翻译单元里时有时无。
-// 两者是同一个 lua_nil_t 值。
 
 namespace realm::game::gateway {
 namespace {
@@ -52,7 +48,7 @@ template <typename Integer>
     return static_cast<Integer>(value);
 }
 
-}  // namespace
+}
 
 GatewayConfig parse_gateway_config(const sol::table& root) {
     GatewayConfig config;
@@ -147,8 +143,6 @@ GatewayConfig parse_gateway_config(const sol::table& root) {
             admission, "identity_kid", config.login.identity_kid);
         config.login.identity_issuer = optional_string(
             admission, "identity_issuer", config.login.identity_issuer);
-        // 单 kid 的旧键名一律拒绝:静默忽略会让运维以为改生效了,而网关
-        // 仍在用别的 kid 验签。
         if (admission.raw_get<sol::object>("admission_grant_kid") !=
             sol::lua_nil) {
             throw std::invalid_argument(
@@ -221,4 +215,4 @@ GatewayConfig parse_gateway_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::gateway
+}

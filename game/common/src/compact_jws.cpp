@@ -12,7 +12,7 @@
 namespace realm::game::common {
 namespace {
 
-constexpr std::size_t signature_size = crypto_sign_BYTES;  // Ed25519 裸 R‖S
+constexpr std::size_t signature_size = crypto_sign_BYTES;
 
 std::span<const std::byte> as_bytes(std::string_view text) {
     return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
@@ -76,7 +76,7 @@ Ed25519PublicKey derive_public_key(const Ed25519Seed& seed) {
     return public_key;
 }
 
-}  // namespace
+}
 
 Ed25519Seed seed_from_environment(const char* name) {
     const char* value = std::getenv(name);
@@ -203,4 +203,4 @@ Ed25519Seed parse_identity_seed_hex(std::string_view value) {
     return seed;
 }
 
-}  // namespace realm::game::common
+}

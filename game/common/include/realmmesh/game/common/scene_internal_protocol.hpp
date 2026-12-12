@@ -28,4 +28,4 @@ using ScenePush = ::realmmesh::protocol::scene_internal::v1::ScenePush;
     const ScenePush& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::optional<ScenePush> decode_scene_push(
     std::span<const std::byte> payload);
-}  // namespace realm::game::common
+}

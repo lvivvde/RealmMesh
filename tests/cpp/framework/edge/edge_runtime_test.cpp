@@ -122,7 +122,6 @@ public:
         return result;
     }
 
-    /// 服务端关闭后的读取:返回 true 表示连接已终结(FIN/RST/关闭通知)。
     [[nodiscard]] bool reached_eof() {
         std::array<std::byte, 1> buffer{};
         std::size_t received = 0;
@@ -190,8 +189,6 @@ bool wait_until(
     return predicate();
 }
 
-/// 连接 → 等握手(SessionOpened)→ 发一帧 → 等首个 MessageReceived。
-/// 客户端连接由调用方持有,保证会话在其存活期内可继续收发。
 struct ConnectedClient {
     std::unique_ptr<TlsClient> client;
     std::optional<EdgeEvent> message;
@@ -318,7 +315,6 @@ TEST(EdgeRuntimeTest, DeclineRejectsAndTerminatesPendingSession) {
         connected.client->receive(codec.encode(rejected).size()),
         codec.encode(rejected));
 
-    // 本地关闭不依赖传输层上报:终结事件由 runtime 合成,恰好一次。
     const auto closed = wait_for_event(
         runtime, EdgeEventKind::ConnectionClosed, std::chrono::seconds(2));
     ASSERT_TRUE(closed.has_value());
@@ -391,5 +387,5 @@ TEST(EdgeRuntimeTest, RejectsCommandsWhileStopped) {
     EXPECT_EQ(runtime.try_close(EdgeConnectionId{1}), QueueResult::Stopped);
 }
 
-}  // namespace
-}  // namespace realm::edge
+}
+}

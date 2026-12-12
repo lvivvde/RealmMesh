@@ -62,7 +62,6 @@ template <typename Integer>
 }
 
 [[nodiscard]] std::optional<double> parse_double(std::string_view text) {
-    // strtod 就地解析;要求整段消费且非负(时长语义)。
     const std::string buffer{text};
     char* end = nullptr;
     const double value = std::strtod(buffer.c_str(), &end);
@@ -89,7 +88,7 @@ template <typename Integer>
     return address;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     using realm::loadgen::parse_loadgen_login_target;
@@ -158,8 +157,6 @@ int main(int argc, char** argv) {
             ramp_given = true;
         } else if (argument == "--duration" ||
                    argument == "--duration-seconds") {
-            // --duration 为 spec 名;--duration-seconds 是单位显式的旧拼法
-            // (同 --ramp-seconds 风格),两者同一消费路径。
             const auto value = value_of();
             const auto seconds =
                 value.has_value() ? parse_double(*value) : std::nullopt;
@@ -261,7 +258,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 内置档提供默认规模;显式参数覆盖(ADR-0003:每参数有消费路径)。
     if (config.profile == Profile::Soak) {
         if (!robots_given) config.robots = 100000;
         if (!ramp_given) config.ramp_seconds = 300;

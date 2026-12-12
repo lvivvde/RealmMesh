@@ -216,7 +216,6 @@ TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     EXPECT_TRUE(http->complete());
 }
 
-/// 非法 service type 的实例不进 etcd:登记直接拒绝，不申请租约。
 TEST(EtcdServiceRegistryTest, RejectsInvalidServiceTypeWithoutEtcdRequest) {
     auto http = std::make_shared<ScriptedEtcdHttpClient>(
         std::vector<ScriptedEtcdHttpClient::Step>{});
@@ -231,7 +230,6 @@ TEST(EtcdServiceRegistryTest, RejectsInvalidServiceTypeWithoutEtcdRequest) {
     EXPECT_TRUE(http->requests().empty());
 }
 
-/// 发现时 type 字段非法的记录按损坏条目丢弃，其余记录照常解码。
 TEST(EtcdServiceRegistryTest, DiscoverDropsRecordsWithInvalidServiceType) {
     using Step = ScriptedEtcdHttpClient::Step;
     const auto invalid_value = base64(Json({
@@ -496,5 +494,5 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
     EXPECT_EQ(requests[6].at("lease"), "62");
 }
 
-}  // namespace
-}  // namespace realm::cluster
+}
+}

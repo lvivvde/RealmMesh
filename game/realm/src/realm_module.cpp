@@ -20,14 +20,11 @@
 namespace realm::game::realm {
 namespace {
 
-/// 成员声明序即析构序的反序:帧 → Realm Session 表 → 其出站缝/训练规则/
-/// 角色存储,最后由基类回收 runtime。
 class RealmModule final : public service_host::EdgeServiceModule {
 public:
     RealmModule(
         const service_host::ServiceModuleContext& context, RealmConfig config)
         : EdgeServiceModule(context) {
-        // 选角与训练读写权威角色数据,没有「无存储」的 Realm 装配。
         scene_instances_.push_back(config.scene.instance_id);
         dynamic_scene_ = config.scene.enabled && config.scene.dynamic;
         if (dynamic_scene_ &&
@@ -44,7 +41,6 @@ public:
         const auto conn_capacity = context.config.edge().session_capacity();
         budget_policy_.conn_capacity = conn_capacity;
         budget_policy_.fetch_capacity = 0;
-        // 训练规则先于存储加载:规则失败即启动失败(#93)。
         training_rule_ =
             std::make_unique<TrainingRule>(config.training_rule_file);
         characters_ = std::make_unique<common::MongoPlayerDataStore>(
@@ -109,8 +105,6 @@ private:
     cluster::BudgetPublishPolicy budget_policy_;
     std::vector<std::string> scene_instances_;
     bool dynamic_scene_{false};
-    /// Session 表在三者之后声明、先于它们析构:先回收数据访问工作线程,
-    /// 再释放它引用的存储、规则与出站缝。
     std::unique_ptr<common::MongoPlayerDataStore> characters_;
     std::unique_ptr<TrainingRule> training_rule_;
     std::unique_ptr<RealmOutbox> outbox_;
@@ -120,7 +114,7 @@ private:
     std::unique_ptr<RealmFrame> frame_;
 };
 
-}  // namespace
+}
 
 RealmConfig load_realm_config(const service_host::LayeredConfig& config) {
     auto realm = parse_realm_config(service_host::lua_root(config));
@@ -149,4 +143,4 @@ std::unique_ptr<service_host::ServiceModule> make_realm_module(
         context, load_realm_config(context.config));
 }
 
-}  // namespace realm::game::realm
+}

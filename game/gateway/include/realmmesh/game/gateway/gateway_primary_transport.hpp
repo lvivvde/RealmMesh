@@ -1,7 +1,5 @@
 #pragma once
 
-// 主传输边界只需事件与 runtime 指针(#128):EdgeRuntime 仅前置声明，
-// 完整定义留在生产适配器的实现文件。
 #include "realmmesh/edge/edge_connection_table.hpp"
 #include "realmmesh/edge/edge_event.hpp"
 
@@ -14,7 +12,7 @@
 
 namespace realm::edge {
 class EdgeRuntime;
-}  // namespace realm::edge
+}
 
 namespace realm::game::gateway {
 
@@ -37,8 +35,6 @@ struct PrimaryTransportCommand {
     std::vector<std::byte> payload;
 };
 
-/// Gateway Login Pipeline 的唯一传输边界。Queued 是所有权提交点；Full
-/// 不转移所有权；Stopped 对此适配器实例是终态。
 class GatewayPrimaryTransport {
 public:
     virtual ~GatewayPrimaryTransport() = default;
@@ -55,7 +51,6 @@ public:
         edge::EdgeConnectionId session_id) = 0;
 };
 
-/// 生产适配器只翻译 EdgeRuntime 的事件与命令结果，不持有管线状态。
 class EdgeRuntimePrimaryTransport final : public GatewayPrimaryTransport {
 public:
     explicit EdgeRuntimePrimaryTransport(edge::EdgeRuntime& runtime)
@@ -79,7 +74,6 @@ private:
     edge::EdgeRuntime* runtime_;
 };
 
-/// 可脚本化内存适配器：测试只观察与生产适配器相同的公共契约。
 class InMemoryGatewayPrimaryTransport final
     : public GatewayPrimaryTransport {
 public:
@@ -119,4 +113,4 @@ private:
     bool stopped_{false};
 };
 
-}  // namespace realm::game::gateway
+}

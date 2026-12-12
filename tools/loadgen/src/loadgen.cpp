@@ -52,8 +52,6 @@ std::string LoadgenReport::render() const {
     render_phase("handoff", handoff);
     render_phase("realm", realm);
 
-    // 拨号失败分型(仅在有失败时占行):connection_error 只说"网络层
-    // 失败",细分计数把内核层原因(端口不可用/拒连/握手中断)带出来。
     const auto& dial = dial_diagnostics;
     const auto dial_total = dial.resolve.load() + dial.socket.load() +
         dial.configure.load() + dial.connect.load() +
@@ -96,7 +94,6 @@ std::string LoadgenReport::render() const {
         metric(*service_metrics, "edge_fetch_retry_total");
         metric(*service_metrics, "edge_fetch_duration_seconds_count");
         metric(*service_metrics, "edge_jti_replay_rejected_total");
-        // 拉取失败率 = retry/(retry+count),#34 口径的门槛判定直读数。
         const auto fetch_retry =
             service_metrics->total("edge_fetch_retry_total");
         const auto fetch_done =
@@ -110,9 +107,6 @@ std::string LoadgenReport::render() const {
     return text;
 }
 
-/// 异常安全收尾:unwind 时先 join 全部工作线程,再让异常继续传播。
-/// vector<thread> 若带着 joinable 线程析构是裸 terminate,会把真正
-/// 的异常类型吞掉(实测 CI 上只剩一行 libc++abi: terminating)。
 struct ThreadJoiner final {
     std::vector<std::thread>& threads;
 
@@ -165,10 +159,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
             std::chrono::duration<double>(config.duration_seconds));
 
     std::mutex report_mutex;
-    // 线程数 = 并发槽数,机器人从原子游标依次领号,而非一机器人一线程:
-    // 万号档一机器人一线程会把上万线程压进调度器(本地实测 M3 全程
-    // 烧掉数百 CPU 秒系统态),macOS 还有每进程线程数上限,线程创建
-    // 失败抛 system_error 会在 unwind 里裸 terminate。
     const auto slot_count = static_cast<std::uint64_t>(
         config.concurrency == 0 ? 1 : config.concurrency);
     const auto worker_count = std::min(slot_count, config.robots);
@@ -185,8 +175,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                 if (index >= config.robots) {
                     return;
                 }
-                // 爬坡错峰:第 i 个机器人不早于 started+i*ramp/robots
-                // 起跑;落在窗口之外的不再空等。
                 if (config.ramp_seconds > 0 && config.robots > 1) {
                     const auto delay = std::chrono::duration_cast<
                         std::chrono::steady_clock::duration>(
@@ -202,7 +190,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                     std::this_thread::sleep_until(started + delay);
                 }
                 if (std::chrono::steady_clock::now() >= deadline) {
-                    // 窗口已关:没起跑的记 skipped,不伪造链路失败。
                     std::scoped_lock lock{report_mutex};
                     ++report.skipped;
                     continue;
@@ -225,8 +212,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                 auto adaptation = adapt_login_run(options);
                 auto* adapted = std::get_if<AdaptedLoginRun>(&adaptation);
                 if (adapted == nullptr) {
-                    // 起跑检查与 Adapter 构造间窗口刚好关闭：这类机器人
-                    // 没发出网络动作，沿用 skipped 口径。
                     std::scoped_lock lock{report_mutex};
                     ++report.skipped;
                     continue;
@@ -251,8 +236,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                     }
                 }
 
-                // AdmitTimeout 是状态机内部的终态，不来自某次端口调用；
-                // 显式补进旧 poll 失败分型，保持报告含义。
                 if (const auto* failure = result.failure();
                     failure != nullptr &&
                     failure->reason == client::ChainFailure::AdmitTimeout) {
@@ -280,7 +263,6 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
             }
         });
     }
-    // 正常路径先 join 再抓服务指标/返回报告；异常路径由析构兜底。
     joiner.join();
 
     if (config.metrics_endpoint.has_value()) {
@@ -291,4 +273,4 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
     return report;
 }
 
-}  // namespace realm::loadgen
+}

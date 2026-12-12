@@ -88,4 +88,4 @@ private:
     std::optional<NegativeCacheEntry> quic_negative_cache_;
 };
 
-}  // namespace realm::network::client
+}

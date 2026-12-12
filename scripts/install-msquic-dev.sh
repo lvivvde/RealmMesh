@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-# 用途：为 Linux x86_64/ARM64 开发环境下载并校验固定版本的 MsQuic 库与头文件。
-# 用法：./scripts/install-msquic-dev.sh
-# 输出：.tools/msquic/；系统运行依赖仍需按脚本末尾提示安装。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,7 +32,6 @@ header_base="https://raw.githubusercontent.com/microsoft/msquic/v2.6.1/src/inc"
 
 curl --fail --location --retry 3 --output "${temporary_root}/libmsquic.deb" "${package_url}"
 echo "${package_sha256}  ${temporary_root}/libmsquic.deb" | sha256sum --check --status
-# dpkg-deb 只会创建目标的最后一级目录,父目录须先就位。
 mkdir -p "${install_root}"
 dpkg-deb --extract "${temporary_root}/libmsquic.deb" "${install_root}"
 

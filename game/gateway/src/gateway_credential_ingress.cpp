@@ -56,7 +56,7 @@ bool bounded_compact_jws(
     return decoded <= decoded_limit;
 }
 
-}  // namespace
+}
 
 void GatewayCredentialIngressConfig::validate() const {
     if (max_attach_envelope_bytes == 0 ||
@@ -97,7 +97,7 @@ void release_counter(VerificationCounter*& counter) noexcept {
     counter = nullptr;
 }
 
-}  // namespace
+}
 
 GatewayVerificationLease::GatewayVerificationLease(
     VerificationCounter* counter) noexcept
@@ -318,4 +318,4 @@ GatewayIngressCounters GatewayCredentialIngress::counters() const noexcept {
     return impl_->counters();
 }
 
-}  // namespace realm::game::gateway
+}

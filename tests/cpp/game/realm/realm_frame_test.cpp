@@ -52,8 +52,6 @@ namespace {
 
 using cluster::InstanceBudgetSnapshot;
 
-/// 签名/TLS/票据环境守护(#46 realm 侧只需要 TLS 证书与共享票据键;
-/// attach 验签上下文惰性构造,不触碰身份/号牌种子)。
 class ScopedRealmEnvironment final {
 public:
     ScopedRealmEnvironment() {
@@ -91,8 +89,6 @@ struct SslDeleter {
     void operator()(SSL* value) const noexcept { SSL_free(value); }
 };
 
-/// 最小 TLS 测试客户端(与 edge budget 测试同款):连接 + 握手 + 发帧 +
-/// 收帧;握手后转非阻塞,TLS 1.3 post-handshake 消息不再阻塞轮询循环。
 class RealmTestClient final {
 public:
     explicit RealmTestClient(std::uint16_t port)
@@ -335,13 +331,11 @@ protected:
         environment_.reset();
     }
 
-    /// 客户端连接(仅建立 TLS,不发送任何消息);析构即断开。
     [[nodiscard]] std::unique_ptr<RealmTestClient> connect() {
         return std::make_unique<RealmTestClient>(static_cast<std::uint16_t>(
             runtime_->local_endpoints().front().port));
     }
 
-    /// 以测试侧共享密钥签发 EnterRealm 票据(帧侧 load_ticket_key 同键)。
     [[nodiscard]] std::vector<std::byte> enter_ticket(
         std::uint64_t account_id,
         std::uint32_t realm_id = 1,
@@ -356,7 +350,6 @@ protected:
             issued_at);
     }
 
-    /// 发送 1304 兑换请求帧。
     void submit_enter_realm(
         RealmTestClient& client,
         std::span<const std::byte> ticket,
@@ -368,7 +361,6 @@ protected:
         client.send(codec.encode(game::common::encode(request, request_id)));
     }
 
-    /// 边推帧边收帧:测试是唯一驱动者,收帧与 tick 交替,帧不丢失。
     [[nodiscard]] std::optional<std::vector<std::byte>> receive_while_driving(
         std::chrono::milliseconds budget) {
         const auto deadline = std::chrono::steady_clock::now() + budget;
@@ -381,7 +373,6 @@ protected:
         return std::nullopt;
     }
 
-    /// 在 client 上收帧并推帧(不改 client_)。
     [[nodiscard]] std::optional<std::vector<std::byte>> receive_on(
         RealmTestClient& client, std::chrono::milliseconds budget) {
         const auto deadline = std::chrono::steady_clock::now() + budget;
@@ -394,7 +385,6 @@ protected:
         return std::nullopt;
     }
 
-    /// 连接、兑换并收下 1305。
     [[nodiscard]] std::unique_ptr<RealmTestClient> enter(
         std::uint64_t account_id) {
         auto client = connect();
@@ -406,8 +396,6 @@ protected:
         return client;
     }
 
-    /// 读取 realm 额度 key 的已发布 JSON;无 fetch_free 键即
-    /// has_fetch=false(§5.2:realm 仅 conn_free)。
     [[nodiscard]] std::optional<InstanceBudgetSnapshot> observed_budget()
         const {
         const auto leased = registry_.leased_keys(registration_id_);
@@ -425,7 +413,6 @@ protected:
         };
     }
 
-    /// 反复推帧直到额度快照满足谓词;超时返回 false。
     template <typename Pred>
     bool drive_until_budget(Pred matches, std::chrono::milliseconds budget) {
         const auto deadline = std::chrono::steady_clock::now() + budget;
@@ -456,8 +443,6 @@ protected:
     std::optional<RealmFrame> frame_;
 };
 
-/// 兑换成功(#46):1304 → 1305 受理并迁入 established,会话心跳可用;
-/// 兑换不读数据库(ADR-0013)。
 TEST_F(RealmFrameTest, EnterRealmRedeemsTicketAndAcceptsSession) {
     const auto ticket = enter_ticket(42);
     auto client = connect();
@@ -476,7 +461,6 @@ TEST_F(RealmFrameTest, EnterRealmRedeemsTicketAndAcceptsSession) {
     EXPECT_EQ(store_.calls(), 0);
     EXPECT_EQ(sessions_->online(), 1U);
 
-    // 已入场会话心跳可用:established + authenticated 语义生效。
     game::common::HeartbeatRequest heartbeat;
     const network::LengthFieldCodec codec(1024);
     client->send(codec.encode(game::common::encode(heartbeat, 9)));
@@ -485,7 +469,6 @@ TEST_F(RealmFrameTest, EnterRealmRedeemsTicketAndAcceptsSession) {
     EXPECT_TRUE(game::common::decode_heartbeat_response(*beat).has_value());
 }
 
-/// 一次性消费(#46):同票据第二连接兑换被拒(回放),先入场会话不受影响。
 TEST_F(RealmFrameTest, EnterRealmTicketIsSingleConsume) {
     const auto ticket = enter_ticket(42);
     auto first = connect();
@@ -515,7 +498,6 @@ TEST_F(RealmFrameTest, EnterRealmTicketIsSingleConsume) {
         error->code(), game::common::edge_error_invalid_enter_realm_ticket);
     EXPECT_TRUE(second->saw_close(std::chrono::seconds{2}));
 
-    // 先入场会话不因他人重放受影响:心跳仍应答。
     game::common::HeartbeatRequest heartbeat;
     const network::LengthFieldCodec codec(1024);
     first->send(codec.encode(game::common::encode(heartbeat, 9)));
@@ -525,7 +507,6 @@ TEST_F(RealmFrameTest, EnterRealmTicketIsSingleConsume) {
     EXPECT_TRUE(game::common::decode_heartbeat_response(*beat).has_value());
 }
 
-/// 已入场会话重复提交 1304:同连接回放同样被拒并关闭(回包后终结)。
 TEST_F(RealmFrameTest, ResubmissionOnSameSessionCloses) {
     const auto ticket = enter_ticket(42);
     auto client = connect();
@@ -555,7 +536,6 @@ TEST_F(RealmFrameTest, ResubmissionOnSameSessionCloses) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 无效票据(构造合法但验签不过的字节)→ 3002 + 未入会话终结。
 TEST_F(RealmFrameTest, InvalidTicketBytesDecline) {
     auto client = connect();
     client_ = client.get();
@@ -570,9 +550,6 @@ TEST_F(RealmFrameTest, InvalidTicketBytesDecline) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 已退役编号(#50):1101 曾在旧链承载 Realm 认证,新代码在解码层不再
-/// 识别它 —— 未入场会话发它落未认证/拒绝,而不是被当成业务消息处理。
-/// request_id 随编号一起解不出,回包恒 0。
 TEST_F(RealmFrameTest, RetiredMessageIdIsRefused) {
     auto client = connect();
     client_ = client.get();
@@ -588,8 +565,6 @@ TEST_F(RealmFrameTest, RetiredMessageIdIsRefused) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 未入场会话只受理 1304(#50 后不变):编号仍现役的心跳在入场前同样
-/// 落未认证/拒绝分支,不得被当成业务消息处理。
 TEST_F(RealmFrameTest, MessageBeforeEnterRealmIsRefused) {
     auto client = connect();
     client_ = client.get();
@@ -606,8 +581,6 @@ TEST_F(RealmFrameTest, MessageBeforeEnterRealmIsRefused) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 用途不符(已退役的入场票据用途数值 2)→ 3002,不烧票不迁移。
-/// 枚举里已无该取值,只能用整数构造:退役数值不得被当作活用途接受。
 TEST_F(RealmFrameTest, WrongPurposeTicketDeclines) {
     const auto ticket = tickets_->issue(
         static_cast<game::common::TicketPurpose>(2),
@@ -627,7 +600,6 @@ TEST_F(RealmFrameTest, WrongPurposeTicketDeclines) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// realm 声明不符(≠1)→ 3002:redeem 侧的 realm 不变量。
 TEST_F(RealmFrameTest, ForeignRealmClaimDeclines) {
     const auto ticket = enter_ticket(42, 2);
     auto client = connect();
@@ -643,8 +615,6 @@ TEST_F(RealmFrameTest, ForeignRealmClaimDeclines) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 过期票据 → 3002。过期判定含跨机时钟容差(now ≤ expires_at + leeway),
-/// 所以「过期」必须越过容差窗口才算:签发于 60s 期限 + 容差 + 1s 之前。
 TEST_F(RealmFrameTest, ExpiredTicketDeclines) {
     constexpr auto ttl = std::chrono::seconds{60};
     const auto ticket = enter_ticket(
@@ -666,7 +636,6 @@ TEST_F(RealmFrameTest, ExpiredTicketDeclines) {
     EXPECT_TRUE(client->saw_close(std::chrono::seconds{2}));
 }
 
-/// 已入场会话的 Realm 消息交给 RealmSessions:新账号列表为空,选角阶段。
 TEST_F(RealmFrameTest, EnteredSessionDispatchesRealmMessages) {
     auto client = enter(42);
     const network::LengthFieldCodec codec(1024);
@@ -681,8 +650,6 @@ TEST_F(RealmFrameTest, EnteredSessionDispatchesRealmMessages) {
     EXPECT_EQ(store_.calls(), 1);
 }
 
-/// 已入场会话发来不认识的消息(此处为服务端方向的 1402):回 2002,
-/// 会话保持,心跳仍应答。
 TEST_F(RealmFrameTest, UnsupportedMessageKeepsEnteredSession) {
     auto client = enter(42);
     const network::LengthFieldCodec codec(1024);
@@ -701,7 +668,6 @@ TEST_F(RealmFrameTest, UnsupportedMessageKeepsEnteredSession) {
     EXPECT_TRUE(game::common::decode_heartbeat_response(*beat).has_value());
 }
 
-/// 同账号新会话入场:旧会话收到 1409 后被关闭,新会话在选角阶段可用。
 TEST_F(RealmFrameTest, SecondSessionDisplacesFirst) {
     auto first = enter(42);
     auto second = enter(42);
@@ -721,8 +687,6 @@ TEST_F(RealmFrameTest, SecondSessionDisplacesFirst) {
     EXPECT_EQ(sessions_->online(), 1U);
 }
 
-/// conn_free 额度上报(#46):首帧发布容量;入场扣减;断开归还。
-/// fetch 维度缺席(§5.2:realm 仅 conn_free)。
 TEST_F(RealmFrameTest, ConnFreeBudgetTracksConnections) {
     frame_->tick(*logger_, *runtime_, &*reporter_);
     const auto initial = observed_budget();
@@ -751,5 +715,5 @@ TEST_F(RealmFrameTest, ConnFreeBudgetTracksConnections) {
         std::chrono::seconds{2}));
 }
 
-}  // namespace
-}  // namespace realm::game::realm
+}
+}

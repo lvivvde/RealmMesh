@@ -212,7 +212,6 @@ return {
     EXPECT_TRUE(store.bootstrap_from_lua(accounts));
     ASSERT_TRUE(store.authenticate("player", "secret").has_value());
     ASSERT_TRUE(store.login_facts(42).has_value());
-    // Lua 首次导入为每个开发账号建一个同号默认角色,并设为上次所选。
     const auto roster = store.list_characters(42, 1);
     ASSERT_EQ(roster.characters.size(), 1U);
     EXPECT_EQ(roster.characters[0].character_id, 42U);
@@ -247,8 +246,6 @@ return {
 }
 )lua");
 
-    // Gateway/Realm 可能先于 Login Verifier 连上空库；任何一方打开都应
-    // 原子完成同一次导入，而不是读到一个永远没有账号的库。
     const auto reader = open_store(
         MongoPlayerDataOptions{.bootstrap_accounts_file = accounts});
     ASSERT_TRUE(reader.login_facts(42).has_value());
@@ -277,7 +274,6 @@ TEST_F(PlayerDataStoreTest, PopulatedDatabaseSkipsBootstrapWithoutReadingTheFile
         .whitelisted = true,
     });
 
-    // 每个服务启动都会走导入入口；库非空时不应再读取并逐个哈希 Lua 账号。
     const auto unreadable = write_accounts("this is not lua");
     EXPECT_FALSE(store.bootstrap_from_lua(unreadable));
     EXPECT_NO_THROW(static_cast<void>(open_store(
@@ -303,7 +299,6 @@ TEST_F(PlayerDataStoreTest, CredentialHashCostIsRecordedInTheStoredHash) {
             .credential = "secret",
             .whitelisted = true,
         });
-        // 校验参数取自哈希串本身：换成默认成本的进程仍能认证旧账号。
         EXPECT_TRUE(store.authenticate("robot", "secret").has_value());
         EXPECT_FALSE(store.authenticate("robot", "wrong").has_value());
     }
@@ -347,7 +342,6 @@ TEST_F(PlayerDataStoreTest, RejectsReassigningCharacterOwnership) {
             .name = "Ranger",
         }),
         PlayerDataError);
-    // 同一归属下重新开通只更新名字与版本。
     store.provision_character(CharacterRecord{
         .character_id = 7001,
         .account_id = 42,
@@ -413,8 +407,6 @@ return {
     },
 }
 )lua");
-    // 三个服务共用同一配置并发启动：只有一方完成导入，其余看到已导入的
-    // 库而正常启动。
     std::vector<std::optional<MongoPlayerDataStore>> stores(3);
     std::vector<std::exception_ptr> errors(stores.size());
     {
@@ -445,7 +437,6 @@ return {
     EXPECT_TRUE(stores.front()->authenticate("other", "secret").has_value());
 }
 
-/// ADR-0013:准入只看封禁与白名单,没有角色的新账号同样可以入场。
 TEST_F(PlayerDataStoreTest, AccountWithoutCharactersIsEligible) {
     provision_player(42, "fresh");
     auto store = open_store();
@@ -486,7 +477,6 @@ TEST_F(PlayerDataStoreTest, CharacterNamesAreUniquePerRealm) {
     EXPECT_EQ(
         store.create_character(43, 1, "Ranger", 3).outcome,
         CreateCharacterOutcome::NameTaken);
-    // 精确匹配:大小写不同即为不同名字;别的 Realm 可以同名。
     EXPECT_EQ(
         store.create_character(43, 1, "ranger", 3).outcome,
         CreateCharacterOutcome::Created);
@@ -512,7 +502,6 @@ TEST_F(PlayerDataStoreTest, CharacterCountIsLimitedPerAccountAndRealm) {
     EXPECT_EQ(store.list_characters(42, 1).characters.size(), 3U);
 }
 
-/// 上限在存储内原子判定:并发创建(如被顶号的旧会话仍在途)不会越界。
 TEST_F(PlayerDataStoreTest, ConcurrentCreatesNeverExceedTheLimit) {
     provision_player(42, "player");
     auto store = open_store();
@@ -537,7 +526,6 @@ TEST_F(PlayerDataStoreTest, ConcurrentCreatesNeverExceedTheLimit) {
     EXPECT_EQ(store.list_characters(42, 1).characters.size(), 3U);
 }
 
-/// 两个账号同时抢同一个名字:只有一人成功,另一人得到 NameTaken。
 TEST_F(PlayerDataStoreTest, ConcurrentSameNameCreatesHaveOneWinner) {
     constexpr int attempts = 4;
     for (int index = 0; index < attempts; ++index) {
@@ -585,7 +573,6 @@ TEST_F(PlayerDataStoreTest, ChoosingVerifiesOwnershipAndRecordsLastSelected) {
     EXPECT_EQ(
         store.list_characters(42, 1).last_selected_character_id,
         mine.character_id);
-    // 上次所选属于别的 Realm 时,本 Realm 的列表不给出它。
     ASSERT_TRUE(store.choose_character(42, 2, elsewhere.character_id));
     EXPECT_EQ(store.list_characters(42, 1).last_selected_character_id, 0U);
 }
@@ -878,7 +865,6 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     EXPECT_EQ(first->character.training_tokens, 1U);
     EXPECT_EQ(stored_character_field(id, "revision"), "2");
 
-    // 同一 seq 再写一次:条件不满足,不改状态,返回当前已确认状态。
     const auto again = store.record_training(TrainingWrite{
         .account_id = 42, .realm_id = 1, .character_id = id, .seq = 1, .exp = 20});
     ASSERT_TRUE(again.has_value());
@@ -915,7 +901,6 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     EXPECT_EQ(right->character.training_tokens, 2U);
 }
 
-/// schema 1 的角色没有经验与训练序号;打开 v2 存储时补 0 并升级标记。
 TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
     static_cast<void>(mongod_.eval(
         database_,
@@ -1175,7 +1160,6 @@ if (!r.ok) throw new Error(JSON.stringify(r));
 }
 
 TEST_F(PlayerDataStoreTest, RejectsTimeoutsEmbeddedInTheUri) {
-    // 超时只能来自 player_data 配置，URI 自带同名参数直接拒绝。
     EXPECT_THROW(
         static_cast<void>(MongoPlayerDataStore(
             mongod_.uri() + "&socketTimeoutMS=10", database_)),
@@ -1185,5 +1169,5 @@ TEST_F(PlayerDataStoreTest, RejectsTimeoutsEmbeddedInTheUri) {
         PlayerDataError);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

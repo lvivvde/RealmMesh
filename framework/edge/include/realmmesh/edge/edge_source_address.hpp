@@ -1,8 +1,5 @@
 #pragma once
 
-// 来源地址归一化：直连 peer、可信代理 CIDR 与 X-Forwarded-For / Forwarded
-// 解析。EdgeRuntime 在连接打开与对端地址变化时用它得到 Edge Connection 的
-// 来源地址。
 #include "realmmesh/network/transport/message_transport.hpp"
 
 #include <cstddef>
@@ -34,8 +31,6 @@ struct EdgeSourceConfig final {
     void validate() const;
 };
 
-/// Runtime ingress 的单一来源规范化模块。转发头仅在 direct peer 命中
-/// 显式 trusted proxy CIDR 时参与解析；否则无条件使用 direct peer。
 class EdgeSourceNormalizer final {
 public:
     explicit EdgeSourceNormalizer(EdgeSourceConfig config);
@@ -53,4 +48,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace realm::edge
+}

@@ -14,10 +14,6 @@
 
 namespace realm::test_support {
 
-/// 内存版 RealmCharacterStore:工作线程调用,内部加锁。gate 关闭时数据
-/// 访问停在工作线程里,用来制造「在途」;calls() 计数所有数据访问。
-/// 语义对齐 MongoPlayerDataStore:角色名 Realm 内唯一、每账号上限由调用方
-/// 传入、训练按 seq 条件写。新角色 id 从 9001 递增(真实实现为随机)。
 class InMemoryCharacterStore final : public game::common::RealmCharacterStore {
 public:
     using CharacterRoster = game::common::CharacterRoster;
@@ -242,4 +238,4 @@ private:
     std::map<std::uint64_t, std::uint64_t> selected_;
 };
 
-}  // namespace realm::test_support
+}

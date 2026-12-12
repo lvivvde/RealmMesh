@@ -153,8 +153,6 @@ set_tests_properties(Cleanup PROPERTIES FIXTURES_CLEANUP mongo TIMEOUT 5)
                 + 'pending.replace(record)\n'
                 + f'os.execv({real!r},[{real!r},*sys.argv[1:]])\n')
             server_wrapper.chmod(0o755)
-            # A real initializer pointed at a bound, non-listening endpoint stays
-            # in its real port wait until its deadline; no stub replaces it.
             unavailable = socket.socket()
             unavailable.bind(('127.0.0.1', 0))
             unavailable_member = '127.0.0.1:' + str(unavailable.getsockname()[1])
@@ -198,7 +196,6 @@ set_tests_properties(Cleanup PROPERTIES FIXTURES_CLEANUP mongo TIMEOUT 5)
                 unavailable.close()
                 if process.poll() is None:
                     process.kill(); process.wait()
-                # A red test must reclaim only the real processes it started.
                 for pid in (initializer_pid, server_pid):
                     if pid is None: continue
                     try:

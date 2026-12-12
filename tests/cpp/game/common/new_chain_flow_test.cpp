@@ -39,7 +39,6 @@
 namespace realm::game::common {
 namespace {
 
-/// 自起进程的用例:fork 出 realm_mesh 后以 SIGINT 收尾并回收。
 class ChildProcess final {
 public:
     ChildProcess(
@@ -108,8 +107,6 @@ private:
     return contents;
 }
 
-/// 同时打开 count 个监听套接字后再取端口,保证返回的端口互不相同:逐个
-/// 取端口时操作系统可能把刚释放的同一个临时端口再分回来。
 [[nodiscard]] std::vector<std::uint16_t> unused_tcp_ports(std::size_t count) {
     std::vector<std::unique_ptr<network::TcpListener>> listeners;
     std::vector<std::uint16_t> ports;
@@ -123,17 +120,12 @@ private:
     return ports;
 }
 
-/// 测试与被拉起进程共享的固定种子与身份:身份 Token、排队号牌 v2、Admission
-/// Grant 各一把签名种子,外加准入消费摘要键。外部服务组模式下由
-/// scripts/dev_services_test.sh 注入同一组值,改动必须两边同步。
 constexpr std::string_view identity_seed_hex =
     "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 constexpr std::string_view queue_number_seed_hex =
     "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
 constexpr std::string_view admission_grant_seed_hex =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// admission_grant_seed_hex 对应的 Ed25519 公钥;下面的用例断言两者一致,
-/// 免得用例与脚本各自漂移后只剩一个"验签失败"的表象。
 constexpr std::string_view admission_grant_public_key_hex =
     "207a067892821e25d770f1fba0c47c11ff4b813e54162ece9eb839e076231ab6";
 constexpr std::string_view admission_consumption_digest_key_hex =
@@ -160,15 +152,10 @@ constexpr std::string_view admission_grant_jti =
     return encoded;
 }
 
-/// 子进程继承环境:所有必需材料显式注入,缺一项就在启动时失败——这正是
-/// 跨进程用例要覆盖的启动契约,不用"默认值凑巧可用"掩盖。
 void set_environment(const char* name, std::string_view value) {
     ASSERT_EQ(::setenv(name, std::string(value).c_str(), 1), 0);
 }
 
-/// 把服务配置里的固定端口改写成一组空闲端口。gateway 的静态兜底下游
-/// 就是 realm,必须同步指向改写后的 realm 端口,否则 handoff 签发的端点
-/// 指向错误端口;realm 的下游(静态兜底)指向 gateway,同理。
 void use_free_ports(
     const std::filesystem::path& root,
     std::uint16_t realm_port,
@@ -182,8 +169,6 @@ void use_free_ports(
         throw std::runtime_error("cannot rewrite realm.lua");
     }
 
-    // gateway.lua 里 listen_port = 8000 出现两次(TCP 与其伴随传输),
-    // 两处都要指向同一个空闲端口。
     const auto gateway_path = root / "services" / "gateway.lua";
     auto gateway = read_file(gateway_path);
     gateway = replace_all(gateway, "listen_port = 8000",
@@ -195,8 +180,6 @@ void use_free_ports(
         throw std::runtime_error("cannot rewrite gateway.lua");
     }
 
-    // HTTP 边服务(mode 1 拓扑随组启动)的固定指标端口同样让开,避免与其
-    // 他测试或开发机上已占的端口冲突;它们不参与入场链路。
     const std::pair<std::string_view, std::string_view> http_services[] = {
         {"login_verify", "metrics_port = 9104"},
         {"queue", "metrics_port = 9105"},
@@ -211,9 +194,6 @@ void use_free_ports(
     }
 }
 
-/// 把网关与队列的 etcd 端点指向本用例自带的 etcd。配置默认指向开发机的
-/// 2379:跨进程用例不能靠"开发机上恰好有个 etcd",否则准入消费记录会在
-/// 多次运行之间残留,重放保护反而把用例变成随机失败。
 void point_services_at_etcd(
     const std::filesystem::path& root, const std::string& endpoint) {
     const auto gateway_path = root / "services" / "gateway.lua";
@@ -237,9 +217,6 @@ void point_services_at_etcd(
     }
 }
 
-/// 自起进程的用例使用的临时配置树:拷贝权威 configs/ 后按需改写端口,
-/// 析构时递归清理。这样既不占用开发机上的固定端口(macOS 的 7000 常被
-/// AirPlay Receiver 占用),也不把日志写进源码树的 configs/logs/。
 class ScratchConfigRoot final {
 public:
     explicit ScratchConfigRoot(const std::filesystem::path& source) {
@@ -273,7 +250,6 @@ private:
     std::filesystem::path path_;
 };
 
-/// 统计日志内容中某事件名的出现条数(每行一条 JSON 事件)。
 [[nodiscard]] std::size_t count_events(
     const std::string& contents, std::string_view event_name) {
     const std::string needle =
@@ -298,7 +274,6 @@ void wait_for_event(
         "event was not written before timeout: " + std::string(event_name));
 }
 
-/// 分层加载器生成的日志文件:<config_root>/logs/<service>/<service>-<instance>.jsonl。
 [[nodiscard]] std::filesystem::path service_log_path(
     const std::filesystem::path& config_root, std::string_view service) {
     const std::string name(service);
@@ -407,7 +382,6 @@ TlsSocket connect_when_ready(std::uint16_t port) {
     throw std::runtime_error("service did not open expected port");
 }
 
-/// TCP 探活:裸 connect 确认端口已被监听,用于等待 realm_mesh 与 etcd 就绪。
 void wait_for_tcp_ready(std::uint16_t port, std::string_view description) {
     using namespace std::chrono_literals;
     for (int attempt = 0; attempt < 500; ++attempt) {
@@ -477,8 +451,6 @@ std::vector<std::byte> receive_message(TlsSocket& socket) {
     return receive_exactly(socket.ssl(), size);
 }
 
-/// 子进程与测试共用同一份签名种子(经环境注入):测试内直接签出网关
-/// attach 需要的身份 Token 与 Admission Grant,不必经 HTTP 边服务取票。
 [[nodiscard]] Ed25519Seed seed_from_env(const char* name) {
     const char* value = std::getenv(name);
     if (value == nullptr) {
@@ -499,8 +471,6 @@ std::vector<std::byte> receive_message(TlsSocket& socket) {
         .expires_at = now + std::chrono::minutes{30}});
 }
 
-/// Admission Grant:由 Queue 的签发种子签出,身份绑定 jti、目标 deployment
-/// 与来源号值都与被拉起进程的配置一致。
 [[nodiscard]] std::string admission_grant_token(std::string_view identity_jti) {
     const AdmissionGrantIssuer issuer(
         AdmissionGrantSigningKey{
@@ -542,9 +512,6 @@ std::vector<std::byte> receive_message(TlsSocket& socket) {
         .identity_expires_at = now + std::chrono::minutes{30}});
 }
 
-/// 旧世界的反面夹具:仍由当前排队号牌 v2 的签名种子签出、但带 admitted
-/// 准入语义的 v1 号牌。它必须拿不到受理与 Handoff —— 这是 #82 的否证面,
-/// 生产库已不再持有构造它的能力(B 计划:能力只活在测试支持里)。
 [[nodiscard]] std::string legacy_admitted_number_token() {
     const test_support::LegacyQueueNumberCodec codec(
         seed_from_env("REALMMESH_QUEUE_NUMBER_KEY_SEED"), "queue-v1");
@@ -556,18 +523,12 @@ std::vector<std::byte> receive_message(TlsSocket& socket) {
         .expires_at = now + std::chrono::seconds{300}});
 }
 
-/// 新链端到端(跨进程):客户端 attach 到 Gateway → Gateway 拉取后下发
-/// 1303(直连票据 + Realm 端点)→ 客户端持票据到 Realm 兑换 1305 入场。
-/// 这是唯一跨服务进程的入场回归覆盖;旧的三阶段(登录 → Realm 认证 →
-/// 网关重入)链路已随其消息编号一并退役。
 TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     const bool external_service_group =
         std::getenv("REALMMESH_NEW_CHAIN_EXTERNAL") != nullptr;
     const char* external_config_root =
         std::getenv("REALMMESH_NEW_CHAIN_CONFIG_ROOT");
 
-    // 自起进程时用临时配置树 + 当空闲端口:固定端口不再成为测试前提
-    // (7000 在 macOS 上常被 AirPlay Receiver 占用),日志也不再写进源码树。
     std::optional<ScratchConfigRoot> scratch;
     std::filesystem::path config_root;
     std::uint16_t realm_port = 0;
@@ -588,17 +549,12 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
         realm_port = ports.at(0);
         gateway_port = ports.at(1);
         use_free_ports(config_root, realm_port, gateway_port);
-        // 自行启动进程时先清理上次日志;外部服务组已经打开当前日志文件,
-        // 此时 unlink 会让后续事件只写入已删除的 inode。
         for (const std::string_view service : {"realm", "gateway"}) {
             std::error_code error;
             std::filesystem::remove(
                 service_log_path(config_root, service), error);
         }
     }
-    // 网关的准入消费存储是线性一致存储,attach 路径真实依赖它:自起进程时
-    // 连一个真 etcd 一起拉起并改写配置;Player Data 同理改指共享 mongod
-    // (外部服务组模式由脚本负责 etcd 与 MongoDB)。
     std::unique_ptr<test_support::EtcdProcess> etcd;
     if (!external_service_group) {
         etcd = std::make_unique<test_support::EtcdProcess>();
@@ -609,9 +565,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
             test_support::MongodProcess::shared(),
             test_support::MongodProcess::fresh_database());
     }
-    // 用例与脚本共享的一组材料:身份/号牌/Grant 三把种子,加上网关验证侧
-    // 需要的公钥与消费摘要键。公钥常量必须与种子推导结果一致,否则用例与
-    // dev_services_test.sh 会各自漂移,只剩一个"验签失败"的表象。
     ASSERT_EQ(
         hex_encode(
             ed25519_public_key_from_seed(
@@ -642,8 +595,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     wait_for_tcp_ready(realm_port, "realm");
     wait_for_tcp_ready(gateway_port, "gateway");
 
-    // 否证面先走一遍:旧世界那种"重签 admitted 的排队号牌"即使由当前号牌
-    // 种子签出,也必须拿不到受理与 Handoff。
     {
         auto legacy_socket = connect_when_ready(gateway_port);
         EdgeAttach legacy_attach;
@@ -657,7 +608,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
         EXPECT_EQ(rejected->code(), edge_error_invalid_credentials);
     }
 
-    // 客户端 → Gateway:1301 attach(身份 Token + Admission Grant)→ 1302 受理。
     auto gateway_socket = connect_when_ready(gateway_port);
     EdgeAttach attach;
     attach.set_identity_token(identity_token(account_jti));
@@ -669,7 +619,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     ASSERT_TRUE(accepted.has_value());
     EXPECT_EQ(accepted->account_id(), 42U);
 
-    // Gateway 拉取完成后主动推送 1303(request_id 恒 0):直连票据 + 端点。
     const auto granted_wire = receive_message(gateway_socket);
     const auto granted = decode_enter_realm_granted(granted_wire);
     ASSERT_TRUE(granted.has_value());
@@ -678,7 +627,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     EXPECT_EQ(realm_endpoint.address(), "127.0.0.1");
     EXPECT_EQ(realm_endpoint.port(), realm_port);
 
-    // 客户端 → Realm:持 1303 票据发 1304,会话自此入场(1305)。
     auto realm_socket =
         connect_when_ready(static_cast<std::uint16_t>(realm_endpoint.port()));
     EnterRealm enter_realm;
@@ -690,7 +638,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     ASSERT_TRUE(entered.has_value());
     EXPECT_EQ(entered->account_id(), 42U);
 
-    // 入场后 Realm 会话心跳照常:票据消费把会话迁入已认证态。
     HeartbeatRequest heartbeat;
     send_message(realm_socket, encode(heartbeat, 3));
     const auto beat_wire = receive_message(realm_socket);
@@ -700,10 +647,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     if (mesh != nullptr) mesh->stop();
 
     if (external_service_group) {
-        // 外部服务组由脚本异步拉起,日志落盘可能晚于客户端读到最后一帧响应:
-        // 分别等各自链路末端的事件出现,再读整份日志做计数断言。Realm 的
-        // 末端事件是入场成功,网关的是 handoff 下发——网关不承载会话,不发
-        // player_session_established。
         wait_for_event(
             service_log_path(config_root, "realm"), "player_session_established");
         wait_for_event(
@@ -713,8 +656,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     const auto realm_log = read_file(service_log_path(config_root, "realm"));
     const auto gateway_log =
         read_file(service_log_path(config_root, "gateway"));
-    // 关停幂等:MeshHost::shutdown() 与 ServiceHost 析构双停只生效首次,
-    // 每服务恰好一条 service_started 配对一条 service_stopped。
     EXPECT_EQ(count_events(realm_log, "service_started"), 1);
     EXPECT_EQ(
         count_events(realm_log, "service_stopped"),
@@ -726,7 +667,6 @@ TEST(NewChainFlowTest, AttachesToGatewayAndEntersRealm) {
     EXPECT_GE(count_events(realm_log, "player_session_established"), 1);
     EXPECT_EQ(count_events(gateway_log, "edge_session_attached"), 1);
     EXPECT_EQ(count_events(gateway_log, "edge_handoff_granted"), 1);
-    // 旧 Login 服务已退役:配置树里不再有它的身份,也不再生成它的日志目录。
     EXPECT_FALSE(std::filesystem::exists(config_root / "logs" / "login"));
 
     static_cast<void>(::unsetenv("REALMMESH_SESSION_TICKET_KEY"));
@@ -777,9 +717,6 @@ TEST(NewChainFlowTest, RestartKeepsCommittedAdmissionConsumed) {
     const auto expiring_identity = identity_token(expiring_jti);
     const auto expiring_grant = expired_admission_grant_token(expiring_jti);
 
-    // 用生产 EtcdAdmissionConsumptionStore 在同一个真实 etcd 中持有
-    // reservation。状态屏障由线性一致事务完成，不依赖两个 Gateway 请求
-    // 恰好挤进某个调度窗口。
     gateway::EtcdAdmissionConsumptionStore admission_store(
         gateway::AdmissionConsumptionOptions{
             .key_prefix = "/realmmesh/admission/consumption",
@@ -861,5 +798,5 @@ TEST(NewChainFlowTest, RestartKeepsCommittedAdmissionConsumed) {
     static_cast<void>(::unsetenv("REALMMESH_TLS_PRIVATE_KEY_FILE"));
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

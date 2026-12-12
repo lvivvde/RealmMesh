@@ -10,8 +10,6 @@ namespace {
 
 using Json = nlohmann::json;
 
-/// 单维度是否超阈值:相对上次发布值的变化 ≥ 阈值;从零出发或落到零
-/// 都是 100% 变化,必超阈值。
 bool beyond_threshold(
     std::uint64_t previous, std::uint64_t next, double threshold) {
     if (previous == next) return false;
@@ -36,7 +34,7 @@ std::string encode_budget_value(
     return value.dump();
 }
 
-}  // namespace
+}
 
 std::string budget_key(const ServiceType& type, std::string_view instance_id) {
     return std::string(budget_key_prefix) + "/" + type + "/" +
@@ -67,7 +65,7 @@ bool BudgetPublishPolicy::should_publish(
     }
     if (conn_capacity != 0U && next.conn_free == conn_capacity &&
         confirmed->conn_free != conn_capacity) {
-        return true;  // 回满:实例恢复全额接纳,放行阀门需立即知晓。
+        return true;
     }
     if (confirmed->has_fetch && fetch_capacity != 0U &&
         next.fetch_free == fetch_capacity &&
@@ -99,9 +97,9 @@ bool InstanceBudgetReporter::publish(
     const InstanceBudgetSnapshot& snapshot,
     std::chrono::system_clock::time_point now) {
     if (attempted_.has_value() && *attempted_ == snapshot) {
-        if (attempted_ok_) return false;  // 已在 etcd,无变化
+        if (attempted_ok_) return false;
         if (now - *attempted_at_ < policy_.min_interval) {
-            return false;  // 失败重试节流
+            return false;
         }
     } else if (!policy_.should_publish(
                    confirmed_, snapshot, confirmed_at_.value_or(now), now)) {
@@ -123,4 +121,4 @@ bool InstanceBudgetReporter::publish(
     return published;
 }
 
-}  // namespace realm::cluster
+}

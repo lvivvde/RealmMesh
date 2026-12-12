@@ -364,5 +364,5 @@ TEST_F(
     ASSERT_NE(healthy, nullptr);
     EXPECT_TRUE(healthy->heartbeat(Clock::now() + 2s));
 }
-}  // namespace
-}  // namespace realm::game::client
+}
+}

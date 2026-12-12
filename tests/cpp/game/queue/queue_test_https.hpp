@@ -53,8 +53,6 @@ struct SslDeleter {
     return true;
 }
 
-/// 读完响应头后按 Content-Length 读取；服务端使用 keep-alive 时不会
-/// 主动关闭连接。
 [[nodiscard]] inline std::string read_response(SSL* ssl) {
     std::string response;
     std::array<char, 4096> buffer{};
@@ -88,7 +86,6 @@ struct SslDeleter {
     return response;
 }
 
-/// 一条 TLS 连接上完成一次请求-响应；连接或协议失败返回空。
 [[nodiscard]] inline std::optional<std::string> https_exchange(
     std::uint16_t port, std::string_view request) {
     std::unique_ptr<SSL_CTX, SslContextDeleter> context(
@@ -122,4 +119,4 @@ struct SslDeleter {
     return response;
 }
 
-}  // namespace realm::game::queue::test_https
+}

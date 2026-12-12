@@ -93,9 +93,6 @@ function(realmmesh_require_ninja)
         return()
     endif()
     if(NOT CMAKE_MAKE_PROGRAM)
-        # ninja-build and ninja, as CMake's own lookup tries (it also accepts
-        # samu, which is not supported here). The result is cached, so
-        # project() then uses exactly the binary checked here.
         find_program(CMAKE_MAKE_PROGRAM NAMES ninja-build ninja
             DOC "Program used to build from build.ninja files.")
     endif()

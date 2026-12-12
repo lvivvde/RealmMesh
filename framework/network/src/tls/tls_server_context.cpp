@@ -50,7 +50,7 @@ int verify_client(X509_STORE_CTX* store, void* argument) {
     return 0;
 }
 
-}  // namespace
+}
 
 TlsServerContext::TlsServerContext(
     const TransportConfig::TlsServerIdentity& identity) {
@@ -125,4 +125,4 @@ SSL_CTX* TlsServerContext::native_handle() const noexcept {
     return context_.get();
 }
 
-}  // namespace realm::network
+}

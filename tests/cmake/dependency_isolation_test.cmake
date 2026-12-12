@@ -1,7 +1,3 @@
-# Exercises the dependency isolation contract (#121). Run through ctest. The
-# OpenSSL and protoc checks are pure functions over paths and executables and
-# run in this script against fixture trees; cache isolation needs a real
-# CMakeCache, so those cases configure throwaway projects with `cmake -S/-B`.
 cmake_minimum_required(VERSION 3.20)
 
 include("${REALM_MESH_TEST_SOURCE_DIR}/cmake/RealmMeshOpenSSL.cmake")
@@ -29,12 +25,6 @@ function(expect_error label error expected)
     message(STATUS "ok: ${label} rejected (${expected})")
 endfunction()
 
-# --- OpenSSL fixture trees -------------------------------------------------
-# pkg/3.6.5            a real OpenSSL installation (Homebrew Cellar style)
-# opt/openssl          dedicated prefix symlink to it (Homebrew opt/openssl@3)
-# shared/include       shared include root: symlinks to OpenSSL beside Abseil
-# other/3.0.0          a second, unrelated OpenSSL installation
-# usr                  Debian multiarch layout (/usr/include + /usr/lib/<arch>)
 set(ossl "${work}/openssl")
 foreach(dir
         pkg/3.6.5/include/openssl pkg/3.6.5/lib
@@ -65,8 +55,6 @@ set(opt_ssl "${opt}/lib/libssl.dylib")
 set(opt_crypto "${opt}/lib/libcrypto.dylib")
 file(REAL_PATH "${ossl}/pkg/3.6.5" pkg_real)
 
-# Layout: headers must come from the package's own include directory, and
-# headers and libraries from one installation.
 realmmesh_openssl_check_layout("${opt}/include" "${opt_ssl}" "${opt_crypto}" "" error prefix)
 expect_ok("dedicated prefix through a symlink" "${error}")
 if(NOT prefix STREQUAL pkg_real)
@@ -91,7 +79,6 @@ expect_ok("Debian multiarch layout" "${error}")
 realmmesh_openssl_check_layout("${ossl}/shared/lib" "${opt_ssl}" "${opt_crypto}" "" error prefix)
 expect_error("include directory without OpenSSL headers" "${error}" "openssl/opensslv.h")
 
-# Selection: cached discovery results must lie inside the selected root.
 realmmesh_openssl_check_selection("${opt}" "${opt}/include" "${opt_ssl}" "${opt_crypto}" error)
 expect_ok("cache inside the selected root" "${error}")
 
@@ -111,13 +98,11 @@ expect_error("library from another installation" "${error}" "-UOPENSSL_SSL_LIBRA
 realmmesh_openssl_check_selection("${opt}" "${ossl}/gone/include" "" "" error)
 expect_error("cached path that no longer exists" "${error}" "-UOPENSSL_INCLUDE_DIR")
 
-# Root: an explicit root must hold OpenSSL headers; it never falls back.
 realmmesh_openssl_check_root("${opt}" error)
 expect_ok("explicit root with headers" "${error}")
 realmmesh_openssl_check_root("${ossl}/shared/lib" error)
 expect_error("explicit root without headers" "${error}" "OPENSSL_ROOT_DIR")
 
-# --- protoc external entry -------------------------------------------------
 set(bin "${work}/protoc")
 file(MAKE_DIRECTORY "${bin}")
 function(write_tool name body)
@@ -142,12 +127,6 @@ expect_error("external protoc that does not exist" "${error}" "does not exist")
 realmmesh_check_protoc("protoc" 35.0 error)
 expect_error("external protoc given by name" "${error}" "absolute path")
 
-# --- shared cache key isolation --------------------------------------------
-# The stand-in children replay the audited upstream statements: mongo-c-driver
-# keeps a defined BUILD_VERSION (build/cmake/BuildVersion.cmake), and
-# mongo-cxx-driver declares BUILD_VERSION 0.0.0 in the cache, then reads its
-# own version file when it sees 0.0.0 (CMakeLists.txt:99, :177). Both CMP0126
-# behaviours are replayed: the minimum CMake 3.20 predates the policy (OLD).
 set(project "${work}/cache-isolation")
 file(MAKE_DIRECTORY "${project}/c" "${project}/cxx")
 file(WRITE "${project}/CMakeLists.txt" "

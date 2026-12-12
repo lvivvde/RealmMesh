@@ -105,7 +105,6 @@ private:
         return reader;
     }
 
-    /// 只在工作线程执行;存储故障映射为 Unavailable,不外抛。
     [[nodiscard]] AccountFetchCompletion fetch(
         const AccountFetchRequest& request) const noexcept {
         const auto started = std::chrono::steady_clock::now();
@@ -128,7 +127,6 @@ private:
     }
 
     std::unique_ptr<const common::PlayerDataReader> reader_;
-    // 最后声明:析构先回收工作线程,再释放它们引用的 reader_。
     concurrency::BoundedWorkPool<AccountFetchCompletion> pool_;
 };
 
@@ -205,4 +203,4 @@ void ScriptedAccountFetchPort::cancel(AccountFetchAttemptId attempt_id) {
     cancelled_.insert(attempt_id.value);
 }
 
-}  // namespace realm::game::gateway
+}
