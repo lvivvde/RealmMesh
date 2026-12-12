@@ -31,7 +31,7 @@ flowchart LR
   角色列表、创建、选择与训练（Lua 规则，序号幂等），同账号新会话顶掉旧会话；选角后可显式进入 Scene。
 - **场景服务 `scene`**：独立 mTLS 服务，支持进入、移动互见、双实例转场、动态承载与排空；
   Realm 持久确认后才广播。独立 Chat 已有服务、排序者、Realm 异步路由、双承载转场隔离与 C5 组合故障验收入口；Chat Accepted 不写持久消息。
-- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列和好友名单，支持离线申请和双向删除。
+- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列、好友名单和好友黑名单，支持离线申请和双向删除。
 - **边缘 CDN/WAF**：只定契约（验签放行、DDoS 防护），不在本仓库实现；边缘验签是
   能力分级优化，健全服/排队服/网关的本地验签不可省略。
 - 业务消息为 4 字节大端长度 + Protobuf `Envelope`（上限 64KiB）；不支持裸 TCP/UDP、
@@ -99,7 +99,7 @@ flowchart LR
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
 | Realm 建角请求截止 | 独立数据库工作进程、有界队列与退出回收；默认总预算 6 秒（含 1 秒回收预留）；其他数据操作尚未覆盖。[设计与范围](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
-| Friend Service | 支持跨 Realm 离线申请、拒绝后重新申请、同意、交叉申请自动同意和双向删除。可查询好友申请队列和完整好友名单。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。黑名单与玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
+| Friend Service | 支持跨 Realm 离线申请、拒绝后重新申请、同意、交叉申请自动同意和双向删除。可查询好友申请队列、好友名单和自己的好友黑名单。拉黑同时解除好友并清理双方申请，解除后须重新申请。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
@@ -495,6 +495,8 @@ UDP 与 TCP 端口空间）。
 `deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。每个允许的身份必须填写完整的 `.realm.service` 域下的 DNS SAN，映射到一个非零 Realm 编号。以点开头、包含通配符或空字符的身份会使启动失败。
 
 调用服务在工作线程共用 [FriendClient](game/common/include/realmmesh/game/common/friend_client.hpp)，传入持续维护订阅的 Service Registry、服务 CA、调用方证书链和私钥。`FriendClientOptions::server_identities` 逐项配置实例编号与服务端证书的精确 DNS SAN，例如将 `friend-dev-01` 映射到 `friend-dev-01.friend.service`。先在调用方登记新实例的身份，再启动新实例。etcd 只提供地址。调用方须先停止使用客户端、调用 `stop()`，再销毁注册表。故障时按[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)处理未知结果。[多实例验证](tests/README.md#好友服务)
+
+启用好友黑名单前，先将调用端升级到能识别 `BLOCKED` 的版本，排空并停用全部旧好友服务实例，再由新实例接收拉黑请求。`friend.max_blocklist` 默认 200，允许 1 至 256。首次拉黑会升级该角色的名单格式，即使解除全部拉黑，旧实例也无法读取。回滚前须检查[存储兼容性](docs/architecture.md#friend-service)。
 
 ## 配置
 

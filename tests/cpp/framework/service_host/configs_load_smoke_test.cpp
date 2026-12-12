@@ -102,6 +102,7 @@ protected:
             const auto config = game::friends::load_friend_config(layered);
             EXPECT_EQ(config.max_requests, 100u);
             EXPECT_EQ(config.max_friends, 200u);
+            EXPECT_EQ(config.max_blocklist, 200u);
             EXPECT_EQ(config.realm_ids.at("realm-dev-01.realm.service"), 1u);
             EXPECT_EQ(config.requests_per_round, 64u);
             EXPECT_EQ(config.request_lifetime, std::chrono::days{7});
@@ -173,6 +174,10 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
         {"max_friends = 200", "max_friends = 257"},
         {"max_requests = 100", "max_requests = 257"},
         {"max_requests = 100", "max_requests = 3.5"},
+        {"max_blocklist = 200", "max_blocklist = 0"},
+        {"max_blocklist = 200", "max_blocklist = 257"},
+        {"max_blocklist = 200", "max_blocklist = 1.5"},
+        {"max_blocklist = 200", "max_blocklist = '200'"},
         {"requests_per_round = 64", "requests_per_round = 0"},
         {"requests_per_round = 64", "requests_per_round = 65"},
         {"requests_per_round = 64", "requests_per_round = '32'"},
@@ -202,8 +207,9 @@ TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
         configs_root(), root.path(), std::filesystem::copy_options::recursive);
     const auto file = root.path() / "services/friend.lua";
     auto contents = read_file(file);
-    for (const auto key : {"requests_per_round", "request_lifetime_seconds",
-                           "idempotency_lifetime_seconds", "future_tolerance_seconds"}) {
+    for (const auto key : {"max_blocklist", "requests_per_round",
+                           "request_lifetime_seconds", "idempotency_lifetime_seconds",
+                           "future_tolerance_seconds"}) {
         const auto start = contents.find(key);
         ASSERT_NE(start, std::string::npos);
         const auto comma = contents.find(',', start);
@@ -213,6 +219,7 @@ TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
     std::ofstream(file) << contents;
     const auto loaded = game::friends::load_friend_config(
         LayeredConfigLoader::load(root.path(), "friend"));
+    EXPECT_EQ(loaded.max_blocklist, 200u);
     EXPECT_EQ(loaded.requests_per_round, 64u);
     EXPECT_EQ(loaded.request_lifetime, std::chrono::days{7});
     EXPECT_EQ(loaded.idempotency_lifetime, std::chrono::days{1});

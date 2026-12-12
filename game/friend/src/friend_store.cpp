@@ -46,7 +46,9 @@ Key key(const Character& character) {
     return {character.realm_id(), character.character_id()};
 }
 
-bool listing(Operation op) { return op == LIST_FRIENDS || op == LIST_REQUESTS; }
+bool listing(Operation op) {
+    return op == LIST_FRIENDS || op == LIST_REQUESTS || op == LIST_BLOCKLIST;
+}
 
 Status validate(
     const FriendRequest& request, std::int64_t now, const FriendConfig& settings) {
@@ -86,6 +88,8 @@ auto owner_key(Key owner) {
 struct Lists {
     Entries friends;
     Entries requests;
+    Entries blocklist;
+    bool blocklist_format{};
 };
 
 Entries read_entries(
@@ -103,10 +107,11 @@ Entries read_entries(
                 throw std::runtime_error("invalid stored friend request lifetime");
             if (since + time.lifetime_ms <= *request_now) continue;
         }
-        entries.emplace(
-            Key{static_cast<std::uint32_t>(view["realm"].get_int64().value),
-                std::bit_cast<std::uint64_t>(view["id"].get_int64().value)},
-            time);
+        const auto realm = view["realm"].get_int64().value;
+        const auto id = std::bit_cast<std::uint64_t>(view["id"].get_int64().value);
+        if (realm < 1 || realm > std::numeric_limits<std::uint32_t>::max() || !id)
+            throw std::runtime_error("invalid stored friend character");
+        entries.emplace(Key{static_cast<std::uint32_t>(realm), id}, time);
     }
     return entries;
 }
@@ -117,9 +122,18 @@ Lists load(
         session, make_document(kvp("_id", owner_key(owner))));
     if (!row) return {};
     auto view = row->view();
-    return {
-        read_entries(view["friends"].get_array().value, std::nullopt),
-        read_entries(view["requests"].get_array().value, now)};
+    Lists lists;
+    lists.requests = read_entries(view["requests"].get_array().value, now);
+    const auto friends = view["friends"];
+    if (friends.type() == bsoncxx::type::k_array) {
+        lists.friends = read_entries(friends.get_array().value, std::nullopt);
+    } else {
+        const auto data = friends.get_document().view();
+        lists.friends = read_entries(data["members"].get_array().value, std::nullopt);
+        lists.blocklist = read_entries(data["blocklist"].get_array().value, std::nullopt);
+        lists.blocklist_format = true;
+    }
+    return lists;
 }
 
 auto pack_entries(const Entries& entries) {
@@ -141,15 +155,21 @@ void save(
     mongocxx::database& db, Session& session, Key owner, const Lists& lists) {
     mongocxx::options::update opts;
     opts.upsert(true);
+    bsoncxx::builder::basic::document fields;
+    fields.append(kvp("requests", pack_entries(lists.requests)));
+    if (lists.blocklist_format || !lists.blocklist.empty()) {
+        fields.append(kvp("friends", make_document(
+            kvp("members", pack_entries(lists.friends)),
+            kvp("blocklist", pack_entries(lists.blocklist)))));
+    } else {
+        fields.append(kvp("friends", pack_entries(lists.friends)));
+    }
     db["friend_lists"].update_one(
         session,
         make_document(kvp("_id", owner_key(owner))),
         make_document(
             kvp("$inc", make_document(kvp("version", 1))),
-            kvp("$set",
-                make_document(
-                    kvp("friends", pack_entries(lists.friends)),
-                    kvp("requests", pack_entries(lists.requests))))),
+            kvp("$set", fields.view())),
         opts);
 }
 
@@ -224,7 +244,19 @@ Status change(
     Lists& other,
     std::int64_t now,
     const FriendConfig& settings) {
-    if (op == REMOVE) {
+    if (op == UNBLOCK) {
+        own.blocklist.erase(target);
+        return OK;
+    }
+    if (op == REMOVE || op == BLOCK) {
+        if (op == BLOCK) {
+            if (!own.blocklist.contains(target) &&
+                own.blocklist.size() >= settings.max_blocklist)
+                return LIST_FULL;
+            own.blocklist.emplace(target, EntryTime{now});
+            own.requests.erase(target);
+            other.requests.erase(actor);
+        }
         own.friends.erase(target);
         other.friends.erase(actor);
         return OK;
@@ -233,6 +265,9 @@ Status change(
         own.requests.erase(target);
         return OK;
     }
+    if (op != APPLY && op != ACCEPT) return INVALID;
+    if (own.blocklist.contains(target) || other.blocklist.contains(actor))
+        return BLOCKED;
     if (op == APPLY && own.friends.contains(target)) return ALREADY_FRIENDS;
     if (!own.requests.contains(target)) {
         if (op == ACCEPT) return REQUEST_NOT_FOUND;
@@ -265,6 +300,8 @@ FriendReply transact(
         return friend_result(status);
     auto own = load(db, session, actor, now);
     if (listing(request.operation())) {
+        if (request.operation() == LIST_BLOCKLIST)
+            return describe(db, session, own.blocklist, false);
         const bool pending = request.operation() == LIST_REQUESTS;
         return describe(
             db, session, pending ? own.requests : own.friends, pending);
