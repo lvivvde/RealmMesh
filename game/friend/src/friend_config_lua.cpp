@@ -68,7 +68,9 @@ FriendConfig load_friend_config(const service_host::LayeredConfig& config) {
             throw std::invalid_argument(
                 "friend requires bounded internal mTLS");
         for (const auto& identity : listener.tls->allowed_client_identities) {
-            if (!identity.ends_with(".realm.service"))
+            if (!identity.ends_with(".realm.service") || identity.starts_with('.') ||
+                identity.find('*') != std::string::npos ||
+                identity.find('\0') != std::string::npos)
                 throw std::invalid_argument("friend requires Realm callers");
             result.realm_ids.emplace(
                 identity,

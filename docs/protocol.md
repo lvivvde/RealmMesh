@@ -509,7 +509,7 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 
 服务只开放一个名为 `friend_internal` 的监听端点，最多 64 条会话，每连接待发送上限为 1 MiB。`friend.requests_per_round` 控制每轮可提交的请求数，默认 64，允许 1 至 64。上述设置及申请与修改的时间设置位于 [friend.lua](../configs/services/friend.lua)。
 
-请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。名单查询只认操作者，省略目标、修改编号和签发时间。
+请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。调用者配置使用完整的 Realm DNS 名，拒绝前导点、通配符和内嵌的空字符。名单查询只认操作者，省略目标、修改编号和签发时间。
 
 | operation | 语义 |
 |---|---|
