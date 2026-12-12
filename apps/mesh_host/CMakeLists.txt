@@ -21,7 +21,7 @@ target_link_libraries(realm_mesh_modules
 add_executable(realm_mesh main.cpp)
 
 target_link_libraries(realm_mesh PRIVATE
-    realm_game_common
+    realm_game_realm
     realm_mesh_modules
     realm_scheduler
     realm_service_host

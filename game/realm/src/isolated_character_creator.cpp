@@ -1,4 +1,4 @@
-#include "realmmesh/game/common/isolated_character_creator.hpp"
+#include "realmmesh/game/realm/isolated_character_creator.hpp"
 #include "realmmesh/player_data_internal/v1/player_data_internal.pb.h"
 
 #include <arpa/inet.h>
@@ -24,16 +24,17 @@
 #include <thread>
 #include <utility>
 
-namespace realm::game::common {
+namespace realm::game::realm {
 namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+using common::CreateCharacterOutcome;
 namespace wire = realmmesh::protocol::player_data_internal::v1;
 constexpr std::size_t max_frame = 64 * 1024;
 constexpr int worker_fd = 3;
 
 [[noreturn]] void unavailable() {
-    throw PlayerDataError("isolated character creation unavailable; outcome may be unknown");
+    throw common::PlayerDataError("isolated character creation unavailable; outcome may be unknown");
 }
 
 struct Descriptor {
@@ -143,12 +144,12 @@ std::uint32_t milliseconds(std::chrono::milliseconds value) {
 }
 
 IsolatedCharacterCreator::IsolatedCharacterCreator(
-    PlayerDataConfig config, std::chrono::milliseconds cleanup_reserve)
+    common::PlayerDataConfig config, std::chrono::milliseconds cleanup_reserve)
     : config_(std::move(config)), cleanup_reserve_(cleanup_reserve), executable_(executable_path()) {
     if (cleanup_reserve <= 0ms) throw std::invalid_argument("invalid character cleanup reserve");
 }
 
-CreateCharacterResult IsolatedCharacterCreator::create(
+common::CreateCharacterResult IsolatedCharacterCreator::create(
     std::uint64_t account_id, std::uint32_t realm_id, std::string_view name,
     std::size_t max_characters, Clock::time_point deadline) const {
     const auto work_deadline = deadline - cleanup_reserve_;
@@ -208,18 +209,34 @@ CreateCharacterResult IsolatedCharacterCreator::create(
     child.finish(deadline);
     if (Clock::now() >= deadline) unavailable();
     wire::CreateReply reply;
-    if (!reply.ParseFromString(bytes) || reply.version() != 1 || !reply.ok() || reply.outcome() >
-            static_cast<std::uint32_t>(CreateCharacterOutcome::LimitReached))
+    if (!reply.ParseFromString(bytes) || reply.version() != 1 || !reply.ok())
         unavailable();
-    return {static_cast<CreateCharacterOutcome>(reply.outcome()),
-            {reply.character_id(), reply.name(), reply.exp(), reply.last_training_seq()}};
+    switch (reply.outcome()) {
+    case wire::CREATED:
+        if (reply.character_id() == 0 || reply.name() != name) unavailable();
+        return {CreateCharacterOutcome::Created,
+                {reply.character_id(), reply.name(), reply.exp(), reply.last_training_seq()}};
+    case wire::NAME_TAKEN:
+        return {CreateCharacterOutcome::NameTaken, {}};
+    case wire::LIMIT_REACHED:
+        return {CreateCharacterOutcome::LimitReached, {}};
+    default:
+        unavailable();
+    }
 }
 
 int run_character_worker() noexcept {
     try {
         wire::CreateRequest request;
         if (!request.ParseFromString(receive_frame(worker_fd, Clock::now() + 30s)) ||
-            request.version() != 1 || request.lifetime_ms() == 0 || request.lifetime_ms() > 60'000)
+            request.version() != 1 || request.lifetime_ms() == 0 ||
+            request.lifetime_ms() > 60'000 || request.account_id() == 0 ||
+            request.realm_id() == 0 || request.name().empty() ||
+            request.max_characters() == 0 || request.max_characters() > 1000 ||
+            request.uri().empty() || request.database().empty() ||
+            !request.server_selection_ms() || !request.socket_ms() ||
+            !request.write_concern_ms() || !request.transaction_ms() ||
+            !request.pool_wait_ms())
             return 2;
         const auto deadline = Clock::now() + std::chrono::milliseconds(request.lifetime_ms());
         std::thread([deadline] {
@@ -234,9 +251,9 @@ int run_character_worker() noexcept {
         }).detach();
         wire::CreateReply reply;
         reply.set_version(1);
-        std::optional<MongoPlayerDataStore> store;
+        std::optional<common::MongoPlayerDataStore> store;
         try {
-            MongoPlayerDataOptions options;
+            common::MongoPlayerDataOptions options;
             options.server_selection_timeout = std::chrono::milliseconds(request.server_selection_ms());
             options.socket_timeout = std::chrono::milliseconds(request.socket_ms());
             options.write_concern_timeout = std::chrono::milliseconds(request.write_concern_ms());
@@ -246,7 +263,17 @@ int run_character_worker() noexcept {
             const auto result = store->create_character(
                 request.account_id(), request.realm_id(),
                 request.name(), request.max_characters());
-            reply.set_outcome(static_cast<std::uint32_t>(result.outcome));
+            switch (result.outcome) {
+            case CreateCharacterOutcome::Created:
+                reply.set_outcome(wire::CREATED);
+                break;
+            case CreateCharacterOutcome::NameTaken:
+                reply.set_outcome(wire::NAME_TAKEN);
+                break;
+            case CreateCharacterOutcome::LimitReached:
+                reply.set_outcome(wire::LIMIT_REACHED);
+                break;
+            }
             reply.set_character_id(result.character.character_id);
             reply.set_name(result.character.name);
             reply.set_exp(result.character.exp);

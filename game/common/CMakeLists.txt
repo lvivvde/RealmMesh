@@ -1,5 +1,4 @@
 add_library(realm_game_common
-    src/isolated_character_creator.cpp
     src/account_store.cpp
     src/chat_protocol.cpp
     src/friend_rpc.cpp

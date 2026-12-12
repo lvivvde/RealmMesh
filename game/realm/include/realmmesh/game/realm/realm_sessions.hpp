@@ -17,8 +17,6 @@
 #include <variant>
 #include <vector>
 
-namespace realm::game::common { class IsolatedCharacterCreator; }
-
 namespace realm::edge {
 class EdgeRuntime;
 }
@@ -29,6 +27,7 @@ class Logger;
 
 namespace realm::game::realm {
 
+class IsolatedCharacterCreator;
 class TrainingRule;
 class RealmScenes;
 class RealmChat;
@@ -74,7 +73,7 @@ public:
         observability::Logger* logger = nullptr,
         RealmScenes* scenes = nullptr,
         RealmChat* chat = nullptr,
-        common::IsolatedCharacterCreator* creator = nullptr);
+        IsolatedCharacterCreator* creator = nullptr);
     ~RealmSessions();
 
     RealmSessions(const RealmSessions&) = delete;
@@ -150,6 +149,7 @@ private:
         bool ok{false};
         std::string error;
         DataValue value;
+        std::chrono::steady_clock::time_point released_at{};
     };
     struct PendingData {
         edge::EdgeConnectionId session;
@@ -200,7 +200,7 @@ private:
     [[nodiscard]] common::CharacterSummary summary(
         const common::RealmCharacter& character);
 
-    common::IsolatedCharacterCreator* creator_{nullptr};
+    IsolatedCharacterCreator* creator_{nullptr};
     RealmScenes* scenes_{nullptr};
     RealmChat* chat_{nullptr};
     common::RealmCharacterStore& store_;
