@@ -32,12 +32,14 @@
 
 | 读取入口 | 调用方能据此判断什么 |
 |---|---|
-| `try_discover()` | 查询失败返回 `nullopt`，诊断见 `last_error()`。`discover()` 把失败也映射为空列表，确认同名实例已注销时要用 `try_discover()`。 |
+| `try_discover()` | 查询失败返回 `nullopt`，诊断见 `last_error()`。`discover()` 把失败也映射为空列表。服务发现跳过无法解码的记录，空快照不能证明注册键已释放。 |
+| `registration_exists()` | 指定实例编号时查询对应键，省略编号时查询服务前缀。`true` 表示仍有注册键，`false` 表示查询成功且没有匹配键。查询失败或响应无效时返回 `nullopt`。只有 `false` 可以结束同名重启等待。 |
 | `endpoints()` | 只读带锁缓存。初始查询未成功或正交付差分时，`watch_ready()` 为假，返回 `nullopt`。成功的空映射表示没有匹配端点。后续查询失败仍保留上一次完整快照。 |
 | `endpoint()` 和 `endpoint(instance_id)` | 读取当前缓存，不等待整批交付。无参时在协议匹配的实例中取最高权重，同权重取编号字典序最小者。指定编号时只查该实例。两者都取首个匹配端点。 |
 
 [`EtcdServiceRegistryTest`](../tests/cpp/framework/cluster/etcd_service_registry_test.cpp) 验证附属键续约和快照交付顺序，
 [`ServiceRegistryTest`](../tests/cpp/framework/cluster/service_registry_test.cpp) 验证注销、实例选择和旧回调隔离。
+[`RegistrationWaitTest`](../tests/cpp/framework/cluster/etcd_service_registry_test.cpp) 验证损坏值仍占用精确键，查询失败不会放行重启。
 同名接替见 [`FriendJourneyTest`](../tests/cpp/game/friend/friend_journey_test.cpp) 的
 `DelayedRenewalCannotReplaceOrRemoveTheNewFriendInstance`，使用真实 etcd 核对续约和注销后的可达性。
 

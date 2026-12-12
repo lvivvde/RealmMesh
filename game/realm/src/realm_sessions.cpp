@@ -242,10 +242,15 @@ bool RealmSessions::handle(
     }
     if (!request.has_value()) return false;
     request->request_id = common::realm_request_id(payload).value_or(0);
-    const auto accepted = std::chrono::steady_clock::now();
-    expire_data_requests();
-
     auto& session = found->second;
+    if (session.phase == RealmSessionPhase::InGame &&
+        std::holds_alternative<CreateRequest>(request->body)) {
+        send_error(id, request->request_id, common::edge_error_phase_mismatch,
+                   "character already selected");
+        return true;
+    }
+    request->accepted_at = std::chrono::steady_clock::now();
+    expire_data_requests();
     const auto pending =
         session.waiting.size() + (session.pending_data ? std::size_t{1} : 0);
     if (pending >= config_.max_pending_per_session) {
@@ -259,7 +264,7 @@ bool RealmSessions::handle(
     }
     if (!std::holds_alternative<PartyRequest>(request->body)) {
         request->work_deadline =
-            accepted + (config_.data_request_timeout - config_.data_cleanup_reserve);
+            request->accepted_at + (config_.data_request_timeout - config_.data_cleanup_reserve);
         next_data_deadline_ = std::min(next_data_deadline_, request->work_deadline);
     }
     session.waiting.push_back(std::move(*request));
@@ -567,9 +572,9 @@ bool RealmSessions::submit(
             auto store = common::isolated_character_store(config_.player_data, deadline);
             return job(*store);
         } catch (const std::exception& error) {
-            return DataResult{.ok = false, .error = error.what()};
+            return DataResult{.error = error.what(), .released_at = std::chrono::steady_clock::now()};
         } catch (...) {
-            return DataResult{.ok = false, .error = "unknown error"};
+            return DataResult{.error = "unknown error", .released_at = std::chrono::steady_clock::now()};
         }
     };
     switch (pool_.try_submit(data_id, std::move(guarded))) {
@@ -603,18 +608,28 @@ void RealmSessions::finish(
     const Request& request,
     const DataResult& result) {
     if (!result.ok) {
-        if (logger_ != nullptr) {
+        send_error(id, request.request_id, common::edge_error_realm_data_unavailable,
+                   "realm data unavailable");
+        if (!logger_) return;
+        using namespace std::chrono;
+        if (result.released_at == steady_clock::time_point{}) {
             static_cast<void>(logger_->warn(
-                "realm_data_unavailable",
-                "realm character data access failed",
+                "realm_data_unavailable", "realm character data access failed",
                 {observability::field("session_id", id.value),
+                 observability::field("request_id", request.request_id),
                  observability::field("error", result.error)}));
+            return;
         }
-        send_error(
-            id,
-            request.request_id,
-            common::edge_error_realm_data_unavailable,
-            "realm data unavailable");
+        const auto submitted_at = steady_clock::now();
+        const auto elapsed = [&](steady_clock::time_point instant) {
+            return duration_cast<microseconds>(instant - request.accepted_at).count();
+        };
+        static_cast<void>(logger_->warn(
+            "realm_data_unavailable", "realm character data access failed",
+            {observability::field("session_id", id.value),
+             observability::field("request_id", request.request_id),
+             observability::field("released_us", elapsed(result.released_at)),
+             observability::field("outbox_us", elapsed(submitted_at))}));
         return;
     }
 

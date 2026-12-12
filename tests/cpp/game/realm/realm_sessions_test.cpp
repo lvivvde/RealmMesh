@@ -903,6 +903,38 @@ TEST_F(RealmSessionsTest, ANewArrivalReclaimsExpiredCapacityBeforeThrottle) {
     EXPECT_EQ(for_session(second).size(), 2U);
 }
 
+TEST_F(RealmSessionsTest, InGameCreateKeepsPhaseErrorDuringPendingTraining) {
+    RealmConfig config;
+    config.data_workers = 1;
+    config.data_request_timeout = 40ms;
+    config.data_cleanup_reserve = 10ms;
+    auto& realm = sessions(config);
+    realm.enter(first, account);
+    store_.add(account, {.character_id = 5, .name = "Ranger"});
+    common::SelectCharacter select;
+    select.set_character_id(5);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first)));
+    store_.pause_next_call();
+    common::Train train;
+    train.set_seq(1);
+    request(first, train, 2);
+    if (!store_.wait_for_paused_call(2s)) {
+        store_.open_gate();
+        FAIL() << "training did not reach the store";
+    }
+    common::CreateCharacter create;
+    create.set_name("Second");
+    request(first, create, 3);
+    EXPECT_EQ(for_session(first).size(), 2U);
+    const auto rejected = reply(first, 2);
+    store_.open_gate();
+    EXPECT_EQ(common::edge_request_id(rejected), 3u);
+    EXPECT_EQ(error_code(rejected), common::edge_error_phase_mismatch);
+    EXPECT_TRUE(common::decode_train_result(reply(first, 3)));
+    EXPECT_EQ(sessions_->phase(first), RealmSessionPhase::InGame);
+}
+
 TEST_F(RealmSessionsTest, ExpiredCreatesLeaveBothQueuesWithoutStartingDatabaseWork) {
     RealmConfig config;
     config.data_workers = 1;

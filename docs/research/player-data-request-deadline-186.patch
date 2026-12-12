@@ -1,9 +1,8 @@
 diff --git a/tests/cpp/game/realm/realm_journey_test.cpp b/tests/cpp/game/realm/realm_journey_test.cpp
-index ef2cd89..7ff2aa9 100644
+index ef2cd89..1e3622c 100644
 --- a/tests/cpp/game/realm/realm_journey_test.cpp
 +++ b/tests/cpp/game/realm/realm_journey_test.cpp
-@@ -62,0 +63,26 @@ if (!r.ok) throw new Error(JSON.stringify(r));
-+// #186 设计探针：事务预算不是在途调用的截止。
+@@ -62,0 +63,24 @@
 +TEST_F(RealmTransactionFailureTest, InFlightOperationHonorsRequestDeadline) {
 +    auto session = login();
 +    ASSERT_NE(session, nullptr);
@@ -20,7 +19,6 @@ index ef2cd89..7ff2aa9 100644
 +const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
 +if (!r.ok) throw new Error(JSON.stringify(r));
 +)js"));
-+    // 拟定总预算 250ms + 测试调度余量 500ms；客户端 3s 不充当服务端截止。
 +    expect_rejected(reply, common::edge_error_realm_data_unavailable, "in-flight deadline");
 +    EXPECT_LT(elapsed, 750ms);
 +    const auto roster = session->list_characters(soon());

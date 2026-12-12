@@ -20,6 +20,8 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace realm::service_host {
@@ -123,6 +125,50 @@ protected:
         }
     }
 
+    static void expect_invalid_config(
+        const std::filesystem::path& root, const std::string& service,
+        const std::vector<std::pair<std::string, std::string>>& invalid,
+        auto loader) {
+        const auto file = root / "services" / (service + ".lua");
+        const auto original = read_file(file);
+        for (const auto& [from, to] : invalid) {
+            SCOPED_TRACE(to);
+            auto text = original;
+            const auto at = text.find(from);
+            ASSERT_NE(at, std::string::npos);
+            text.replace(at, from.size(), to);
+            std::ofstream(file) << text;
+            EXPECT_THROW(
+                static_cast<void>(loader(LayeredConfigLoader::load(root, service))),
+                std::invalid_argument);
+        }
+    }
+
+    static void expect_invalid_realm_names(const std::vector<std::string>& names) {
+        test_support::TemporaryDirectory root("realmmesh-friend-identity-");
+        std::filesystem::copy(
+            configs_root(), root.path(), std::filesystem::copy_options::recursive);
+        const auto file = root.path() / "services/friend.lua";
+        const auto original = read_file(file);
+        constexpr std::string_view identity = "realm-dev-01.realm.service";
+        for (const auto& invalid : names) {
+            SCOPED_TRACE(invalid);
+            auto contents = original;
+            std::size_t replaced = 0;
+            for (auto at = contents.find(identity); at != std::string::npos;
+                 at = contents.find(identity, at + invalid.size())) {
+                contents.replace(at, identity.size(), invalid);
+                ++replaced;
+            }
+            ASSERT_EQ(replaced, 2u);
+            std::ofstream(file) << contents;
+            EXPECT_THROW(
+                static_cast<void>(game::friends::load_friend_config(
+                    LayeredConfigLoader::load(root.path(), "friend"))),
+                std::invalid_argument);
+        }
+    }
+
     static std::string read_file(const std::filesystem::path& path) {
         std::ifstream input(path);
         return std::string(
@@ -168,8 +214,6 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
     test_support::TemporaryDirectory root("realmmesh-friend-config-");
     std::filesystem::copy(
         configs_root(), root.path(), std::filesystem::copy_options::recursive);
-    const auto file = root.path() / "services/friend.lua";
-    const auto original = read_file(file);
     const std::vector<std::pair<std::string, std::string>> invalid{
         {"requests_per_round = 64", "requests_per_round = 0"},
         {"requests_per_round = 64", "requests_per_round = 65"},
@@ -182,18 +226,7 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
         {"max_payload_size = 32768", "max_payload_size = 32767"},
         {"max_payload_size = 32768", "max_payload_size = 32769"},
         {"max_pending_output_bytes = 131072", "max_pending_output_bytes = 1048577"}};
-    for (const auto& [from, to] : invalid) {
-        SCOPED_TRACE(to);
-        auto contents = original;
-        const auto at = contents.find(from);
-        ASSERT_NE(at, std::string::npos);
-        contents.replace(at, from.size(), to);
-        std::ofstream(file) << contents;
-        EXPECT_THROW(
-            static_cast<void>(game::friends::load_friend_config(
-                LayeredConfigLoader::load(root.path(), "friend"))),
-            std::invalid_argument);
-    }
+    expect_invalid_config(root.path(), "friend", invalid, game::friends::load_friend_config);
 }
 
 TEST_F(ConfigsLoadSmokeTest, FriendCapacityErrorsIdentifyTheSettingAndRange) {
@@ -297,8 +330,6 @@ TEST_F(ConfigsLoadSmokeTest, RealmDataDeadlineAppliesToTheWholeQueue) {
 TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeValues) {
     test_support::TemporaryDirectory root("realmmesh-chat-config-");
     std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
-    const auto file = root.path() / "services/chat.lua";
-    const auto original = read_file(file);
     const std::vector<std::pair<std::string, std::string>> invalid{
         {"channels = { 0, 1, 2 }", "channels = {[1]=0, [3]=1}"},
         {"channels = { 0, 1, 2 }", "channels = {1, 1}"},
@@ -307,36 +338,18 @@ TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeV
         {"pending_requests = 64", "pending_requests = 65"},
         {"operation_timeout_ms = 1000", "operation_timeout_ms = 1001"},
         {"queued_per_link = 8", "queued_per_link = 'eight'"}};
-    for (const auto& [from, to] : invalid) {
-        auto contents = original; const auto at = contents.find(from); ASSERT_NE(at, std::string::npos);
-        contents.replace(at, from.size(), to); { std::ofstream out(file); out << contents; }
-        EXPECT_THROW(static_cast<void>(game::chat::load_chat_config(LayeredConfigLoader::load(root.path(), "chat"))), std::invalid_argument);
-    }
+    expect_invalid_config(root.path(), "chat", invalid, game::chat::load_chat_config);
+}
+
+TEST_F(ConfigsLoadSmokeTest, FriendRequiresExactRealmCertificateNames) {
+    expect_invalid_realm_names(
+        {".realm.service", "*.realm.service", "realm\\000dev.realm.service"});
 }
 
 TEST_F(ConfigsLoadSmokeTest, FriendScopeRequiresAnExactRealmIdentity) {
-    test_support::TemporaryDirectory root("realmmesh-friend-identity-");
-    std::filesystem::copy(
-        configs_root(), root.path(), std::filesystem::copy_options::recursive);
-    const auto file = root.path() / "services/friend.lua";
-    const auto original = read_file(file);
-    const std::string valid = "realm-dev-01.realm.service";
-    for (const std::string identity : {
-             ".realm.service", ".dev.realm.service", "*.realm.service",
-             "invalid\\000name.realm.service", "chat-dev-01.chat.service"}) {
-        SCOPED_TRACE(identity);
-        auto contents = original;
-        for (int occurrence = 0; occurrence < 2; ++occurrence) {
-            const auto at = contents.find(valid);
-            ASSERT_NE(at, std::string::npos);
-            contents.replace(at, valid.size(), identity);
-        }
-        std::ofstream(file) << contents;
-        EXPECT_THROW(
-            static_cast<void>(game::friends::load_friend_config(
-                LayeredConfigLoader::load(root.path(), "friend"))),
-            std::invalid_argument);
-    }
+    expect_invalid_realm_names(
+        {".dev.realm.service", "invalid\\000name.realm.service",
+         "realm*dev.realm.service", "chat-dev-01.chat.service"});
 }
 
 TEST_F(ConfigsLoadSmokeTest, LoginVerifyConfigLoadsThroughDedicatedLoader) {

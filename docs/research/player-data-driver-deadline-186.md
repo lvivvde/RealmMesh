@@ -46,7 +46,7 @@
 另一条路线是维护驱动绝对截止扩展：需要覆盖选主、建连、TLS、认证、I/O、内部重试和
 析构，并长期验证依赖升级。它减少进程边界，但扩大驱动维护责任。
 
-## 尚未证明的部分
+## 当次实验的验证边界
 
 - 没有实现 IPC、工作进程池或新的生产配置，原有生产代码保持 `75ac2f0` 的行为。
 - kill 计时在 READY 后开始；不含初始化，也未证明 find 已进入服务端故障点。
@@ -54,8 +54,10 @@
 - 未测试 DNS、TLS、认证、选主、cursor 或慢速响应分片；原生截止能力仍不满足完整门槛。
 - 本轮仅编译并运行隔离工具，未重跑产品双平台全量。不能沿用工具结果宣称产品截止已实现。
 
-工具验证结果与源文件摘要随下文保存；大型 mongod 原始日志位于各机器的
-`build/validation-186/driver-probe-{macos,linux}/`，未发布外部归档。
+[失败断言及两端驱动结果](assets/player-data-deadline-186.json)随仓库保存，文件 SHA-256 为 `8a8b46e2cb9dc0efd7abb8b168acee4791d0e4fc631943079778ad6568293c0a`。
+
+大型 mongod 日志保留在实验机的 `build/validation-186/driver-probe-{macos,linux}/`。
+后续实施的 Realm 建角切片见 [ADR-0019](../adr/0019-isolated-character-creation.md)。
 
 ## 证据摘要
 

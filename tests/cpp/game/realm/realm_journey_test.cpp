@@ -1,10 +1,13 @@
 #include "journey_fixture.hpp"
 #include "realmmesh/network/tcp/tcp_listener.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <fstream>
 #include <future>
 #include <sstream>
 #include <system_error>
@@ -99,8 +102,8 @@ protected:
         expect_rejected(reply, common::edge_error_realm_data_unavailable, step);
         EXPECT_LT(elapsed, limit) << step;
         EXPECT_EQ(child_processes(realm_->pid()), 0U) << step;
-        RecordProperty(std::string(step) + "_elapsed_us",
-            std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+        RecordProperty(std::string(step) + "_elapsed_us", std::to_string(
+            std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
     }
     void check_commit_failure(std::chrono::milliseconds limit) {
         auto session = login();
@@ -389,6 +392,30 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     EXPECT_EQ(final_roster.value.characters.front().name, "DeadlineHero");
     EXPECT_EQ(final_roster.value.characters.front().character_id, recovered.value.character_id);
     EXPECT_EQ(child_processes(realm_->pid()), 0U);
+    session.reset();
+    realm_.reset();
+    for (const auto& file : std::filesystem::directory_iterator(
+             realm_root_.path() / "logs" / "realm")) {
+        std::ifstream input(file.path());
+        std::string line;
+        while (std::getline(input, line)) {
+            const auto event = nlohmann::json::parse(line, nullptr, false);
+            if (!event.is_object() ||
+                event.value("event_name", "") != "realm_data_unavailable")
+                continue;
+            const auto& fields = event.at("attributes");
+            if (!fields.contains("released_us") || fields.at("request_id") != 1) continue;
+            const auto released = fields.at("released_us").get<std::int64_t>();
+            const auto outbox = fields.at("outbox_us").get<std::int64_t>();
+            RecordProperty("deadline_released_us", std::to_string(released));
+            RecordProperty("deadline_outbox_us", std::to_string(outbox));
+            EXPECT_GT(released, 0);
+            EXPECT_LE(released, outbox);
+            EXPECT_LT(outbox, 750000);
+            return;
+        }
+    }
+    FAIL() << "missing Realm worker release and outbox timings";
 }
 
 TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {

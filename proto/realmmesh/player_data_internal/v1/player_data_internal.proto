@@ -49,11 +49,18 @@ message Character {
   uint64 supply_packs = 9;
 }
 
+enum CreateOutcome {
+  CREATE_OUTCOME_UNSPECIFIED = 0;
+  CREATED = 1;
+  NAME_TAKEN = 2;
+  LIMIT_REACHED = 3;
+}
+
 message DataReply {
   uint32 version = 1;
   bool ok = 2;
   repeated Character characters = 3;
   uint64 last_selected_character_id = 4;
-  uint32 create_outcome = 5;
+  CreateOutcome create_outcome = 5;
   bool training_committed = 6;
 }
