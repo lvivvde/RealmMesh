@@ -80,15 +80,14 @@ public:
         return drained;
     }
 
+    [[nodiscard]] bool try_cancel_queued(std::uint64_t id) {
+        const std::scoped_lock lock(mutex_);
+        return remove_queued(id);
+    }
+
     void cancel(std::uint64_t id) {
         const std::scoped_lock lock(mutex_);
-        const auto queued = std::find_if(queue_.begin(), queue_.end(),
-            [id](const Queued& entry) { return entry.id == id; });
-        if (queued != queue_.end()) {
-            queue_.erase(queued);
-            --in_flight_;
-            return;
-        }
+        if (remove_queued(id)) return;
         const auto completed = std::find_if(
             completions_.begin(), completions_.end(),
             [id](const Completion& entry) { return entry.id == id; });
@@ -128,6 +127,15 @@ private:
         std::uint64_t id{0};
         Job job;
     };
+
+    bool remove_queued(std::uint64_t id) {
+        const auto queued = std::find_if(queue_.begin(), queue_.end(),
+            [id](const Queued& entry) { return entry.id == id; });
+        if (queued == queue_.end()) return false;
+        queue_.erase(queued);
+        --in_flight_;
+        return true;
+    }
 
     void run(std::stop_token stop) {
         while (true) {

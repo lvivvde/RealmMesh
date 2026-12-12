@@ -74,3 +74,13 @@ realm_add_gtest(chat_journey_test SOURCES chat_journey_test.cpp
         REALMMESH_TEST_SERVICE_TLS_DIRECTORY="${REALMMESH_TEST_SERVICE_TLS_DIRECTORY}"
     DEPENDS realm_mesh realmmesh_test_tls_identity realmmesh_test_service_identities
     LABELS integration DISCOVER_PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
+
+realm_add_gtest(realm_worker_test
+    SOURCES realm_worker_test.cpp
+    INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/tests/cpp/support/include
+    LIBS realm_game_common realmmesh_test_mongodb
+    DEFINITIONS REALMMESH_MESH_EXECUTABLE="$<TARGET_FILE:realm_mesh>"
+    DEPENDS realm_mesh
+    LABELS integration
+    DISCOVER_PROPERTIES RUN_SERIAL TRUE TIMEOUT 30
+)

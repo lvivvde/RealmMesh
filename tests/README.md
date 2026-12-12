@@ -289,3 +289,16 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 运行 `./scripts/test-fast.sh --target service_registry_test --test-regex 'RemovalCannotOvertakeInitialSnapshot|OlderRefreshCannotRestoreARemovedInstance'` 可复查订阅顺序。两个用例分别在初始快照交付期间和一次查询返回之前触发另一轮刷新，要求同一个实例只加入、移除各一次，且加入在前。
 
 `FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。
+
+## 建角进程隔离（#186）
+
+`RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline` 在独占副本集阻塞真实
+数据库命令，断言 500ms 建角预算加 250ms 调度余量内返回 3010，并用本例 Realm 的直接
+子进程列表确认没有存活/僵尸工作进程。缩短本例后端事务寿命后验证同名重试恢复；不把
+本地回收误当作远端回滚，也不改变生产事务寿命。原提交确认失败用例继续验证按名找回。
+`RealmWorkerTest` 黑盒执行真正的 worker CLI，验证过长帧、版本错误、截断帧拒绝，以及
+waitForFailPoint 确认数据库调用阻塞后关闭父通道，进程仍能及时退出并被回收。
+`RealmSessionsTest` 与 `BoundedWorkPoolTest` 在纯内存边界验证过期任务从两个队列撤回，
+不会错误释放正在运行的任务容量。配置冒烟验证无效预算与清理预留被拒绝。
+
+定向入口：`ctest --preset dev -R 'RealmWorkerTest|RealmTransactionFailureTest|RealmSessionsTest|BoundedWorkPoolTest|RealmCreateDeadline' --output-on-failure`。

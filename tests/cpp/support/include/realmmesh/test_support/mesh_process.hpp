@@ -35,6 +35,8 @@ public:
     MeshProcess(const MeshProcess&) = delete;
     MeshProcess& operator=(const MeshProcess&) = delete;
 
+    [[nodiscard]] pid_t pid() const noexcept { return pid_; }
+
     void pause() {
         if (pid_ <= 0 || ::kill(pid_, SIGSTOP) != 0)
             throw std::runtime_error("cannot pause mesh process");

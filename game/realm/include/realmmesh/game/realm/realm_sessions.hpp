@@ -6,6 +6,7 @@
 #include "realmmesh/game/common/realm_protocol.hpp"
 #include "realmmesh/game/realm/realm_config.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,6 +16,8 @@
 #include <unordered_map>
 #include <variant>
 #include <vector>
+
+namespace realm::game::common { class IsolatedCharacterCreator; }
 
 namespace realm::edge {
 class EdgeRuntime;
@@ -70,7 +73,8 @@ public:
         const RealmConfig& config,
         observability::Logger* logger = nullptr,
         RealmScenes* scenes = nullptr,
-        RealmChat* chat = nullptr);
+        RealmChat* chat = nullptr,
+        common::IsolatedCharacterCreator* creator = nullptr);
     ~RealmSessions();
 
     RealmSessions(const RealmSessions&) = delete;
@@ -124,6 +128,8 @@ private:
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;
+        std::chrono::steady_clock::time_point deadline{
+            std::chrono::steady_clock::time_point::max()};
     };
 
     struct Session {
@@ -152,6 +158,7 @@ private:
         Request request;
     };
 
+    void expire_creates();
     void process_next(edge::EdgeConnectionId id, Session& session);
     void process_party(edge::EdgeConnectionId id, Session& session,
                        const PartyRequest& command, std::uint64_t request_id);
@@ -193,6 +200,7 @@ private:
     [[nodiscard]] common::CharacterSummary summary(
         const common::RealmCharacter& character);
 
+    common::IsolatedCharacterCreator* creator_{nullptr};
     RealmScenes* scenes_{nullptr};
     RealmChat* chat_{nullptr};
     common::RealmCharacterStore& store_;
@@ -206,6 +214,8 @@ private:
     std::unordered_map<std::uint64_t, edge::EdgeConnectionId> party_sessions_;
     std::uint64_t next_party_relation_id_{1};
     std::unordered_map<std::uint64_t, PendingData> pending_;
+    std::chrono::steady_clock::time_point next_create_deadline_{
+        std::chrono::steady_clock::time_point::max()};
     std::uint64_t next_data_id_{1};
     concurrency::BoundedWorkPool<DataResult> pool_;
 };

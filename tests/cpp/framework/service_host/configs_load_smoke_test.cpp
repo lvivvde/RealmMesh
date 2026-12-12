@@ -158,6 +158,31 @@ TEST_F(ConfigsLoadSmokeTest, EveryServiceConfigLoadsThroughLayeredLoader) {
     }
 }
 
+TEST_F(ConfigsLoadSmokeTest, RealmCreateDeadlineRejectsInvalidBudgets) {
+    test_support::TemporaryDirectory root("realmmesh-create-config-");
+    std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/realm.lua";
+    const auto original = read_file(file);
+    const auto valid = game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
+    EXPECT_EQ(valid.create_timeout, std::chrono::milliseconds(6000));
+    EXPECT_EQ(valid.create_cleanup_reserve, std::chrono::milliseconds(1000));
+    const std::vector<std::pair<std::string, std::string>> invalid{
+        {"create_timeout_ms = 6000", "create_timeout_ms = 0"},
+        {"create_timeout_ms = 6000", "create_timeout_ms = 60001"},
+        {"create_timeout_ms = 6000", "create_timeout_ms = 'invalid'"},
+        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = -1"},
+        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = 6000"}};
+    for (const auto& [from, to] : invalid) {
+        auto text = original;
+        const auto at = text.find(from);
+        ASSERT_NE(at, std::string::npos);
+        text.replace(at, from.size(), to);
+        { std::ofstream output(file); output << text; }
+        EXPECT_THROW(static_cast<void>(game::realm::load_realm_config(
+            LayeredConfigLoader::load(root.path(), "realm"))), std::invalid_argument);
+    }
+}
+
 TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeValues) {
     test_support::TemporaryDirectory root("realmmesh-chat-config-");
     std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
