@@ -3,6 +3,8 @@
 #include "realmmesh/game/common/friend_client.hpp"
 #include "realmmesh/game/common/friend_rpc.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/game/realm/realm_sessions.hpp"
+#include "realmmesh/game/realm/training_rule.hpp"
 #include "realmmesh/network/client/edge_client_connection.hpp"
 #include "realmmesh/network/client/tls_client_stream.hpp"
 #include "realmmesh/test_support/mesh_process.hpp"
@@ -14,6 +16,7 @@
 #include <httplib.h>
 #include <atomic>
 #include <barrier>
+#include <functional>
 #include <future>
 #include <map>
 #include <span>
@@ -284,6 +287,68 @@ protected:
     std::filesystem::path tls{REALMMESH_TEST_SERVICE_TLS_DIRECTORY};
     std::string database = test_support::MongodProcess::fresh_database();
 };
+
+TEST_F(FriendJourneyTest, RealmSessionBindsOnlyItsSelectedCharacterUntilDisplaced) {
+    struct Outbox final : realm::RealmOutbox {
+        void send(edge::EdgeConnectionId, std::vector<std::byte> message) override {
+            selected = common::decode_character_selected(message);
+        }
+        void close(edge::EdgeConnectionId) override {}
+        std::optional<common::CharacterSelected> selected;
+    } outbox;
+    common::MongoPlayerDataStore players(player_data().uri(), database);
+    realm::TrainingRule rule(std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) /
+                             "configs/services/realm/training.lua");
+    realm::RealmSessions sessions(players, rule, outbox, {});
+    constexpr edge::EdgeConnectionId connection{47};
+    sessions.enter(connection, 3);
+    common::SelectCharacter select;
+    select.set_character_id(13);
+    ASSERT_TRUE(sessions.handle(connection, common::encode(select, 1)));
+    const auto until = steady_clock::now() + 5s;
+    while (!outbox.selected && steady_clock::now() < until) {
+        sessions.complete(1);
+        if (!outbox.selected) std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_TRUE(outbox.selected);
+    ASSERT_EQ(outbox.selected->character().character_id(), 13u);
+    const auto wire = frame(request(BLOCK, 1, 2));
+    EXPECT_FALSE(sessions.handle(connection, std::as_bytes(std::span{wire})));
+
+    RealmClients rpc(*this);
+    const auto prepare = [&](FriendRequest command, steady_clock::time_point deadline) {
+        command.clear_account_id();
+        command.clear_actor();
+        return sessions.prepare_friend_call(connection, std::move(command), deadline);
+    };
+    const auto run = [&](realm::RealmSessions::FriendCall call) {
+        return std::async(std::launch::async, std::move(call), std::ref(rpc.realm)).get();
+    };
+    auto original = request(APPLY, 3, 2);
+    auto expired = prepare(original, steady_clock::now());
+    ASSERT_TRUE(expired);
+    const auto late = run(expired);
+    EXPECT_EQ(late.state, common::FriendCallState::TimedOut);
+    EXPECT_EQ(late.attempts, 0u);
+    auto apply = prepare(original, steady_clock::now() + 4s);
+    ASSERT_TRUE(apply);
+    ASSERT_EQ(run(apply).reply.status(), REQUEST_PENDING);
+    EXPECT_EQ(rpc(original).status(), REQUEST_PENDING);
+    original.set_operation(BLOCK);
+    EXPECT_EQ(rpc(original).status(), ID_CONFLICT);
+
+    auto block = prepare(request(BLOCK, 3, 2), steady_clock::now() + 4s);
+    ASSERT_TRUE(block);
+    sessions.enter({48}, 3);
+    const auto stale = run(block);
+    EXPECT_EQ(stale.state, common::FriendCallState::IdentityRejected);
+    EXPECT_EQ(stale.reply.status(), FORBIDDEN);
+    EXPECT_EQ(stale.attempts, 0u);
+    const auto inbox = rpc(request(LIST_REQUESTS, 2));
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).character().realm_id(), 1u);
+    EXPECT_EQ(inbox.entries(0).character().character_id(), 13u);
+}
 
 TEST_F(FriendJourneyTest, ClientTracksJoinsAndRemovalWithoutRoleAffinity) {
     cluster::EtcdServiceRegistry registry(
