@@ -152,6 +152,16 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 缓存；冷/热及生成头重建另外断言两个编译请求的 direct hit。[#119 后续评估](../docs/research/build-fixture-waits-119.md)
 记录局部收益与完整入口门槛的区别。
 
+## 本地登录分片
+
+按[分片工具说明](../tools/loadgen/README.md)运行 `LoadgenConfigTest` 和
+`LoadgenIntegrationTest` 中的保持与 CLI 用例。单登录槽依次驱动两个连续账号，
+用比保持窗口更短的 Realm 空闲超时验证首个会话能跨越下一次登录。另一个用例故意使
+空闲超时短于心跳间隔，要求保留入场记录并将该会话记为非预期断开。CLI 用例在
+三个机器人上检查分片 JSON、分档轮询、环境变量凭据以及失败、跳过和脱敏行为。
+`M5PlanTest.FreezeAndReconcile` 检查离线计划和报告对账，复现命令见[本地准备](../docs/operations/m5-preparation.md)。
+这些回环用例不运行云端 M5，不能给出百万连接的容量结论。
+
 ## 四进程登录放行
 
 构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。

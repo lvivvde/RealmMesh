@@ -25,9 +25,10 @@ realm_add_gtest(loadgen_integration_test
     DEFINITIONS
         REALMMESH_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
         REALMMESH_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+        REALMMESH_LOADGEN_BINARY="$<TARGET_FILE:realm_mesh_loadgen>"
         REALMMESH_TEST_TLS_CERTIFICATE="${REALMMESH_TEST_TLS_CERTIFICATE}"
         REALMMESH_TEST_TLS_PRIVATE_KEY="${REALMMESH_TEST_TLS_PRIVATE_KEY}"
-    DEPENDS realmmesh_test_tls_identity
+    DEPENDS realmmesh_test_tls_identity realm_mesh_loadgen
     LABELS integration
     DISCOVER_PROPERTIES RUN_SERIAL TRUE
 )
