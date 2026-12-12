@@ -22,9 +22,14 @@ S5由[PR #174](https://github.com/lvivvde/RealmMesh/pull/174)合并。双平台�
 Linux QUIC/M1–M4与CI的冻结版本/环境/归档SHA256见[最终验收记录](../research/scene-s5-acceptance-2026-10-23.md)。
 这些结果不代表跨机器Scene业务或玩法容量。
 
-下一项是[阶段5 Chat规格提案](../specs/2026-10-23-chat-reference-loop.md)，按C1协议、C2独立服务、
-C3 Realm/客户端接线、C4双Scene/双Chat与转场、C5阶段总验收推进，父任务为[#175](https://github.com/lvivvde/RealmMesh/issues/175)。规格PR #181已合并，C1（#176）已定义线协议、严格编解码与资源上限；
-C2（#177）实现独立Chat、mTLS与频道排序者；C3（#178）接通Realm异步路由/参考客户端，双实例矩阵待C4–C5；M5仍排在Chat参考路径稳定之后。
+### 阶段 5 进度
+
+[独立 Chat 在线频道与故障隔离](../specs/2026-10-23-chat-reference-loop.md)由
+[父任务 #175](https://github.com/lvivvde/RealmMesh/issues/175) 跟踪。规格 PR #181 和 C1–C4 已合并。
+C1–C3（#176–#178）实现线协议、独立 Chat 服务、Realm 异步路由和参考客户端。
+[C4 #179](https://github.com/lvivvde/RealmMesh/issues/179) 覆盖双 Scene、双 Chat 下的转场与故障隔离。
+[C5 #180](https://github.com/lvivvde/RealmMesh/issues/180) 已提供组合故障矩阵和统一验收入口。
+阶段结论仍待按下文的完成条件核实。
 
 ### 初始基线（历史记录）
 
@@ -91,21 +96,41 @@ Realm 保持客户端长连接和角色入口，将场景指令路由到独立�
 
 **完成条件：** 本机多进程自动化验收覆盖移动可见、转场、动态加入、排空、故障隔离与重新入场恢复。此结果不宣称已验证 Scene 业务的跨机器部署或玩法负载容量。
 
-### 5. 独立Chat服务（C1协议、C2服务、C3接线已实现，C4–C5待验收）
+### 5. 独立 Chat 在线频道与故障隔离
 
-按[Chat规格提案与C1–C5拆分](../specs/2026-10-23-chat-reference-loop.md)推进；真正实现时新增独立 `chat` 服务身份，由 Realm 路由客户端聊天请求。提供场景内频道和跨场景频道；
-同一频道的在线消息顺序和失败反馈应有明确契约。聊天记录、离线补投、好友与邮件不进入本阶段。
+客户端选角后复用 Realm Session。两个 Scene Channel 和一个 Realm Channel
+由同一个 Realm 进程按静态配置路由到至多两个 Chat 实例。每个频道只有一个排序者，故障时不改投另一实例。
+按[已接受的 ADR-0016](../adr/0016-chat-online-channel-order-and-receipt.md)，`Accepted` 仅表示 Chat 已在内存中受理消息，
+不保证全员送达或持久保存。收到 `Unknown` 后可查询最后回执，或在原资格和原轮次内用同号、原文显式重试。
 
-**完成条件：** 本机多进程下，两个 Scene 实例中的玩家可按频道收发；跨实例转场后仍可收发；Chat 实例故障时场景移动与转场不被阻断，聊天失败可见，恢复后可再次发送。
+[双承载旅程](../../tests/README.md#chat-c4-双承载验收)核对跨 Scene 的 Realm Channel 顺序。
+转场、同分片重建和排空后，旧 Scene Channel 资格失效，Realm Channel 资格保持。
+单个 Chat 故障时，受影响频道明确报告不可用，另一实例承载的频道、移动、转场、训练和心跳继续。
+同名 Chat 重启后，成员重新加入，从新轮次的加入水位开始接收。
+
+在仓库根目录运行 `./scripts/run-chat-acceptance.sh --preset dev --jobs 4` 执行一轮
+[C1–C5 本机多进程验收](../../tests/README.md#chat-c5-组合故障与阶段总验收)。
+报告分别核验服务端 TLS 出站满额和参考客户端通知缓存溢出，保留数据库核对、进程与监听回收、
+HTTP 指标和原始日志。缺项、跳过、失败或运行中源码变化均返回非零。
+
+**阶段验收** 要求 macOS 和 Linux 当前源码全量、两平台各三轮完整 Chat 验收、既有 Scene 回归、
+Linux QUIC 与 M1–M4、双平台 CI 全部通过。还须完成 Standards 与 Spec 双轴复审、同步文档，
+保留成功和失败记录、可定位的归档及其 SHA256。上述条件满足且 C5 合并后才能关闭 #175。
+该阶段不验证跨机器聊天或玩法容量。
 
 ### 6. 云端百万 M5 单独验收（[#94](https://github.com/lvivvde/RealmMesh/issues/94)）
 
-在真实数据、Scene 与 Chat 参考路径稳定后，单列云端百万瞬时登录实验。先核算环境预算、压测流量生成能力、CDN/边缘条件和可观测成本；在批准的环境中按[规格目标](../specs/2026-09-12-login-chain-surge.md)测放行时长、位次保持、故障恢复及最终 Realm 连接容量。M1–M4 或本机结果不能替代 M5；M5 不代表百万玩家移动或聊天容量。
+[本地准备与批准清单](../operations/m5-preparation.md)涵盖隔离回环、账号分片、输入冻结和报告核对。
+云端实验、故障演练和费用仍待专项批准，#94 保持开放。
+
+真实数据、Scene 与 Chat 参考路径稳定后，核算环境预算、流量生成能力、CDN 与边缘条件和可观测成本。
+获批后按[规格目标](../specs/2026-09-12-login-chain-surge.md)测量放行时长、位次保持、故障恢复及最终 Realm 连接容量。
+M1–M4 或本机结果不能替代 M5。M5 不代表百万玩家移动或聊天容量。
 
 ## 决策点与维护规则
 
 - **取号权威存储：** 阶段 1 开始时比较可用方案，给出崩溃一致性与吞吐证据，再定实现。不能仅凭目前的放行快照宣布取号持久化。
 - **真实数据源：** 阶段 3 开始时决定账号和角色存储技术、迁移与缓存策略；第一阶段的数据桩只用于接入契约验收。
-- **ADR 与术语：** 现有 Queue Number、Admission Grant、Edge Session、Login Chain 等术语沿用 `GLOSSARY.md`。`scene`已实现，`chat`已有C1协议/C2服务，C3客户端业务接线已实现；场景、频道与回执等术语统一在`GLOSSARY.md`维护；只有遇到难逆转、非显然且有实际备选方案的取舍，才补 ADR。
-- **目标范围：** [README 必做路线图](../../README.md#必做路线图)是承诺入口；[架构文档](../architecture.md#目标业务拓扑规划中)说明目标服务边界。好友、邮件、FPS 大厅/匹配/房间是非必做候选，不预建服务目录或身份。
-- **Issue 跟踪：** 阶段 0 的实施票是 #82；阶段 1–2 对应 #89–#91，阶段 3 从 #92、#93 开始，#94 对应 M5。Scene工作项已完成，Chat工作项按新规格C1–C5跟踪；#88 的 L1 soak 重试缺陷是 #91 的阻塞项。Issue 的实时状态仍以 GitHub 为准。
+- **ADR 与术语** 统一用[领域词表](../../GLOSSARY.md)中的 Queue Number、Admission Grant、Edge Session、Login Chain、Scene Binding、Chat Membership 和 Chat Receipt 等术语。遇到难逆转、非显然且有实际备选方案的取舍时，补充 ADR。
+- **目标范围** 以 [README 必做路线图](../../README.md#必做路线图)为准，[架构文档](../architecture.md#目标业务拓扑规划中)说明目标服务边界。[好友服务](../specs/2026-11-07-friend-service.md)单独跟踪。邮件、FPS 大厅/匹配/房间、聊天历史和离线补投仍属候选，不预建服务目录或身份。
+- **Issue 跟踪** 沿用阶段 0 的 #82、阶段 1–2 的 #89–#91 和阶段 3 的 #92、#93。#88 的 L1 soak 重试缺陷曾阻塞 #91。阶段 4 的 #160 已完成。阶段 5 由 #175 汇总 C1–C5（#176–#180），阶段 6 由 #94 跟踪。实时状态以 GitHub 为准。

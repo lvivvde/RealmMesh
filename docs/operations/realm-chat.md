@@ -1,9 +1,9 @@
-# Realm 与参考客户端 Chat 接入（C3–C4）
+# Realm 与参考客户端 Chat 接入（C3–C5）
 
-本页对应 [#178](https://github.com/lvivvde/RealmMesh/issues/178) 与
-[#179](https://github.com/lvivvde/RealmMesh/issues/179)，基于
-[Chat 规格](../specs/2026-10-23-chat-reference-loop.md)和[独立服务说明](chat-service.md)。
-单 Chat 闭环与双 Scene/双 Chat 转场隔离已接线并验证；真实慢消费者积压及组合故障总验收由 C5 完成。
+[C3 #178](https://github.com/lvivvde/RealmMesh/issues/178) 接通 Realm 和参考客户端，
+[C4 #179](https://github.com/lvivvde/RealmMesh/issues/179) 覆盖双 Scene、双 Chat 的转场隔离。
+[C5 #180](https://github.com/lvivvde/RealmMesh/issues/180) 提供组合故障矩阵与统一验收入口。
+频道契约见 [Chat 规格](../specs/2026-10-23-chat-reference-loop.md)，内部监听配置见[独立服务说明](chat-service.md)。
 
 ## 配置
 
@@ -61,5 +61,6 @@ tar.gz及SHA256；任何缺证据、跳过、失败或运行中源码变化都�
 ctest --preset dev -j 1 -R '^(RealmChatTest|ChatSessionTest|ChatJourneyTest|DualSceneDualChatJourneyTest)\.'
 ```
 
-阶段完成仍需双平台当前源码 `./scripts/build.sh` 全量及各三轮完整统一验收；定向测试和单次
-本机报告不代替这些门禁。
+[测试说明](../../tests/README.md#chat-c5-组合故障与阶段总验收)列出逐例证据和归档校验命令。
+阶段完成还需双平台当前源码 `./scripts/build.sh` 全量、各三轮完整统一验收及
+[阶段 5 的其他验收条件](../specs/2026-10-23-chat-reference-loop.md#可观测与验收)。
