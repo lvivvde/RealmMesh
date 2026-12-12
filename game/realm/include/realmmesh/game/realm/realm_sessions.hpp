@@ -130,6 +130,7 @@ private:
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;
+        std::chrono::steady_clock::time_point accepted_at{};
         std::chrono::steady_clock::time_point work_deadline{
             std::chrono::steady_clock::time_point::max()};
     };
@@ -152,6 +153,7 @@ private:
         bool ok{false};
         std::string error;
         DataValue value;
+        std::chrono::steady_clock::time_point released_at{};
     };
     struct PendingData {
         edge::EdgeConnectionId session;

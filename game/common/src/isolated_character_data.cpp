@@ -143,6 +143,36 @@ std::uint32_t milliseconds(std::chrono::milliseconds value) {
 }
 
 constexpr std::uint32_t version = 2;
+constexpr std::size_t max_character_limit = 1000;
+
+bool valid_request(const wire::DataRequest& request) {
+    if (request.version() != version || request.account_id() == 0 || request.realm_id() == 0 ||
+        request.uri().empty() || request.database().empty() || !request.server_selection_ms() ||
+        !request.socket_ms() || !request.write_concern_ms() || !request.transaction_ms() ||
+        !request.pool_wait_ms() || request.write_concern_ms() > request.socket_ms())
+        return false;
+    const bool has_character = request.character_id() != 0;
+    switch (request.command_case()) {
+        case wire::DataRequest::kList:
+            return !has_character && request.list();
+        case wire::DataRequest::kCreate:
+            return !has_character && !request.create().name().empty() &&
+                   request.create().max_characters() > 0 &&
+                   request.create().max_characters() <= max_character_limit;
+        case wire::DataRequest::kSelectCharacter:
+            return has_character && request.select_character();
+        case wire::DataRequest::kTrain:
+            return has_character && request.train().seq() != 0;
+        case wire::DataRequest::kDeliverLetter:
+        case wire::DataRequest::kEquipTrainingToken:
+        case wire::DataRequest::kEquipStarChartRubbing:
+            return has_character;
+        case wire::DataRequest::kRedeemSupply:
+            return has_character && request.redeem_supply() != 0;
+        default:
+            return false;
+    }
+}
 
 void encode_character(const RealmCharacter& character, wire::Character& encoded) {
     encoded.set_character_id(character.character_id);
@@ -248,12 +278,20 @@ void execute(RealmCharacterStore& store, const wire::DataRequest& request,
         }
         case wire::DataRequest::kCreate: {
             const auto& create = request.create();
-            if (create.max_characters() > 1000) unavailable();
             const auto result = store.create_character(
                 account, realm, create.name(), create.max_characters());
-            reply.set_create_outcome(static_cast<std::uint32_t>(result.outcome));
-            if (result.outcome == CreateCharacterOutcome::Created)
-                encode_character(result.character, *reply.add_characters());
+            switch (result.outcome) {
+                case CreateCharacterOutcome::Created:
+                    reply.set_create_outcome(wire::CREATED);
+                    encode_character(result.character, *reply.add_characters());
+                    break;
+                case CreateCharacterOutcome::NameTaken:
+                    reply.set_create_outcome(wire::NAME_TAKEN);
+                    break;
+                case CreateCharacterOutcome::LimitReached:
+                    reply.set_create_outcome(wire::LIMIT_REACHED);
+                    break;
+            }
             break;
         }
         case wire::DataRequest::kSelectCharacter:
@@ -321,17 +359,25 @@ public:
     CreateCharacterResult create_character(
         std::uint64_t account, std::uint32_t realm, std::string_view name,
         std::size_t max_characters) override {
-        if (max_characters > 1000) unavailable();
+        if (max_characters > max_character_limit) unavailable();
         auto request = for_character(account, realm);
         request.mutable_create()->set_name(std::string(name));
         request.mutable_create()->set_max_characters(static_cast<std::uint32_t>(max_characters));
         const auto reply = exchange(config_, deadline_, request);
-        if (reply.create_outcome() > static_cast<std::uint32_t>(CreateCharacterOutcome::LimitReached))
-            unavailable();
-        const auto outcome = static_cast<CreateCharacterOutcome>(reply.create_outcome());
-        if (outcome != CreateCharacterOutcome::Created) return {.outcome = outcome};
-        if (reply.characters_size() != 1) unavailable();
-        return {outcome, decode_character(reply.characters(0))};
+        switch (reply.create_outcome()) {
+            case wire::CREATED:
+                if (reply.characters_size() != 1 || reply.characters(0).name() != name)
+                    unavailable();
+                return {CreateCharacterOutcome::Created, decode_character(reply.characters(0))};
+            case wire::NAME_TAKEN:
+                if (reply.characters_size() != 0) unavailable();
+                return {CreateCharacterOutcome::NameTaken, {}};
+            case wire::LIMIT_REACHED:
+                if (reply.characters_size() != 0) unavailable();
+                return {CreateCharacterOutcome::LimitReached, {}};
+            default:
+                unavailable();
+        }
     }
 
     std::optional<RealmCharacter> choose_character(
@@ -395,8 +441,7 @@ int run_character_worker() noexcept {
     try {
         wire::DataRequest request;
         if (!request.ParseFromString(receive_frame(worker_fd, Clock::now() + 30s)) ||
-            request.version() != version ||
-            request.command_case() == wire::DataRequest::COMMAND_NOT_SET)
+            !valid_request(request))
             return 2;
         const auto deadline = Clock::time_point{
             std::chrono::duration_cast<Clock::duration>(
@@ -422,7 +467,6 @@ int run_character_worker() noexcept {
                 deadline - Clock::now());
             if (remaining <= 0ms) unavailable();
             const auto bound = [&](std::uint32_t configured) {
-                if (configured == 0) unavailable();
                 return std::min(std::chrono::milliseconds(configured), remaining);
             };
             MongoPlayerDataOptions options;

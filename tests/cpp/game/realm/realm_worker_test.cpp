@@ -13,6 +13,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -80,18 +81,23 @@ public:
         const auto length = htonl(static_cast<std::uint32_t>(bytes.size()));
         send(std::string(reinterpret_cast<const char*>(&length), sizeof(length)) + bytes);
     }
-    bool reported_unavailable() const {
+    std::optional<wire::DataReply> response() const {
         std::uint32_t length{};
-        if (::recv(fd_, &length, sizeof(length), MSG_WAITALL) != sizeof(length)) return false;
+        if (::recv(fd_, &length, sizeof(length), MSG_WAITALL) != sizeof(length)) return std::nullopt;
         const auto size = ntohl(length);
-        if (size == 0 || size > 65536) return false;
+        if (size == 0 || size > 65536) return std::nullopt;
         std::string bytes(size, '\0');
-        if (::recv(fd_, bytes.data(), size, MSG_WAITALL) != static_cast<ssize_t>(size)) return false;
+        if (::recv(fd_, bytes.data(), size, MSG_WAITALL) != static_cast<ssize_t>(size)) return std::nullopt;
         wire::DataReply reply;
-        return reply.ParseFromString(bytes) && reply.version() == 2 && !reply.ok();
+        if (!reply.ParseFromString(bytes) || reply.version() != 2) return std::nullopt;
+        return reply;
     }
-    int exit_code() {
-        const auto deadline = Clock::now() + 2s;
+    bool reported_unavailable() const {
+        const auto reply = response();
+        return reply && !reply->ok();
+    }
+    int exit_code(std::chrono::milliseconds timeout = 2s) {
+        const auto deadline = Clock::now() + timeout;
         int status = 0;
         while (Clock::now() < deadline) {
             const auto result = ::waitpid(pid_, &status, WNOHANG);
@@ -132,6 +138,62 @@ TEST(RealmWorkerTest, RejectsOversizeVersionMismatchAndTruncatedFrames) {
         worker.disconnect();
         EXPECT_EQ(worker.exit_code(), 2);
     }
+}
+
+TEST(RealmWorkerTest, CreationReplyDistinguishesSuccessRejectionAndMissingOutcome) {
+    realm::test_support::MongodProcess mongo;
+    const auto database = realm::test_support::MongodProcess::fresh_database();
+    realm::game::common::MongoPlayerDataStore store(mongo.uri(), database);
+    store.provision_account({.account_id = 42, .account_name = "ranger",
+                             .credential = "fixture", .whitelisted = true});
+    const auto create = [&](const std::string& name, std::uint32_t limit, int expected) {
+        Worker worker;
+        auto request = request_for(mongo.uri(), database, Clock::now() + 5s);
+        request.mutable_create()->set_name(name);
+        request.mutable_create()->set_max_characters(limit);
+        worker.frame(request.SerializeAsString());
+        ASSERT_EQ(worker.exit_code(6s), 0);
+        const auto reply = worker.response();
+        ASSERT_TRUE(reply);
+        ASSERT_TRUE(reply->ok());
+        EXPECT_EQ(static_cast<int>(reply->create_outcome()), expected);
+        if (expected == 1) {
+            ASSERT_EQ(reply->characters_size(), 1);
+            EXPECT_EQ(reply->characters(0).name(), name);
+            EXPECT_NE(reply->characters(0).character_id(), 0U);
+        } else {
+            EXPECT_EQ(reply->characters_size(), 0);
+        }
+    };
+    EXPECT_EQ(static_cast<int>(wire::DataReply{}.create_outcome()), 0);
+    create("Ranger", 3, 1);
+    create("Ranger", 3, 2);
+    create("Second", 1, 3);
+    mongo.drop_database(database);
+}
+
+TEST(RealmWorkerTest, RejectsIncompleteRequestBeforeOpeningDatabase) {
+    realm::network::TcpListener server("127.0.0.1", 0);
+    const auto uri = "mongodb://127.0.0.1:" + std::to_string(server.local_port()) +
+                     "/?replicaSet=rs0";
+    const auto reject = [&](auto invalidate) {
+        Worker worker;
+        auto request = request_for(uri, "fixture", Clock::now() + 500ms);
+        request.mutable_create()->set_name("Ranger");
+        request.mutable_create()->set_max_characters(3);
+        invalidate(request);
+        worker.frame(request.SerializeAsString());
+        EXPECT_EQ(worker.exit_code(), 2);
+    };
+    reject([](auto& request) { request.clear_account_id(); });
+    reject([](auto& request) { request.clear_realm_id(); });
+    reject([](auto& request) { request.mutable_create()->clear_name(); });
+    reject([](auto& request) { request.mutable_create()->clear_max_characters(); });
+    reject([](auto& request) { request.mutable_create()->set_max_characters(1001); });
+    reject([](auto& request) { request.clear_pool_wait_ms(); });
+    reject([](auto& request) { request.set_select_character(true); });
+    pollfd incoming{server.native_handle(), POLLIN, 0};
+    EXPECT_EQ(::poll(&incoming, 1, 0), 0);
 }
 
 TEST(RealmWorkerTest, RejectsLateOrUnboundedWorkBeforeOpeningAConnection) {

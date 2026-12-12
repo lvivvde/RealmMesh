@@ -285,7 +285,7 @@ protected:
     std::string database = test_support::MongodProcess::fresh_database();
 };
 
-TEST_F(FriendJourneyTest, ClientTracksJoinsAndRemovalWithoutRoleAffinity) {
+TEST_F(FriendJourneyTest, ClientTracksJoinsAndRemovalWithoutCharacterAffinity) {
     cluster::EtcdServiceRegistry registry(
         {.endpoint = etcd.endpoint(), .background_maintenance = false});
     common::FriendClient client(registry, caller());

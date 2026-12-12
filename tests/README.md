@@ -172,7 +172,7 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 
 构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。
 每例用独立的 etcd 和隔离的 MongoDB 副本集数据库，10 个账号通过 TLS/TCP 登录。
-先启动 Login Verify、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
+先启动 Login Verifier、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
 零放行。随后启动 Gateway，分别把 Queue 的单批上限、Gateway 拉取额度和 Realm
 连接上限在临时配置中设为 3、4 和 5，其他两项保持开发默认值。
 
@@ -277,9 +277,9 @@ C5新增两条不能互相替代的饱和证据：`ChatServiceTest`在默认1MiB
 停止读取，并从结构化日志确认已有积压后的`outbound_queue_rejected`；`ChatSessionTest`在真实
 TLS参考客户端边界注入第257条通知，确认256条/256KiB缓存溢出只关闭该Realm Session。另有
 Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有Scene/训练事实。
-Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
+Scene、Realm、Chat 与 Friend 的同名重启都要先确认旧注册键已消失。用
 `./scripts/test-fast.sh --target service_registry_test --test-regex RegistrationWaitTest`
-检查查询失败后恢复、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
+检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
 查询失败与目标仍在注册表中两种情况。
 
 Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
@@ -338,14 +338,19 @@ Unknown 三种结果。其他旅程仍需数据库和回收属性。运行
 另用 `RealmDefaultDeadlineTest` 保留生产默认预算与 12 秒客户端截止，持续丢失提交确认时要求
 6 秒内收到 `3010`，并能按原名字找回已提交角色。选角与训练的确认丢失后分别重试，
 以原训练序号确认经验与徽记只增加一次。
-建角在途阻塞用例缩短测试副本集内孤立事务的寿命来验证恢复，生产 MongoDB 参数保持原值。
+`InFlightOperationHonorsRequestDeadline` 在解除故障前检查进程，按第一笔请求的编号从 Realm 日志读取
+`deadline_released_us` 与 `deadline_outbox_us` 对应的回收和出站耗时。
+`deadline_elapsed_us` 单独记录从客户端发起到收到回复的总耗时。用例缩短测试副本集内孤立事务的寿命来验证恢复，生产 MongoDB 参数保持原值。
 `RealmColdConnectionTest` 使用本例创建的数据库用户，覆盖冷连接、无法选主和 SCRAM 认证阻塞。
 
 `RealmWorkerSaturationTest` 使用两个真实会话、两个工作线程和每进程一个客户端的池上限。
 两轮同时耗尽工作时间并回收全部工作进程，第三轮再次同时进入真实读取并成功。
 分别记录进程回收与客户端观测时间。`RealmSessionsTest` 在出站接口记录排队过期的结算时间，
 并验证新请求复用容量、旧写撤回后顶替会话继续选角，以及旧回包不能影响新会话。
-`RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止与父端断开。
+`InGameCreateKeepsPhaseErrorDuringPendingTraining` 核对训练阻塞时再次建角立即收到 `3003`。
+`PipelinedRequestsRunInArrivalOrder` 核对尚未完成选角时，紧随的训练会等待选角完成。
+`RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止和父端断开。
+还核对不完整的请求未发起数据库连接，真实建角结果能区分成功、名字占用和角色数达到上限。
 见[验收矩阵](../docs/specs/player-data-request-deadline.md#验收矩阵)。
 
 ```sh

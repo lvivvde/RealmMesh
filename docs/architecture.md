@@ -103,9 +103,11 @@ Realm 对 `scene` 声明可选发现依赖，不设置启动等待；发现只�
 转场先准备 B，再用 MongoDB CAS 提交新版本/落点/结果，B 激活并交付快照；A 的条件移除独立
 重试，不阻塞 B 的移动。目标提交后的恢复不回滚 A，Realm/Scene 重启后读取最后序号及落点，
 用下一 EnterScene 序号取得新版本；旧版本持久写与旧实例事件均被拒绝。
-SIGKILL 后同名进程需等旧注册租约失效再注册，不抢占仍有效的注册。Scene、Realm 和 Chat
-的重启验收通过 `EtcdServiceRegistry::try_discover` 区分本次查询失败和成功返回空快照。
-只有查询成功且目标实例已消失才继续。历史诊断 `last_error()` 不参与判断。
+SIGKILL 后同名进程需等旧注册租约失效再注册，不抢占仍有效的注册。Scene、Realm、Chat
+与 Friend 的重启验收通过 `EtcdServiceRegistry::registration_exists` 查询精确注册键的数量。
+等待整个服务退出时查询服务前缀。只有本次查询成功且目标键数为零才继续。
+未能解码的实例仍占用注册键，普通服务发现会过滤这些记录。查询失败或响应不完整时继续等待。
+历史诊断 `last_error()` 不参与判断。
 
 动态模式将逻辑分片与实例 IO 槽分开：Realm 仍只维护至多两个独立 Peer，分片 1/2 可以由
 同一个实例承载。发现完整快照、mTLS 精确身份与 `STATUS` 业务就绪共同决定候选；已活跃
@@ -336,7 +338,9 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 启动时的 schema 初始化、Lua 首次导入、登录链与 Scene 跨服务流程沿用各自预算。
 
 Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-isolated-character-creation.md)。
-角色列表、建角、选角、训练、送信、换装与补给兑换从进入 Realm Session 队列开始计时。
+进程管理与命令编解码在 `game/common` 中实现。宿主分派专用启动模式，Realm Session 负责业务阶段和请求顺序。
+已进入游戏的会话再次建角时立即收到 `3003`。对尚在等待选角结果的会话，后续请求仍按顺序检查阶段。
+角色列表、建角、选角、训练、送信、换装与补给兑换从 Realm Session 受理时开始计时。
 `realm.data_request_timeout_ms` 默认 6000，`realm.data_cleanup_reserve_ms` 默认 1000。
 工作截止为受理时间加总预算再减回收预留。会话队列、工作队列、进程启动、IPC、冷连接、读写和重试均沿用该绝对截止。
 工作进程启动时按剩余工作时间收紧 `MongoPlayerDataOptions` 各阶段上限。数据库操作之间继续检查剩余时间。
@@ -348,6 +352,10 @@ Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-iso
 URI 不进入命令行、日志或回复。服务启动时初始化索引、迁移 schema 并按需导入 Lua 账号。
 工作进程只读校验副本集和 schema 版本。正常回复后直接退出，交由操作系统回收客户端，避免池析构的 `endSessions` 再次等待网络。
 父端消失、收到多余数据或工作时间耗尽时，子进程的监视线程也会终止本进程。
+
+工作进程执行失败时，`realm_data_unavailable` 用 `session_id` 和 `request_id` 关联本次请求。
+`released_us` 记录受理到本地回收完成的耗时，`outbox_us` 记录受理到交给出站机制的耗时。
+两者由单调时钟计量。客户端独立记录从发起请求到收到结果的时间。
 
 本地资源回收不能证明远端已回滚。Realm 超时返回 `3010`，建角按原名字找回，选角仍可重选，
 训练按原序号重放。Scene 写沿用 `SceneWriteUncertain`，按原命令与版本回读。

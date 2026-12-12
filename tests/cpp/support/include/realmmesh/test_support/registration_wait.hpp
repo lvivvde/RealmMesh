@@ -17,12 +17,9 @@ enum class RegistrationState { Unknown, Present, Absent };
     const cluster::EtcdServiceRegistry& registry,
     const cluster::ServiceType& service,
     std::string_view instance = {}) {
-    const auto snapshot = registry.try_discover(service);
-    if (!snapshot) return RegistrationState::Unknown;
-    const bool present = std::ranges::any_of(*snapshot, [&](const auto& entry) {
-        return instance.empty() || entry.instance_id == instance;
-    });
-    return present ? RegistrationState::Present : RegistrationState::Absent;
+    const auto present = registry.registration_exists(service, instance);
+    if (!present) return RegistrationState::Unknown;
+    return *present ? RegistrationState::Present : RegistrationState::Absent;
 }
 
 inline void wait_for_registration_expiry(
