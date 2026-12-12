@@ -46,6 +46,12 @@
 
 ## 前置条件
 
+无 sudo 的 Ubuntu 24.04 可按 [README 的安装与环境设置](../README.md#无-sudo-的-ubuntu-2404) 运行
+`./scripts/build.sh --preset dev-make`。缺 Ninja 时可先用 `./scripts/test-fast.sh --preset dev-make`
+运行 Unit。全量 CTest 会另建 Ninja 工程。Linux 的 `DependencyIsolationTest` 用配置选定的
+OpenSSL 另建私有多架构前缀，验证环境变量指定的头与库能一起编译、链接和运行，并检查
+依赖 `OpenSSL::SSL` 的目标能读取该前缀下的架构专用头。
+
 Linux 与 macOS CI 在配置前安装网页依赖，全量 CTest 会执行双人 WebSocket 用例。浏览器演示的双人协议验收复用双分片 SceneTransferJourneyTest 的隔离 MongoDB、etcd、服务证书和动态端口。先在 `tools/browser-demo` 运行 `npm ci`，重新配置并构建 `scene_journey_test`，再运行 `ctest --preset dev -R BrowserSockets --output-on-failure`。用例通过两个真实 WebSocket 完成登录、创建角色、进入同一场景与双向移动，验证同分片移动提醒、跨分片隔离和提醒合并，并核对 NPC 交互距离、训练持久化及另一玩家观察到的经验榜。设置 `REALMMESH_DEMO_PLAYWRIGHT` 为本机已安装的 playwright-core 包目录、`REALMMESH_DEMO_CHROME` 为 Chromium 可执行文件路径时，还会启动两个浏览器页面，用真实鼠标拖动摇杆，验证松手后两端停在同一位置，并覆盖点地走跑、拖动改向、注册、地图、背包和训练徽记穿戴。送信旅程还会换上星图拓片、重新登录、换回训练徽记并摘下饰品。观察窗口通过排行榜独立核对每次换装。补给兑换用例在真实 Realm 和 MongoDB 上核对靠近教官、徽记预留、同一目标的重放和并发请求。浏览器操作覆盖兑换按钮、背包堆叠、重新选角以及另一账号的物品隔离。组队用例还核对成队时的饰品、跨场景换装与摘下、离队后队友资料的清除，以及跨场景会合后双方可见的入口坐标，以及队友换场或队伍解散后旧会合请求被拒时的落点。第三名角色用于检查邀请提醒只发给已订阅的受邀窗口。队友换装用例还分别检查跨场景订阅、关闭面板与离队后的提醒。固定网页时钟用例验证已有请求在途时，应答已携带新饰品便直接更新页面，也能保留会合失败的错误反馈。浏览器夹具还读取自身 Realm 的指标，核对五秒校准到期后的普通移动、有连续事件和无新事件的观察请求，并逐条检查后继请求的应答。
 
 - **etcd 二进制**:跨进程集成用例(`new_chain_flow_test`、`realm_journey_test`、`loadgen_integration_test`、`DevServicesScriptTest.*`)会各自拉起一个**真实单节点 etcd** —— 网关的准入消费存储是线性一致存储,attach 路径真实依赖它(ADR-0009),用假 CAS 替身去证明外部系统契约无法归因缺陷。先跑 `./scripts/install-etcd.sh`(安装到 `.tools/etcd-v3.6.14/`,可用 `REALMMESH_ETCD_BINARY` 覆盖路径);二进制缺失即用例失败并提示安装命令,不静默跳过。用例自带的 etcd 用空闲端口 + 临时数据目录,自起自停,因此**不需要**开发机上长期运行 `./scripts/run-etcd-dev.sh`,也不与它抢 2379。

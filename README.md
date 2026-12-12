@@ -264,42 +264,87 @@ Watch 该前缀，按 `min(Σ网关 fetch_free/conn_free, Σ业务服 conn_free,
 能力禁用 QUIC，只走 TLS/TCP），Windows 当前只交付后端开关（`iocp` 可配置但显式未实现，不进 CI）。同一构建只编入一个平台后端，
 后端在配置期选定（[ADR-0001](docs/adr/0001-compile-time-platform-backends.md)）。
 
-共同要求：CMake 3.20+、Ninja 1.11+（默认预设 `dev` 的生成器；没有 Ninja 时配置会停下并提示，
-可显式改用 Make 回退 `--preset dev-make`）、C++20 编译器与 OpenSSL 3 开发包。第三方依赖（Lua、sol2、
-libsodium、nlohmann/json、cpp-httplib、protobuf、spdlog）随源码树一并构建，无需另行
-安装。
+构建需要 CMake 3.20+ 与配套的 CTest、C++20 编译器、Make、Python 3、OpenSSL 3 开发包和
+`openssl` 命令。默认预设 `dev` 使用 Ninja 1.11+。没有 Ninja 时可用
+`./scripts/test-fast.sh --preset dev-make` 构建并运行 Unit。
+**全量测试仍需要 PATH 中的 Ninja 1.11+**，因为构建契约用例会单独配置 Ninja 工程，
+即使主工程用了 `dev-make` 也一样。
+
+以下全量步骤都在仓库根目录执行。用 Node.js 和 npm 在配置前装好网页依赖，才能注册
+双人 WebSocket 用例。etcd、`mongod` 和 `mongosh` 仅需准备二进制，测试夹具自行启停
+隔离实例。其他第三方源码随工程构建。
 
 Ubuntu 24.04（生产基准，含 QUIC）：
 
 ```bash
-sudo apt install libssl-dev libnuma1 ninja-build
+sudo apt install build-essential cmake curl ca-certificates python3 openssl libssl-dev libnuma1 ninja-build nodejs npm
 ./scripts/install-msquic-dev.sh
 ./scripts/install-etcd.sh
-./scripts/install-mongodb.sh  # 自动化集成测试需要；手动联调使用共享库
+./scripts/install-mongodb.sh
+npm ci --prefix tools/browser-demo
 ./scripts/build.sh
 ```
 
-没有 sudo 的 Linux 开发机（如 WSL2）把 CMake、Ninja、OpenSSL 开发包与 `libnuma`
-解到仓库内被 Git 忽略的 `.tools/`，再用环境变量指过去（路径按本机实际布局）：
+### 无 sudo 的 Ubuntu 24.04
+
+在 Linux 或 WSL2 的 Ubuntu 内使用原生 x86_64 或 ARM64 工具。以下步骤假定已有
+GCC/G++、Make、Python 3、curl、CA 证书、可用的 APT 索引和 `dpkg-deb`。
+若缺 CMake 或 Node.js，把对应架构的官方二进制发行包分别解到 Git 忽略的
+`.tools/cmake/` 和 `.tools/node/`，使各自的 `bin/` 下有 `cmake`、`ctest` 和 `node`、`npm`。
+以下命令把 Ninja、OpenSSL 和 libnuma 解到仓库内，保留 Ubuntu 的多架构目录。
 
 ```bash
-export PATH="$PWD/.tools/cmake/bin:$PWD/.tools/ninja-local/usr/bin:$PATH"
-export OPENSSL_ROOT_DIR="$PWD/.tools/<openssl 前缀>"          # 含 include/openssl 与 lib*/libssl.so
-export CMAKE_LIBRARY_PATH="$PWD/.tools/sysroot/usr/lib/x86_64-linux-gnu"  # libnuma 等
-export LD_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/x86_64-linux-gnu:$CMAKE_LIBRARY_PATH"
-./scripts/build.sh --preset dev-make   # 无 Ninja 时用 Make 回退
+mkdir -p .tools/sysroot .tools/debs
+(
+    set -e
+    cd .tools/debs
+    apt-get download ninja-build openssl libssl-dev libssl3t64 libnuma1
+    for package in ./*.deb; do dpkg-deb -x "$package" ../sysroot; done
+)
 ```
 
-MsQuic 与 libnuma 的库目录会写进可执行文件 RUNPATH；但 RUNPATH 不传递，`libmsquic` 自身的依赖
-（不同版本可能有 `libxdp`、`libnl-3`）以及 `.tools/` 里 OpenSSL 的运行库仍靠 `LD_LIBRARY_PATH` 找到，
-它们缺失时 `ldd build/<预设目录>/bin/realm_mesh` 会显示 `not found`。macOS 对应的是 `DYLD_LIBRARY_PATH`，
-Homebrew 库自带绝对 install name，通常不需要设置。
-
-macOS（开发基准；装 `libmsquic` 即本地启用 QUIC，不装则只走 TLS/TCP）：
+每次打开新终端，在仓库根目录设置环境。GCC 给出的目录名通常是 `x86_64-linux-gnu`
+或 `aarch64-linux-gnu`。显式指定 OpenSSL 前缀后，CMake 同时使用该前缀下的通用头、
+架构专用头以及对应的 `libssl` 和 `libcrypto`。
 
 ```bash
-brew install openssl@3 ninja libmsquic
-export PATH="$(brew --prefix openssl@3)/bin:$PATH"   # 测试证书生成要用 openssl(1)
+arch="$(gcc -print-multiarch)"
+export OPENSSL_ROOT_DIR="$PWD/.tools/sysroot/usr"
+export PATH="$PWD/.tools/cmake/bin:$PWD/.tools/node/bin:$OPENSSL_ROOT_DIR/bin:$PATH"
+export OPENSSL_CONF="$PWD/.tools/sysroot/etc/ssl/openssl.cnf"
+export CMAKE_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/$arch${CMAKE_LIBRARY_PATH:+:$CMAKE_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/$arch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+首次构建前运行三个安装脚本。它们把固定版本的 MsQuic、etcd、MongoDB 和 mongosh
+装到 `.tools/`，均无需 sudo。安装网页依赖后执行全量构建。
+
+```bash
+./scripts/install-msquic-dev.sh
+./scripts/install-etcd.sh
+./scripts/install-mongodb.sh
+npm ci --prefix tools/browser-demo
+./scripts/build.sh --preset dev-make
+```
+
+核对配置输出中的 `RealmMesh: OpenSSL` 指向 `.tools/sysroot/usr`，且出现
+`realm_network: QUIC transport enabled`。从系统库切换过来时，按下方的缓存迁移提示
+清理旧发现结果，必要时另加 `-UMSQUIC_NUMA_LIBRARY`。
+`CMAKE_LIBRARY_PATH` 环境变量用冒号分隔，作为 CMake `-D` 参数时用分号分隔并给整个参数加引号。
+非系统目录中的 MsQuic 和 libnuma 会写入可执行文件的 RUNPATH。RUNPATH 不传递，
+保留 `LD_LIBRARY_PATH` 以便加载间接依赖。用 `ldd build/dev-make/bin/realm_mesh`
+检查实际库路径和 `not found` 项。
+
+### macOS
+
+开发基准使用 Homebrew。安装 `libmsquic` 即本地启用 QUIC，省去它时只走 TLS/TCP。
+
+```bash
+brew install cmake openssl@3 ninja libmsquic node
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+./scripts/install-etcd.sh
+brew tap mongodb/brew && brew trust mongodb/brew && brew install mongodb-community mongosh
+npm ci --prefix tools/browser-demo
 ./scripts/build.sh
 ```
 
