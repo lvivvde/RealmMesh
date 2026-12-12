@@ -58,8 +58,8 @@ struct RealmConfig {
     } chat;
     std::filesystem::path training_rule_file;
     std::size_t data_workers{4};
-    std::chrono::milliseconds create_timeout{6000};
-    std::chrono::milliseconds create_cleanup_reserve{1000};
+    std::chrono::milliseconds data_request_timeout{6000};
+    std::chrono::milliseconds data_cleanup_reserve{1000};
     std::size_t data_capacity{256};
     std::size_t max_pending_per_session{16};
     std::chrono::seconds retry_after{1};

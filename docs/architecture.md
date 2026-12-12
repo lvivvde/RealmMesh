@@ -276,7 +276,8 @@ Edge Connection 的唯一 primary transport 与阶段(pending/established);网�
 `game::realm::RealmSessions`(#93)。Realm Session 单向经历选角 → 游戏中两个阶段:
 选角阶段只受理角色列表、创建与选择,选定后进入游戏中,可训练，并在启用相应服务后执行场景或聊天指令；角色业务阶段不符回
 `3003`,会话保留。在线表按账号唯一,同账号新会话入场时,旧会话收到
-`RealmSessionDisplaced`(1409)后关闭,其在途写仍会落库、回包丢弃。旧连接已有训练、书信任务、换装或补给兑换进入工作线程时，新连接选中同一角色会等到写入完成，再从 MongoDB 读取经验、背包和任务进度。等待发生在该会话的请求队列里，其他账号和角色仍可选角。
+`RealmSessionDisplaced`(1409)后关闭，旧写可能已提交。Realm 丢弃旧结果，只有当前会话的在途任务编号匹配才结算。
+旧连接已提交训练、书信任务、换装或补给兑换到工作池时，新连接选中同一角色会等待旧任务结束或过期撤回，再从 MongoDB 读取经验、背包和任务进度。等待计入新请求的预算，其他账号和角色仍可选角。
 角色数据访问(`RealmCharacterStore`)在有界工作者上执行,不阻塞 Realm 帧,同一会话的
 请求按到达顺序逐个处理;工作者在途数或单会话未决数达上限回 `429` 加
 `retry_after_seconds`,数据源故障或训练规则运行时出错回 `3010`,会话都保留。训练规则是 Lua 脚本
@@ -311,33 +312,36 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 `player_data` 中的超时上限（选主 `server_selection_timeout_ms`、套接字 `socket_timeout_ms`、
 写关注等待 `write_concern_timeout_ms`，默认均为 2 秒；事务的 `maxCommitTimeMS` 与写关注等待
 取同一上限；写关注等待长于套接字超时的配置在构造时拒绝），即按数据源不可用失败。
-事务通过项目内的有界循环执行，不使用驱动固定 120 秒的 `with_transaction`：
-`transaction_timeout_ms`（默认 5000）为事务体与提交重试共享的单调时钟预算，在数据库操作之间检查，
-到期不再开始操作或重试。`TransientTransactionError` 可在预算内重跑事务体，
-`UnknownTransactionCommitResult` 只重试同一事务的提交；保留驱动提交时的 majority、unpin 与一次内部网络重试。
-这是操作间截止，不能中断已经发出的同步调用；实际返回还需等待该调用和必要的 abort 清理，
-它们受选主、套接字及驱动单次调用边界约束，不应把 5000 毫秒解释为整个 RPC 的硬截止。
-预算从开始事务计时，不涵盖取得连接、schema 初始化或 Lua 账号哈希准备。
-连接池等待另由 `pool_wait_timeout_ms`（默认 2000）映射到驱动原生 `waitQueueTimeoutMS`，
-耗尽即退出等待并按数据源不可用失败；所有存储入口共用此上限。URI 自带该参数会被拒绝，
-避免重复配置关闭等待上限。连接归还后后续请求可继续使用，不创建后台排队任务。
-池等待与事务预算是顺序发生的独立阶段，不能把任一参数当成整个请求的硬截止。
+事务用 `start_transaction` / `commit_transaction` 替代驱动固定 120 秒的 `with_transaction`。
+`MongoPlayerDataOptions::transaction_timeout` 对应 `transaction_timeout_ms`，默认 5000，
+从取得客户端后开始，以单调时钟检查操作间的剩余预算。建角撞号换编号、事务体重跑与提交重试共用这次截止。
+每次启动事务，`maxCommitTimeMS` 与写关注等待取原上限和剩余预算的较小值，不向驱动传零超时。
+首次出现 `UnknownTransactionCommitResult` 后，只允许重试同一笔提交。即使下一次返回
+`TransientTransactionError` 也不重跑事务体。出现未知结果之前，瞬态冲突仍可在预算内重跑事务。
+保留官方驱动的 majority、journal、unpin 和提交内部网络重试语义。
 
-Realm 建角另按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独立数据库工作进程。
-`realm.create_timeout_ms` 默认 6000（最大 60000），从请求进入 Session 队列开始计时；
-`create_cleanup_reserve_ms` 默认 1000，必须为正且小于总预算，预留在总预算内部。
-工作截止前完成 spawn/exec、IPC、MongoDB 初始化和建角；否则终止子进程并 wait 回收。
-只有完成进程回收才形成结果并释放工作者；结果交由下一可调度帧发出，不承诺网络送达或
-操作系统暂停期间的实时保证。队列中的过期建角直接撤回，不开始数据库工作。
-每次建角一个子进程，数量受 `data_workers` 约束，冷启动同样计入预算；不预热常驻池。
-专用模式 `realm_mesh --player-data-worker` 只读取继承的 fd 3，不监听服务端口，且不重新
-导入 Lua 账号。配置/URI 经私有 IPC 传入，不出现在 argv、回包或日志；其他继承 fd 在 exec
-时关闭。建角子进程不继承宿主环境变量。正常回复后直接退出，绕开池析构的网络清理；父端丢失时子进程监视线程直接退出。
-该监视线程只存在于专用子进程，不是在 Realm 内继续执行数据库任务的后台线程。
-列表、选角、训练、Scene 以及启动导入仍使用原有路径。
+`MongoPlayerDataOptions::pool_wait_timeout` 对应 `pool_wait_timeout_ms`，默认 2000，
+由驱动的 `waitQueueTimeoutMS` 约束借用客户端的等待。禁止 URI 另行覆盖选主、套接字和池等待上限。
+直接访问存储时，池等待和事务预算相互独立。同步在途调用、abort 和驱动析构仍可能占用时间。
+启动时的 schema 初始化、Lua 首次导入、登录链与 Scene 跨服务流程沿用各自预算。
 
-失败不证明回滚：Realm 沿用 `3010`，Scene 写沿用 `SceneWriteUncertain`；
-建角按原名字找回、训练按原序号重放、Scene 按原命令与版本回读确认。隔离测试副本集仅监听本机，手动开发使用下述启用 TLS 与认证的共享库。
+Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-isolated-character-creation.md)。
+角色列表、建角、选角、训练、送信、换装与补给兑换从进入 Realm Session 队列开始计时。
+`realm.data_request_timeout_ms` 默认 6000，`realm.data_cleanup_reserve_ms` 默认 1000。
+工作截止为受理时间加总预算再减回收预留。会话队列、工作队列、进程启动、IPC、冷连接、读写和重试均沿用该绝对截止。
+工作进程启动时按剩余工作时间收紧 `MongoPlayerDataOptions` 各阶段上限。数据库操作之间继续检查剩余时间。
+正在执行的驱动调用由父进程在工作截止时终止子进程并用 `waitpid` 回收。
+队列中的过期任务直接撤回，先回收容量再判定新请求是否限流。只有确认子进程已退出才返回工作结果，下一可调度帧发送回包。
+
+每次数据库请求启动一个 `realm_mesh --player-data-worker`，并发数由 `data_workers` 限制。
+工作进程通过继承的 fd 3 收发[一次私有请求](protocol.md#角色数据工作进程-ipc186)，不继承宿主环境变量及其他业务描述符。
+URI 不进入命令行、日志或回复。服务启动时初始化索引、迁移 schema 并按需导入 Lua 账号。
+工作进程只读校验副本集和 schema 版本。正常回复后直接退出，交由操作系统回收客户端，避免池析构的 `endSessions` 再次等待网络。
+父端消失、收到多余数据或工作时间耗尽时，子进程的监视线程也会终止本进程。
+
+本地资源回收不能证明远端已回滚。Realm 超时返回 `3010`，建角按原名字找回，选角仍可重选，
+训练按原序号重放。Scene 写沿用 `SceneWriteUncertain`，按原命令与版本回读。
+预算不承诺操作系统暂停、线程饥饿和网络送达时间。配置层级与验收见[请求截止规格](specs/player-data-request-deadline.md)。
 
 手动跨机器开发另提供共享临时库：服务器仅监听回环地址，启用 TLS 与数据库认证，
 开发机经 SSH 隧道连接单节点 `rs0`。`player_data.uri_environment` 在 C++ 解析边界

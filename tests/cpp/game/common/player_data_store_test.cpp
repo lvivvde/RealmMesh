@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace realm::game::common {
@@ -1038,17 +1039,89 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     EXPECT_TRUE(store.login_facts(42).has_value());
 }
 
-TEST(PlayerDataTransactionTest, BoundsPersistentCommitFailure) {
-    // 全局故障注入只作用于本例独占的副本集，绝不污染共享 CTest 后端。
+TEST(PlayerDataTransactionTest, CharacterIdCollisionsShareTheOriginalBudget) {
     test_support::MongodProcess mongod(
         test_support::MongodProcess::TestCommands::Enabled);
     MongoPlayerDataStore store(
         mongod.uri(), test_support::MongodProcess::fresh_database(),
-        {.server_selection_timeout = 200ms,
-         .socket_timeout = 200ms, .write_concern_timeout = 150ms,
-         .transaction_timeout = 250ms});
+        {.transaction_timeout = 250ms});
     store.provision_account({.account_id = 42, .account_name = "player",
                              .credential = "secret", .whitelisted = true});
+    static_cast<void>(mongod.eval("admin", R"js(
+const r = db.runCommand({configureFailPoint:'failCommand',mode:'alwaysOn',data:{
+  failCommands:['insert'],blockConnection:true,blockTimeMS:150,errorCode:11000,
+  errorExtraInfo:{keyPattern:{_id:1},keyValue:{_id:7001}}
+}});
+if (!r.ok) throw new Error(JSON.stringify(r));
+)js"));
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_THROW(static_cast<void>(store.create_character(42, 1, "Ranger", 3)), PlayerDataError);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    static_cast<void>(mongod.eval("admin", R"js(
+const r = db.runCommand({configureFailPoint:'failCommand',mode:'off'});
+if (!r.ok || Number(r.count) < 2) throw new Error(JSON.stringify(r));
+)js"));
+    EXPECT_LT(elapsed, 750ms);
+    EXPECT_TRUE(store.list_characters(42, 1).characters.empty());
+    EXPECT_EQ(store.create_character(42, 1, "Ranger", 3).outcome, CreateCharacterOutcome::Created);
+}
+
+TEST(PlayerDataTransactionTest, TransientCommitErrorCannotReplayAnUnconfirmedTransactionBody) {
+    test_support::MongodProcess mongod(
+        test_support::MongodProcess::TestCommands::Enabled);
+    MongoPlayerDataStore store(
+        mongod.uri(), test_support::MongodProcess::fresh_database(),
+        {.transaction_timeout = 10s});
+    store.provision_account({.account_id = 42, .account_name = "player",
+                             .credential = "secret", .whitelisted = true});
+    static_cast<void>(mongod.eval("admin", R"js(
+const r = db.runCommand({configureFailPoint:'failCommand',mode:'alwaysOn',data:{
+  failCommands:['commitTransaction'],writeConcernError:{
+    code:64,codeName:'WriteConcernFailed',errmsg:'lost commit confirmation'
+  }
+}});
+if (!r.ok) throw new Error(JSON.stringify(r));
+)js"));
+    auto result = std::async(std::launch::async, [&] {
+        return store.create_character(42, 1, "Ranger", 3);
+    });
+    const auto before = mongod.eval("admin", R"js(
+const entered = db.runCommand({waitForFailPoint:'failCommand',timesEntered:2,maxTimeMS:3000});
+if (!entered.ok) throw new Error(JSON.stringify(entered));
+const r = db.runCommand({configureFailPoint:'failCommand',mode:{times:1},data:{
+  failCommands:['commitTransaction'],errorCode:112,errorLabels:['TransientTransactionError']
+}});
+if (!r.ok) throw new Error(JSON.stringify(r));
+print(Number(r.count));
+)js");
+    EXPECT_THROW(static_cast<void>(result.get()), PlayerDataError);
+    const auto after = mongod.eval("admin",
+        "print(Number(db.runCommand({configureFailPoint:'failCommand',mode:'off'}).count))");
+    EXPECT_GT(std::stoi(after), std::stoi(before));
+    const auto roster = store.list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_EQ(roster.characters.front().name, "Ranger");
+}
+
+MongoPlayerDataStore open_retry_store(const test_support::MongodProcess& mongod) {
+    const auto database = test_support::MongodProcess::fresh_database();
+    {
+        MongoPlayerDataStore setup(mongod.uri(), database);
+        setup.provision_account({.account_id = 42, .account_name = "player",
+                                 .credential = "secret", .whitelisted = true});
+    }
+    PlayerDataConfig config{
+        .uri = mongod.uri(),
+        .database = database,
+        .options = {.server_selection_timeout = 200ms, .socket_timeout = 200ms,
+                    .write_concern_timeout = 150ms, .transaction_timeout = 250ms}};
+    return MongoPlayerDataStore(std::move(config), std::chrono::steady_clock::now() + 60s);
+}
+
+TEST(PlayerDataTransactionTest, BoundsPersistentCommitFailure) {
+    test_support::MongodProcess mongod(
+        test_support::MongodProcess::TestCommands::Enabled);
+    auto store = open_retry_store(mongod);
     static_cast<void>(mongod.eval("admin", R"js(
 const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'alwaysOn', data: {
   failCommands: ['commitTransaction'], writeConcernError: {
@@ -1084,12 +1157,7 @@ class PlayerDataRetryFailureTest : public ::testing::TestWithParam<bool> {};
 TEST_P(PlayerDataRetryFailureTest, BoundsNetworkOrCallbackRetries) {
     test_support::MongodProcess mongod(
         test_support::MongodProcess::TestCommands::Enabled);
-    MongoPlayerDataStore store(
-        mongod.uri(), test_support::MongodProcess::fresh_database(),
-        {.server_selection_timeout = 200ms, .socket_timeout = 200ms,
-         .write_concern_timeout = 150ms, .transaction_timeout = 250ms});
-    store.provision_account({.account_id = 42, .account_name = "player",
-                             .credential = "secret", .whitelisted = true});
+    auto store = open_retry_store(mongod);
     if (GetParam()) {
         // 提交前断网会留下服务端事务；缩短本例独占副本集的过期清理，
         // 验证清理后恢复，不把客户端预算到期误当成服务端已回滚。

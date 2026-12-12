@@ -78,7 +78,7 @@ realm_add_gtest(chat_journey_test SOURCES chat_journey_test.cpp
 realm_add_gtest(realm_worker_test
     SOURCES realm_worker_test.cpp
     INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/tests/cpp/support/include
-    LIBS realm_game_common realmmesh_test_mongodb
+    LIBS realm_game_common realm_network realmmesh_test_mongodb
     DEFINITIONS REALMMESH_MESH_EXECUTABLE="$<TARGET_FILE:realm_mesh>"
     DEPENDS realm_mesh
     LABELS integration
