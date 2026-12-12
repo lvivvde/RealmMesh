@@ -430,6 +430,8 @@ TEST_F(FriendJourneyTest, RealmSessionBindsOnlyItsSelectedCharacterUntilDisplace
     const auto stale = run(block);
     EXPECT_EQ(stale.state, common::FriendCallState::IdentityRejected);
     EXPECT_EQ(stale.reply.status(), FORBIDDEN);
+    EXPECT_TRUE(stale.instance_id.empty());
+    EXPECT_FALSE(stale.outcome_unknown);
     EXPECT_EQ(stale.attempts, 0u);
     const auto inbox = rpc(request(LIST_REQUESTS, 2));
     ASSERT_EQ(inbox.entries_size(), 1);

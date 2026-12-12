@@ -155,11 +155,11 @@ private:
     struct Session {
         std::uint64_t account_id{0};
         RealmSessionPhase phase{RealmSessionPhase::Selecting};
-        std::optional<common::RealmCharacter> character;
-        std::shared_ptr<FriendAuthorization> friend_authorization;
-        common::PartyState party;
-        std::optional<std::uint64_t> pending_data;
-        std::deque<Request> waiting;
+        std::optional<common::RealmCharacter> character{};
+        std::shared_ptr<FriendAuthorization> friend_authorization{};
+        common::PartyState party{};
+        std::optional<std::uint64_t> pending_data{};
+        std::deque<Request> waiting{};
     };
 
     using DataValue = std::variant<
@@ -169,8 +169,8 @@ private:
         std::optional<common::TrainingWriteResult>>;
     struct DataResult {
         bool ok{false};
-        std::string error;
-        DataValue value;
+        std::string error{};
+        DataValue value{};
         std::chrono::steady_clock::time_point released_at{};
     };
     struct PendingData {
