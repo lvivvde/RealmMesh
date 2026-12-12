@@ -2,6 +2,8 @@
 
 
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -22,55 +24,89 @@
 
 namespace realm::test_support {
 
-[[nodiscard]] inline std::vector<std::uint16_t> unused_loopback_ports(
-    std::size_t count) {
-    std::vector<int> descriptors;
-    std::vector<std::uint16_t> ports;
-    descriptors.reserve(count);
-    ports.reserve(count);
-    for (std::size_t index = 0; index < count; ++index) {
-        const int descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (descriptor < 0) {
+class LoopbackPortReservations final {
+public:
+    LoopbackPortReservations() = default;
+    ~LoopbackPortReservations() { release(); }
+    LoopbackPortReservations(const LoopbackPortReservations&) = delete;
+    LoopbackPortReservations& operator=(const LoopbackPortReservations&) = delete;
+
+    [[nodiscard]] std::uint16_t reserve() {
+        auto& descriptor = descriptors_.emplace_back(-1);
+#if defined(SOCK_CLOEXEC)
+        descriptor = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+        descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (descriptor >= 0 && ::fcntl(descriptor, F_SETFD, FD_CLOEXEC) < 0)
+            throw std::runtime_error("cannot isolate probe socket");
+#endif
+        if (descriptor < 0)
             throw std::runtime_error("cannot open probe socket");
-        }
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_port = 0;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (::bind(
                 descriptor,
                 reinterpret_cast<const sockaddr*>(&address),
-                sizeof(address)) != 0) {
-            ::close(descriptor);
+                sizeof(address)) != 0)
             throw std::runtime_error("cannot bind probe socket");
-        }
         socklen_t length = sizeof(address);
         if (::getsockname(
                 descriptor,
                 reinterpret_cast<sockaddr*>(&address),
-                &length) != 0) {
-            ::close(descriptor);
+                &length) != 0)
             throw std::runtime_error("cannot read probe socket port");
-        }
-        descriptors.push_back(descriptor);
-        ports.push_back(ntohs(address.sin_port));
+        return ntohs(address.sin_port);
     }
-    for (const int descriptor : descriptors) ::close(descriptor);
+
+    void release() noexcept {
+        for (const int descriptor : descriptors_)
+            if (descriptor >= 0) ::close(descriptor);
+        descriptors_.clear();
+    }
+
+private:
+    std::vector<int> descriptors_;
+};
+
+[[nodiscard]] inline std::vector<std::uint16_t> unused_loopback_ports(
+    std::size_t count) {
+    LoopbackPortReservations reservations;
+    std::vector<std::uint16_t> ports;
+    ports.reserve(count);
+    for (std::size_t index = 0; index < count; ++index)
+        ports.push_back(reservations.reserve());
     return ports;
 }
 
-[[nodiscard]] inline bool loopback_port_open(std::uint16_t port) {
+[[nodiscard]] inline bool loopback_port_open(
+    std::uint16_t port,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{-1}) {
     const int descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) return false;
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const bool open =
-        ::connect(
-            descriptor,
-            reinterpret_cast<const sockaddr*>(&address),
-            sizeof(address)) == 0;
+    const bool bounded = timeout.count() >= 0;
+    if (bounded && ::fcntl(descriptor, F_SETFL, O_NONBLOCK) < 0) {
+        ::close(descriptor);
+        throw std::runtime_error("cannot configure port probe");
+    }
+    bool open = ::connect(
+        descriptor,
+        reinterpret_cast<const sockaddr*>(&address),
+        sizeof(address)) == 0;
+    if (bounded && !open && errno == EINPROGRESS) {
+        pollfd probe{descriptor, POLLOUT, 0};
+        int error = 0;
+        socklen_t length = sizeof(error);
+        open = ::poll(&probe, 1, static_cast<int>(timeout.count())) > 0 &&
+               (probe.revents & POLLOUT) != 0 &&
+               ::getsockopt(
+                   descriptor, SOL_SOCKET, SO_ERROR, &error, &length) == 0 &&
+               error == 0;
+    }
     ::close(descriptor);
     return open;
 }

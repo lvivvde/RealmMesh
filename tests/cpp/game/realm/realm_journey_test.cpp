@@ -1,4 +1,8 @@
 #include "journey_fixture.hpp"
+#include "realmmesh/network/tcp/tcp_listener.hpp"
+
+#include <cerrno>
+#include <system_error>
 
 namespace realm::game::realm {
 namespace {
@@ -16,6 +20,30 @@ void expect_rejected(
         if (character.character_id == character_id) return &character;
     }
     return nullptr;
+}
+
+class JourneyPortReservationTest : public RealmJourneyTest {
+protected:
+    void prepare_services(const std::string&) override {
+        for (const auto port :
+             {ports_.login_verify, ports_.queue, ports_.gateway, ports_.realm}) {
+            EXPECT_FALSE(test_support::loopback_port_open(port, 100ms));
+            try {
+                network::TcpListener competing_listener("127.0.0.1", port);
+                ADD_FAILURE() << "service port " << port << " was reassigned";
+            } catch (const std::system_error& error) {
+                EXPECT_EQ(error.code().value(), EADDRINUSE);
+            }
+        }
+    }
+};
+
+TEST_F(
+    JourneyPortReservationTest, KeepsEntryAndRealmPortsUntilTheirProcessesStart) {
+    EXPECT_TRUE(test_support::loopback_port_open(ports_.realm, 100ms));
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    EXPECT_TRUE(session->heartbeat(soon()));
 }
 
 class RealmTransactionFailureTest : public RealmJourneyTest {

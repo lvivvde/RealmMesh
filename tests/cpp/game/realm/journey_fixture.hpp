@@ -262,8 +262,11 @@ protected:
     void SetUp() override {
         etcd_.wait_ready();
         seed_admission_budgets(etcd_.endpoint());
-        const auto ports = test_support::unused_loopback_ports(4);
-        ports_ = Ports{ports.at(0), ports.at(1), ports.at(2), ports.at(3)};
+        test_support::LoopbackPortReservations entry_ports;
+        ports_ = Ports{entry_ports.reserve(),
+                       entry_ports.reserve(),
+                       entry_ports.reserve(),
+                       realm_ports_.reserve()};
         const auto database = test_support::MongodProcess::fresh_database();
         if (player_data().is_shared()) shared_mongod_ = &player_data();
         journey_database_ = database;
@@ -306,6 +309,7 @@ protected:
 
         prepare_services(database);
         start_realm();
+        entry_ports.release();
         mesh_.emplace(mesh_root_.path());
         wait_for_port(ports_.gateway, "gateway");
 
@@ -329,6 +333,7 @@ protected:
     virtual void prepare_services(const std::string&) {}
 
     void start_realm() {
+        realm_ports_.release();
         realm_.emplace(realm_root_.path());
         wait_for_port(ports_.realm, "realm");
     }
@@ -378,6 +383,7 @@ protected:
     test_support::TemporaryDirectory mesh_root_;
     test_support::TemporaryDirectory realm_root_;
     Ports ports_;
+    test_support::LoopbackPortReservations realm_ports_;
     ScopedServiceEnvironment environment_;
     std::optional<MeshProcess> realm_;
     std::optional<MeshProcess> mesh_;

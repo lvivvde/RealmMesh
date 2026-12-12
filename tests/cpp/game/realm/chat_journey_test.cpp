@@ -23,11 +23,11 @@ protected:
                  {"REALMMESH_SCENE_CERTIFICATE_FILE", "scene.pem"},
                  {"REALMMESH_SCENE_PRIVATE_KEY_FILE", "scene.key"}})
             set_environment(env, (tls / file).string());
-        const auto ports = test_support::unused_loopback_ports(4);
-        chat_port_ = ports[0];
-        scene_port_ = ports[1];
-        chat_metrics_ = ports[2];
-        realm_metrics_ = ports[3];
+        test_support::LoopbackPortReservations chat_ports, scene_ports;
+        chat_port_ = chat_ports.reserve();
+        scene_port_ = scene_ports.reserve();
+        chat_metrics_ = chat_ports.reserve();
+        realm_metrics_ = realm_ports_.reserve();
         copy_configs(
             chat_root_.path(), "return { services = {{name = 'chat'}} }");
         copy_configs(
@@ -82,7 +82,9 @@ protected:
              .account_name = "chat-second",
              .credential = "chat-second-secret",
              .whitelisted = true});
+        chat_ports.release();
         chat_process_.emplace(chat_root_.path());
+        scene_ports.release();
         scene_process_.emplace(scene_root_.path());
         wait_for_port(chat_port_, "chat");
         wait_for_port(scene_port_, "scene");
