@@ -59,6 +59,7 @@ struct TransportEvent {
     SessionId session_id{invalid_session_id};
     std::vector<std::byte> payload;
     TransportIngressSource source;
+    std::string verified_client_identity{};
 };
 
 class IMessageTransport {

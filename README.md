@@ -96,6 +96,7 @@ flowchart LR
 | 开发 Supervisor 停止信号与进程回收（#143/#129） | 已修复解析竞态及 wait 再次中断后的提前清理；逆序停止与真实进程回收证据见[诊断记录](docs/research/dev-services-signal-stop.md) |
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
+| Friend Service | 已实现跨 Realm 离线申请、收件箱查询、同意、拒绝和双向删除。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
@@ -458,7 +459,7 @@ all-in-one 启动全部服务（`dev` 预设的构建目录即 `build/dev-ninja`
 
 用法：`realm_mesh [--config <dir>] [--service <name>] [--instance-id <id>]
 [--node-id <id>] [--zone <zone>] [--tick-rate <Hz>]`。`--config` 默认当前目录下的 `configs/`；
-已注册的服务名为 `login_verify` / `queue` / `realm` / `gateway` / `scene` / `chat`；默认拓扑只包含前四个。
+已注册的服务名为 `login_verify` / `queue` / `realm` / `gateway` / `scene` / `chat` / `friend`；默认拓扑只包含前四个。
 Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/operations/scene-reference-loop.md)。
 `--service` 将所选拓扑收窄为单服务进程；`--instance-id` / `--node-id` / `--zone` 覆盖服务发现身份。`SIGINT` / `SIGTERM`
 触发优雅停机。
@@ -474,12 +475,21 @@ Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/o
 | `gateway` | 8000 | QUIC 优先，TLS/TCP 兜底 | 9103 |
 | `realm` | 7100 | TLS/TCP | 9102 |
 | `scene`（按需启用） | 7200 | 内部 TLS/TCP，双向服务身份校验 | 9106 |
+| `friend`（独立拓扑） | 7400 | 内部 TLS/TCP，双向服务身份校验 | 9108 |
 | `chat`（按需启用） | 7300 | 内部 TLS/TCP，双向服务身份校验 | 9107 |
 
 健全服与排队服在开发配置里以 `listen_port = 0` 由内核分配端口（避免端口冲突），
 部署时显式指定。Gateway 会把两个候选端点一并下发，候选项包含
 `protocol/address/port/priority`；QUIC 与 TLS/TCP 使用相同主机名和数字端口（分别占用
 UDP 与 TCP 端口空间）。
+
+独立运行好友服务时，先配置服务 CA 和好友服务证书、私钥的路径（`REALMMESH_SERVICE_CA_FILE`、`REALMMESH_FRIEND_CERTIFICATE_FILE`、`REALMMESH_FRIEND_PRIVATE_KEY_FILE`）。默认授权 DNS SAN 为 `realm-dev-01.realm.service` 的调用者代表 Realm 1。开发进程经共享 MongoDB 包装脚本启动：
+
+```bash
+./scripts/with-shared-mongodb.sh ./build/dev-ninja/bin/realm_mesh --config deploy/friend --service friend
+```
+
+`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。多机部署为各实例配置独立的 `instance_id`、可达的监听与通告地址，并指向同一个 MongoDB 副本集。调用方按配置核对服务端证书身份。[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)
 
 ## 配置
 

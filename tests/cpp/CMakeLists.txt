@@ -35,6 +35,7 @@ add_subdirectory(game/queue)
 add_subdirectory(game/realm)
 add_subdirectory(game/scene)
 add_subdirectory(game/chat)
+add_subdirectory(game/friend)
 add_subdirectory(tools/loadgen)
 add_subdirectory(tools/browser-demo)
 

@@ -34,7 +34,8 @@ public:
         std::stop_token stop = {});
 
     /// 复用已建立的流(竞速胜出的连接);流须已按 realmmesh-edge/1 协商。
-    explicit EdgeClientConnection(std::shared_ptr<ISecureByteStream> stream);
+    explicit EdgeClientConnection(std::shared_ptr<ISecureByteStream> stream,
+                                  std::size_t max_payload = kMaxEdgeFramePayload);
     /// 借用流:不接管所有权,调用方保证流在对象生命周期内存活。兑换口在
     /// 调用期内复用链路竞速出的 Realm 流,正是这种用法。
     explicit EdgeClientConnection(ISecureByteStream& stream);

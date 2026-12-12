@@ -359,7 +359,7 @@ std::vector<EdgeEvent> EdgeRuntime::poll_events(
                 const auto connection_id =
                     connections_.find(transport->name(), event.session_id);
                 if (!connection_id.has_value()) {
-                    break;  // 连接已终结,丢弃迟到帧
+                    break;
                 }
                 const auto record = connections_.record(*connection_id);
                 if (!record.has_value()) {
@@ -390,6 +390,7 @@ std::vector<EdgeEvent> EdgeRuntime::poll_events(
                     .established = record->established,
                     .payload = std::move(event.payload),
                     .source = std::move(source),
+                    .verified_client_identity = std::move(event.verified_client_identity),
                 });
                 break;
             }

@@ -4,6 +4,7 @@
 #include "realmmesh/game/login_verify/login_verify_module.hpp"
 #include "realmmesh/game/queue/queue_module.hpp"
 #include "realmmesh/game/chat/chat_config.hpp"
+#include "realmmesh/game/friend/friend_config.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
 #include "realmmesh/game/realm/realm_module.hpp"
 #include "realmmesh/service_host/layered_config_loader.hpp"
@@ -28,7 +29,9 @@ namespace {
 class ScopedTlsEnvironment final {
 public:
     ScopedTlsEnvironment() {
+        ::setenv("REALMMESH_FRIEND_CERTIFICATE_FILE", REALMMESH_TEST_TLS_CERTIFICATE, 1);
         ::setenv("REALMMESH_CHAT_CERTIFICATE_FILE", REALMMESH_TEST_TLS_CERTIFICATE, 1);
+        ::setenv("REALMMESH_FRIEND_PRIVATE_KEY_FILE", REALMMESH_TEST_TLS_PRIVATE_KEY, 1);
         ::setenv("REALMMESH_CHAT_PRIVATE_KEY_FILE", REALMMESH_TEST_TLS_PRIVATE_KEY, 1);
         ::setenv(
             "REALMMESH_SCENE_CERTIFICATE_FILE",
@@ -54,7 +57,9 @@ public:
             0);
     }
     ~ScopedTlsEnvironment() {
+        ::unsetenv("REALMMESH_FRIEND_CERTIFICATE_FILE");
         ::unsetenv("REALMMESH_CHAT_CERTIFICATE_FILE");
+        ::unsetenv("REALMMESH_FRIEND_PRIVATE_KEY_FILE");
         ::unsetenv("REALMMESH_CHAT_PRIVATE_KEY_FILE");
         ::unsetenv("REALMMESH_SCENE_CERTIFICATE_FILE");
         ::unsetenv("REALMMESH_SCENE_PRIVATE_KEY_FILE");
@@ -99,6 +104,10 @@ protected:
                 game::login_verify::load_login_verify_config(layered));
         } else if (name == "queue") {
             static_cast<void>(game::queue::load_queue_config(layered));
+        } else if (name == "friend") {
+            const auto config = game::friends::load_friend_config(layered);
+            EXPECT_EQ(config.max_requests, 100u);
+            EXPECT_EQ(config.max_friends, 200u);
         } else if (name == "chat") {
             const auto config = game::chat::load_chat_config(layered);
             EXPECT_EQ(config.channels, (std::vector<std::uint64_t>{0, 1, 2}));
