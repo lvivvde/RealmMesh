@@ -171,13 +171,6 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
     const auto file = root.path() / "services/friend.lua";
     const auto original = read_file(file);
     const std::vector<std::pair<std::string, std::string>> invalid{
-        {"max_friends = 200", "max_friends = 257"},
-        {"max_requests = 100", "max_requests = 257"},
-        {"max_requests = 100", "max_requests = 3.5"},
-        {"max_blocklist = 200", "max_blocklist = 0"},
-        {"max_blocklist = 200", "max_blocklist = 257"},
-        {"max_blocklist = 200", "max_blocklist = 1.5"},
-        {"max_blocklist = 200", "max_blocklist = '200'"},
         {"requests_per_round = 64", "requests_per_round = 0"},
         {"requests_per_round = 64", "requests_per_round = 65"},
         {"requests_per_round = 64", "requests_per_round = '32'"},
@@ -186,6 +179,8 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
         {"idempotency_lifetime_seconds = 86400", "idempotency_lifetime_seconds = 86399"},
         {"future_tolerance_seconds = 30", "future_tolerance_seconds = 31"},
         {"friend_internal", "wrong_endpoint"},
+        {"max_payload_size = 32768", "max_payload_size = 32767"},
+        {"max_payload_size = 32768", "max_payload_size = 32769"},
         {"max_pending_output_bytes = 131072", "max_pending_output_bytes = 1048577"}};
     for (const auto& [from, to] : invalid) {
         SCOPED_TRACE(to);
@@ -201,13 +196,44 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
     }
 }
 
+TEST_F(ConfigsLoadSmokeTest, FriendCapacityErrorsIdentifyTheSettingAndRange) {
+    test_support::TemporaryDirectory root("realmmesh-friend-capacity-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/friend.lua";
+    const auto original = read_file(file);
+    for (const std::string key : {"max_friends", "max_requests", "max_blocklist"}) {
+        const auto start = original.find(key);
+        ASSERT_NE(start, std::string::npos);
+        const auto comma = original.find(',', start);
+        ASSERT_NE(comma, std::string::npos);
+        for (const auto value : {"0", "257", "1.5", "3.5", "'200'", "false"}) {
+            const std::string setting = key + " = " + value;
+            SCOPED_TRACE(setting);
+            auto contents = original;
+            contents.replace(start, comma - start, setting);
+            std::ofstream(file) << contents;
+            try {
+                static_cast<void>(game::friends::load_friend_config(
+                    LayeredConfigLoader::load(root.path(), "friend")));
+                FAIL() << "accepted invalid capacity";
+            } catch (const std::invalid_argument& error) {
+                const std::string message = error.what();
+                EXPECT_NE(message.find("friend." + key), std::string::npos);
+                EXPECT_NE(message.find("1..256"), std::string::npos);
+            }
+        }
+    }
+}
+
 TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
     test_support::TemporaryDirectory root("realmmesh-friend-defaults-");
     std::filesystem::copy(
         configs_root(), root.path(), std::filesystem::copy_options::recursive);
     const auto file = root.path() / "services/friend.lua";
     auto contents = read_file(file);
-    for (const auto key : {"max_blocklist", "requests_per_round",
+    for (const auto key : {"max_friends", "max_requests", "max_blocklist",
+                           "requests_per_round",
                            "request_lifetime_seconds", "idempotency_lifetime_seconds",
                            "future_tolerance_seconds"}) {
         const auto start = contents.find(key);
@@ -219,6 +245,8 @@ TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
     std::ofstream(file) << contents;
     const auto loaded = game::friends::load_friend_config(
         LayeredConfigLoader::load(root.path(), "friend"));
+    EXPECT_EQ(loaded.max_friends, 200u);
+    EXPECT_EQ(loaded.max_requests, 100u);
     EXPECT_EQ(loaded.max_blocklist, 200u);
     EXPECT_EQ(loaded.requests_per_round, 64u);
     EXPECT_EQ(loaded.request_lifetime, std::chrono::days{7});

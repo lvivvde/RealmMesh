@@ -1,4 +1,5 @@
 #include "friend_store.hpp"
+#include "realmmesh/game/common/character_name_limits.hpp"
 #include "realmmesh/game/common/player_data_config.hpp"
 #include "realmmesh/game/common/player_data_mongo_uri.hpp"
 #include "realmmesh/game/friend/friend_config.hpp"
@@ -215,15 +216,14 @@ FriendReply describe(
         entry->mutable_character()->set_realm_id(character.first);
         entry->mutable_character()->set_character_id(character.second);
         const auto name = profile["name"].get_string().value;
-        if (name.empty() || name.size() > common::friend_frame_max ||
+        if (name.empty() || name.size() > common::max_character_name_bytes ||
             !bsoncxx::validate(profile.data(), profile.length(), validator))
             return friend_result(UNAVAILABLE);
         entry->set_name(std::string(name));
         entry->set_since_ms(time.since);
         if (pending) entry->set_expires_at_ms(time.since + time.lifetime_ms);
     }
-    if (static_cast<std::size_t>(reply.entries_size()) != entries.size() ||
-        reply.ByteSizeLong() + 32 > common::friend_frame_max)
+    if (static_cast<std::size_t>(reply.entries_size()) != entries.size())
         return friend_result(UNAVAILABLE);
     std::sort(
         reply.mutable_entries()->begin(),

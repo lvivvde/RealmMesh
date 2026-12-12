@@ -12,8 +12,8 @@ class LayeredConfig;
 namespace realm::game::friends {
 struct FriendConfig {
     std::map<std::string, std::uint32_t> realm_ids;
-    std::size_t max_friends;
-    std::size_t max_requests;
+    std::size_t max_friends{200};
+    std::size_t max_requests{100};
     std::size_t requests_per_round{64};
     std::chrono::milliseconds request_lifetime{std::chrono::days{7}};
     std::chrono::milliseconds idempotency_lifetime{std::chrono::days{1}};
