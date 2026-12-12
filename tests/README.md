@@ -13,11 +13,15 @@
 | C++ E2E/占端口用例 | `tests/cpp/`(目标内) | `realm_add_gtest … LABELS integration` | `integration` |
 | CMake 配置期契约(`cmake/*.cmake` 模块的分支，可能拉起子 `cmake` 配置小工程) | `tests/cmake/*_test.cmake` | `tests/cmake/<契约>-contract.cmake` 里 `add_test` 跑 `cmake -P`,由 `tests/cpp/CMakeLists.txt` 引入 | `integration` |
 
-- 分类标签只有两个:`unit` / `integration`,Lua 套件另带的 `lua` 只作筛选;三者定义都在 `test_helpers.cmake` 头注释与根目录 `CONTEXT.md`(Testing 词目)。
+- 分类标签只有两个:`unit` / `integration`,Lua 套件另带的 `lua` 只作筛选;分类约定见根目录 `GLOSSARY.md` 的 Testing 词目，注册逻辑见 `test_helpers.cmake`。
 - 新增测试必须带标签:常规 GTest / Lua 套件用缺省即可;**占用固定端口或拉起 `realm_mesh` 的目标必须显式 `LABELS integration`**,否则会混进快速子集抢端口。
 - 配置脚本不在 Lua 侧测:真实加载路径在 C++(`LuaRuntime` 沙箱 + `LayeredConfigLoader`),由 `configs_load_smoke_test` 覆盖;Lua 测试的火力留给业务逻辑模块(地图 #15 / 调研票 #16 的边界结论)。
 
 ## 运行方式
+
+从仓库根目录运行 `./scripts/test-fast.sh --list-targets`，按当前 CMake 配置列出可传给 `--target` 的 Unit 目标，每行一个。查询只执行配置，配置日志输出到标准错误。使用自定义预设时加 `--preset NAME`。
+
+例如，验收“Lua 热更失败后仍能调用旧模块”可运行 `./scripts/test-fast.sh --target lua_runtime_test --test-regex Reload`。用例中的断言见 [lua_runtime_test.cpp](cpp/framework/scripting/lua_runtime_test.cpp)。
 
 | 场景 | 命令 |
 |---|---|
@@ -37,7 +41,7 @@
 - 测试并行与编译并行分开。`test-fast.sh` 默认 `--test-jobs 4`,可退回 1;`build.sh` 与 CI 显式 `-j 1`,不继承 `CTEST_PARALLEL_LEVEL`。
 - `test-fast.sh` 不是完整验证。阶段完成，或改了公共头、跨模块、网络、协议、存储行为时，跑 `./scripts/build.sh`。
 - P6 重新冻结后的 R0/最终完整合集为 649/667 项，Unit 为 496/504 项，旧项无删除；扩展合集的计时不代表严格同合集验收。双平台配对、恢复检查与完整回退证据见[阶段报告](../docs/research/build-optimization-results.md#p6双平台最终复测与有界后续决策129)。
-- `test-fast.sh` 的退出码:0 通过(有跳过时另行说明，跳过的用例不算验证);1 配置、构建失败或缺二进制，此时不运行旧二进制;2 用例失败或范围内无用例;64 用法错误或非 Unit 目标。
+- `test-fast.sh` 的退出码:0 列出了目标或测试通过(有跳过时另行说明，跳过的用例不算验证);1 配置、构建失败或缺二进制，此时不运行旧二进制;2 用例失败或范围内无用例;64 用法错误或非 Unit 目标。
 - CTest 的 `-L` 是子串匹配的正则，手工筛选要加锚点:不加锚点时，`-L unit` 会命中名字里含 unit 的身份标签，`-L target=foo` 会命中 `target=foo_bar`。
 
 ## 前置条件

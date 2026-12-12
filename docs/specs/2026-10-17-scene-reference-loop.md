@@ -3,7 +3,7 @@
 - 日期：2026-10-17
 - 状态：S1–S5（#161–#165）全部实现并合并；S5为PR #174，父任务#160已完成。[最终验收与归档记录](../research/scene-s5-acceptance-2026-10-23.md)区分冻结源码、合并提交、环境和非容量结论。
 - 路线图：阶段 4；依赖已落地的角色业务（#93）与四层依赖迁移（#152）。
-- 决策：[ADR-0015](../adr/0015-scene-confirmed-location-and-binding.md)；术语以 [CONTEXT](../../CONTEXT.md) 为准。
+- 决策：[ADR-0015](../adr/0015-scene-confirmed-location-and-binding.md)；术语以 [GLOSSARY](../../GLOSSARY.md) 为准。
 
 ## 范围与交付顺序
 
