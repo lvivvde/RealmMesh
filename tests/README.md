@@ -313,7 +313,7 @@ Unknown 三种结果。其他旅程仍需数据库和回收属性。运行
 
 `RealmSessionsTest` 的好友用例覆盖未选角、顶替、关闭和预填操作者身份。`FriendJourneyTest.RealmSessionBindsOnlyItsSelectedCharacterUntilDisplaced` 在隔离库中选角，由工作线程通过真实好友 RPC 向另一 Realm 申请。用例核对截止、原编号重试和冲突，顶替后再执行旧会话准备的拉黑任务，要求零次拨号，另一实例仍能查到原申请。
 
-`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。最大名单与缩容用例使用 32772 字节的最小合法出站缓冲。丢回复用例让本地 mTLS 代理原样转发请求，在收到实例 A 的申请、同意或屏蔽结果后断开下游连接，核对丢失的结果并向实例 B 确认原编号。独立的 `UnknownCommitCanBeResolvedOnAnotherInstance` 用例则在隔离副本集丢失提交确认。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
 
 运行 `ctest --preset dev -j1 -R 'SimultaneousCrossRealmApplications|ReapplicationCanCrossAFullInbox|ConcurrentRecipientsShare|ConcurrentAcceptsCannot|FriendListOrdersCurrentProfiles|ConsentCannotUseARequestExpiredBeforeSnapshot' --output-on-failure` 复查好友关系。两个调用端各持一张 Realm 证书，分别连接两台实例，同时发起相反方向的申请，核对双方名单、删除和旧编号重试。另由两个接收方竞争同一申请者的最后一个好友名额，检查未成功的申请仍在队列里。名单用例在隔离库中设置相同的建立时间和异常名字，验证稳定次序与资料恢复。过期用例用独占副本集延迟首次读取，在调用前后核实已跨过申请的到期时间。
 

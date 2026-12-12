@@ -229,6 +229,36 @@ TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) 
     expect_invalid_config(root.path(), "friend", invalid, game::friends::load_friend_config);
 }
 
+TEST_F(ConfigsLoadSmokeTest, FriendOutputBudgetIncludesTheLengthHeader) {
+    test_support::TemporaryDirectory root("realmmesh-friend-output-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/friend.lua";
+    const auto original = read_file(file);
+    const auto offset = original.find("131072");
+    ASSERT_NE(offset, std::string::npos);
+    const auto load = [&](int bytes) {
+        auto contents = original;
+        contents.replace(offset, 6, std::to_string(bytes));
+        std::ofstream(file) << contents;
+        return game::friends::load_friend_config(
+            LayeredConfigLoader::load(root.path(), "friend"));
+    };
+    for (int bytes : {1, 4096, 32768, 32771}) {
+        SCOPED_TRACE(bytes);
+        try {
+            static_cast<void>(load(bytes));
+            ADD_FAILURE() << "accepted an incomplete frame budget";
+        } catch (const std::invalid_argument& error) {
+            const std::string message = error.what();
+            EXPECT_NE(message.find("max_pending_output_bytes"), std::string::npos);
+            EXPECT_NE(message.find("32772"), std::string::npos);
+        }
+    }
+    EXPECT_NO_THROW(static_cast<void>(load(32772)));
+    EXPECT_NO_THROW(static_cast<void>(load(1048576)));
+}
+
 TEST_F(ConfigsLoadSmokeTest, FriendCapacityErrorsIdentifyTheSettingAndRange) {
     test_support::TemporaryDirectory root("realmmesh-friend-capacity-");
     std::filesystem::copy(
