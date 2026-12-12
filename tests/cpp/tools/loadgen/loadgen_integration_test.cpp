@@ -26,6 +26,7 @@
 #include <sys/fcntl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -42,6 +43,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -319,7 +321,7 @@ private:
 }
 
 void write_robot_accounts(
-    const std::filesystem::path& root, std::size_t count) {
+    const std::filesystem::path& root, std::size_t count, std::size_t start = 0) {
     const auto& mongod = test_support::MongodProcess::shared();
     ASSERT_TRUE(write_file(
         root / "common" / "player_data.lua",
@@ -334,7 +336,7 @@ void write_robot_accounts(
     contents += "-- 压测账号集(loadgen 集成测试生成):白名单机器人账号。\n";
     contents += "return {\n    accounts = {\n";
     for (std::size_t index = 0; index < count; ++index) {
-        contents += "        { account = \"robot-" + std::to_string(index) +
+        contents += "        { account = \"robot-" + std::to_string(start + index) +
                     "\", credential = \"loadgen-credential\", "
                     "whitelisted = true },\n";
     }
@@ -1111,6 +1113,238 @@ TEST(LoadgenIntegrationTest, FullTargetRedeemsRealmSession) {
     EXPECT_EQ(report.handoff.attempts, 1U);
     EXPECT_EQ(report.realm.failures, 0U);
     EXPECT_EQ(report.realm.attempts, 1U);
+}
+
+class ShardTopology final {
+public:
+    void start(std::size_t count, std::size_t first, int idle_timeout_ms) {
+        const auto& root = scratch_.path();
+        ASSERT_TRUE(copy_configs_with_discovery_disabled(
+            REALMMESH_SOURCE_DIR "/configs", root));
+        use_loadgen_free_ports(root, ports_[0], ports_[1], ports_[2], ports_[3],
+                               etcd_.endpoint(), true, true, true);
+        write_robot_accounts(root, count, first);
+        const auto realm_config = root / "services" / "realm.lua";
+        const auto source = read_file(realm_config);
+        ASSERT_NE(source.find("idle_timeout_ms = 30000"), std::string::npos);
+        ASSERT_TRUE(write_file(realm_config, replace_all(
+            source, "idle_timeout_ms = 30000",
+            "idle_timeout_ms = " + std::to_string(idle_timeout_ms))));
+
+        mesh_.emplace(root, std::vector<service_host::ServiceSpec>{
+            {"login_verify", {}, false},
+            {"queue", {}, false},
+            {"realm", {}, false},
+            {"gateway", {"login_verify", "realm"}, true}},
+            mesh_host::game_service_modules());
+        ASSERT_TRUE(mesh_->start_all());
+        driver_.emplace(*mesh_);
+    }
+
+    [[nodiscard]] LoadgenEndpoints endpoints() const {
+        return loadgen_endpoints(ports_[0], ports_[1], ports_[2]);
+    }
+
+    [[nodiscard]] std::string cli_endpoints() const {
+        return " --login-verify 127.0.0.1:" + std::to_string(ports_[0]) +
+               " --queue 127.0.0.1:" + std::to_string(ports_[1]) +
+               " --gateway 127.0.0.1:" + std::to_string(ports_[2]);
+    }
+
+private:
+    ScopedLoadgenEnvironment environment_;
+    test_support::TemporaryDirectory scratch_{"loadgen-it-shard-"};
+    TestEtcd etcd_;
+    std::vector<std::uint16_t> ports_{unused_tcp_ports(4)};
+    std::optional<service_host::MeshHost> mesh_;
+    std::optional<TickDriver> driver_;
+};
+
+TEST(LoadgenIntegrationTest, FullRetainsDistinctAccountsPastTheLastRealmEntry) {
+    ShardTopology services;
+    ASSERT_NO_FATAL_FAILURE(services.start(2, 8, 650));
+
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.robots = 2;
+    config.account_start = 8;
+    config.concurrency = 1;
+    config.realm_hold = std::chrono::milliseconds{1200};
+    config.heartbeat_interval = std::chrono::milliseconds{150};
+    config.duration_seconds = 12;
+    config.endpoints = services.endpoints();
+
+    const auto started = client::Clock::now();
+    const auto report = run_loadgen(config);
+    const auto elapsed_ms = std::chrono::duration<double, std::milli>(
+        client::Clock::now() - started).count();
+
+    ASSERT_EQ(report.completed, 2U) << report.render();
+    EXPECT_EQ(report.realm_entered, 2U);
+    EXPECT_EQ(report.peak_realm_sessions, 2U);
+    EXPECT_GT(report.last_realm_entry_ms, 0);
+    EXPECT_GE(elapsed_ms - report.last_realm_entry_ms, 1200);
+    EXPECT_EQ(report.unexpected_disconnects, 0U);
+    EXPECT_GE(report.heartbeat.attempts, 8U);
+    EXPECT_EQ(report.heartbeat.failures, 0U);
+}
+
+TEST(LoadgenIntegrationTest, FullCountsIdleTimeoutAsPostEntryFailure) {
+    ShardTopology services;
+    ASSERT_NO_FATAL_FAILURE(services.start(1, 0, 450));
+
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = std::chrono::milliseconds{1200};
+    config.heartbeat_interval = std::chrono::milliseconds{1200};
+    config.endpoints = services.endpoints();
+
+    const auto report = run_loadgen(config);
+
+    ASSERT_EQ(report.realm_entered, 1U) << report.render();
+    EXPECT_EQ(report.realm.failures, 0U);
+    EXPECT_EQ(report.completed, 0U);
+    EXPECT_EQ(report.skipped, 0U);
+    EXPECT_EQ(report.unexpected_disconnects, 1U);
+    EXPECT_EQ(report.heartbeat.attempts, 2U);
+    EXPECT_EQ(report.heartbeat.failures, 1U);
+    EXPECT_NE(report.render().find("unexpected_disconnects=1"), std::string::npos);
+    EXPECT_NE(report.render().find("heartbeat: attempts=2 failures=1"), std::string::npos);
+}
+
+struct CliResult final {
+    int code;
+    std::string output;
+};
+
+[[nodiscard]] CliResult loadgen_cli(std::string arguments) {
+    const auto command = "REALMMESH_TEST_LOADGEN_INPUT=NEVER_PRINT_THIS '" +
+        replace_all(REALMMESH_LOADGEN_BINARY, "'", "'\\''") +
+        "' " + arguments;
+    auto* pipe = ::popen(command.c_str(), "r");
+    if (pipe == nullptr) throw std::runtime_error("loadgen did not start");
+    std::array<char, 1024> buffer{};
+    std::string output;
+    while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe)) {
+        output += buffer.data();
+    }
+    const int status = ::pclose(pipe);
+    return {status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+            std::move(output)};
+}
+
+TEST(LoadgenIntegrationTest, FullShardCliReportsOnlyPublicCounters) {
+    ShardTopology services;
+    ASSERT_NO_FATAL_FAILURE(services.start(3, 0, 30000));
+
+    const auto result = loadgen_cli(
+        "--phase full --robots 3 --account-start 0 --concurrency 2"
+        " --ramp-seconds 0 --duration 20 --polling client --realm-hold-ms 1200"
+        " --heartbeat-interval-ms 300 --run-id local-m5-smoke --shard-id 0"
+        " --report-json" + services.cli_endpoints());
+
+    ASSERT_EQ(result.code, 0);
+    ASSERT_EQ(std::count(result.output.begin(), result.output.end(), '\n'), 1);
+    ASSERT_EQ(result.output.find("loadgen-credential"), std::string::npos);
+    ASSERT_EQ(result.output.find("robot-"), std::string::npos);
+    ASSERT_EQ(result.output.find("127.0.0.1"), std::string::npos);
+    ASSERT_EQ(result.output.find("token"), std::string::npos);
+    const auto shard = nlohmann::json::parse(result.output);
+    ASSERT_EQ(shard.size(), 21U);
+    EXPECT_EQ(shard.at("schema_version"), 1);
+    EXPECT_EQ(shard.at("run_id"), "local-m5-smoke");
+    EXPECT_EQ(shard.at("shard_id"), 0);
+    EXPECT_EQ(shard.at("phase"), "full");
+    EXPECT_EQ(shard.at("polling"), "client");
+    EXPECT_EQ(shard.at("account_start"), 0);
+    EXPECT_EQ(shard.at("account_prefix"), "robot");
+    EXPECT_EQ(shard.at("robots"), 3);
+    EXPECT_EQ(shard.at("concurrency"), 2);
+    EXPECT_EQ(shard.at("ramp_seconds"), 0);
+    EXPECT_EQ(shard.at("duration_seconds"), 20);
+    EXPECT_EQ(shard.at("realm_hold_ms"), 1200);
+    EXPECT_EQ(shard.at("heartbeat_interval_ms"), 300);
+    EXPECT_EQ(shard.at("completed"), 3);
+    EXPECT_EQ(shard.at("failed"), 0);
+    EXPECT_EQ(shard.at("skipped"), 0);
+    EXPECT_EQ(shard.at("realm_entered"), 3);
+    EXPECT_EQ(shard.at("peak_realm_sessions"), 3);
+    EXPECT_EQ(shard.at("unexpected_disconnects"), 0);
+    EXPECT_GT(shard.at("last_realm_entry_ms").get<double>(), 0.0);
+    EXPECT_LE(shard.at("last_realm_entry_ms").get<double>(), 20000.0);
+    const auto& phases = shard.at("phases");
+    ASSERT_EQ(phases.size(), 7U);
+    for (const auto* key : {"verify", "tickets", "poll", "attach", "handoff",
+                            "realm", "heartbeat"}) {
+        const auto& phase = phases.at(key);
+        ASSERT_EQ(phase.size(), 6U);
+        EXPECT_GE(phase.at("attempts").get<int>(), 3);
+        EXPECT_EQ(phase.at("failures"), 0);
+        EXPECT_EQ(phase.at("by_kind"), nlohmann::json::object());
+        EXPECT_GE(phase.at("p50_ms").get<double>(), 0.0);
+        EXPECT_LE(phase.at("p50_ms"), phase.at("p99_ms"));
+        EXPECT_LE(phase.at("p99_ms"), phase.at("max_ms"));
+    }
+    EXPECT_GE(phases.at("heartbeat").at("attempts").get<int>(), 9);
+    const auto denied = loadgen_cli(
+        "--phase full --robots 1 --account-start 0 --duration 10"
+        " --run-id local-denied --shard-id 0 --report-json"
+        " --credential-env REALMMESH_TEST_LOADGEN_INPUT" +
+        services.cli_endpoints() + " 2>&1");
+    ASSERT_EQ(denied.code, 1);
+    ASSERT_EQ(denied.output.find("NEVER_PRINT_THIS"), std::string::npos);
+    ASSERT_EQ(denied.output.find("REALMMESH_TEST_LOADGEN_INPUT"), std::string::npos);
+    const auto rejected = nlohmann::json::parse(denied.output);
+    EXPECT_EQ(rejected.at("failed"), 1);
+    EXPECT_EQ(rejected.at("completed"), 0);
+    EXPECT_EQ(rejected.at("skipped"), 0);
+    EXPECT_EQ(rejected.at("realm_entered"), 0);
+    EXPECT_EQ(rejected.at("unexpected_disconnects"), 0);
+    const auto& verify = rejected.at("phases").at("verify");
+    EXPECT_EQ(verify.at("failures"), 1);
+    EXPECT_EQ(verify.at("by_kind").at("verify_rejected"), 1);
+    ASSERT_FALSE(HasFailure());
+    RecordProperty("m5_shard_report", shard.dump());
+    std::cout << result.output;
+}
+
+TEST(LoadgenIntegrationTest, ShardCliAccountsForSkippedLoginsAndRedactsInvalidInput) {
+    const std::string options =
+        "--phase full --report-json --run-id local-skip --shard-id 1"
+        " --robots 2 --account-prefix test-set_A --account-start 42"
+        " --duration 0 --realm-hold-ms 500"
+        " --heartbeat-interval-ms 100 --login-verify 127.0.0.1:1"
+        " --queue 127.0.0.1:1 --gateway 127.0.0.1:1";
+
+    EXPECT_EQ(loadgen_cli("--help").output.find("loadgen-credential"),
+              std::string::npos);
+    const auto skipped = loadgen_cli(options);
+    ASSERT_EQ(skipped.code, 1);
+    const auto report = nlohmann::json::parse(skipped.output);
+    EXPECT_EQ(report.at("polling"), "pressure");
+    EXPECT_EQ(report.at("account_start"), 42);
+    EXPECT_EQ(report.at("account_prefix"), "test-set_A");
+    EXPECT_EQ(report.at("skipped"), 2);
+    EXPECT_EQ(report.at("failed"), 0);
+    EXPECT_EQ(report.at("completed"), 0);
+    EXPECT_EQ(report.at("last_realm_entry_ms"), 0);
+    EXPECT_EQ(report.at("phases").at("verify").at("attempts"), 0);
+    EXPECT_EQ(report.at("phases").at("heartbeat").at("attempts"), 0);
+
+    for (const auto* invalid : {" --credential=NEVER_PRINT_THIS",
+                                " --run-id bad.id", " --shard-id -1", " --accounts 1",
+                                " --account-prefix bad.id", " --account-prefix ''",
+                                " --account-prefix 123456789012345678901234567890123",
+                                " --heartbeat-interval-ms 0", " --polling other",
+                                " --credential-env REALMMESH_UNSET_LOADGEN_TEST_INPUT",
+                                " --credential-env REALMMESH_TEST_LOADGEN_INPUT --credential duplicate",
+                                " --credential duplicate --credential-env REALMMESH_TEST_LOADGEN_INPUT",
+                                " --duration ''", " --ramp-seconds nan",
+                                " --account-start 18446744073709551615"}) {
+        const auto result = loadgen_cli(options + invalid + " 2>&1");
+        EXPECT_EQ(result.code, 2) << invalid;
+        EXPECT_EQ(result.output.find("NEVER_PRINT_THIS"), std::string::npos);
+    }
 }
 
 TEST(LoadgenIntegrationTest, GatewayReadinessRecoversAfterEtcdOutage) {
