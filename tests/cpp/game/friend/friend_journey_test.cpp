@@ -836,6 +836,38 @@ TEST_F(FriendJourneyTest, TwoInstancesCompeteForLastRequestSlotAndExpiredSlotReo
     EXPECT_EQ(call(request(LIST_REQUESTS, 2)).entries_size(), 2);
 }
 
+TEST_F(FriendJourneyTest, InvalidApplicantNameFailsTheWholeInboxUntilRepaired) {
+    ASSERT_EQ(call(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    ASSERT_EQ(call(request(APPLY, 3, 2)).status(), REQUEST_PENDING);
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(), .background_maintenance = false});
+    common::FriendClient receiver(registry, caller("realm2"));
+    const auto lookup = [&] {
+        return receiver.call(
+            request(LIST_REQUESTS, 2), steady_clock::now() + 3s);
+    };
+    const auto rename = [&](const std::string& name) {
+        return player_data().eval(
+            database,
+            "print(db.characters.updateOne({_id: NumberLong('11')}, "
+            "{$set: {name: '" + name + "'}}).modifiedCount)");
+    };
+    for (const auto* name : {"", "bad\\u0000name"}) {
+        SCOPED_TRACE(name);
+        ASSERT_EQ(rename(name), "1");
+        const auto result = lookup();
+        EXPECT_EQ(result.state, common::FriendCallState::Unavailable);
+        EXPECT_EQ(result.reply.status(), UNAVAILABLE);
+        EXPECT_TRUE(result.reply.entries().empty());
+    }
+    ASSERT_EQ(rename("previously-imported"), "1");
+    const auto restored = lookup();
+    ASSERT_EQ(restored.reply.status(), OK);
+    ASSERT_EQ(restored.reply.entries_size(), 2);
+    EXPECT_EQ(restored.reply.entries(0).name(), "角色3");
+    EXPECT_EQ(restored.reply.entries(1).name(), "previously-imported");
+}
+
 TEST_F(FriendJourneyTest, InboxUsesCurrentProfilesAndStableOrdering) {
     ASSERT_EQ(call(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
     ASSERT_EQ(call(request(APPLY, 3, 2)).status(), REQUEST_PENDING);

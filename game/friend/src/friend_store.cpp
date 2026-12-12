@@ -7,6 +7,7 @@
 #include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/basic/kvp.hpp>
+#include <bsoncxx/validate.hpp>
 #include <map>
 #include <mongocxx/client_session.hpp>
 #include <mongocxx/exception/operation_exception.hpp>
@@ -149,6 +150,8 @@ FriendReply describe(
     array ids;
     for (const auto& [character, since] : entries)
         ids.append(std::bit_cast<std::int64_t>(character.second));
+    bsoncxx::validator validator;
+    validator.check_utf8(true);
     mongocxx::options::find options;
     options.projection(make_document(kvp("name", 1), kvp("realm_id", 1)));
     for (auto profile : db["characters"].find(
@@ -163,7 +166,8 @@ FriendReply describe(
         entry->mutable_character()->set_realm_id(character.first);
         entry->mutable_character()->set_character_id(character.second);
         const auto name = profile["name"].get_string().value;
-        if (name.size() > common::friend_frame_max)
+        if (name.empty() || name.size() > common::friend_frame_max ||
+            !bsoncxx::validate(profile.data(), profile.length(), validator))
             return friend_result(UNAVAILABLE);
         entry->set_name(std::string(name));
         entry->set_since_ms(since);
