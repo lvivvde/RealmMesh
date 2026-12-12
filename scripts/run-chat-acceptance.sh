@@ -46,7 +46,7 @@ python3 "$project_root/scripts/lib/chat-acceptance-report.py" \
 archive_report() (
     local archive="${run_id}.tar.gz"
     cd "$(dirname "$report_dir")"
-    tar -czf "$archive" "$run_id"
+    COPYFILE_DISABLE=1 tar -czf "$archive" "$run_id"
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$archive" >"${archive}.sha256"
     else
