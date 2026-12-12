@@ -319,7 +319,7 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 避免重复配置关闭等待上限。连接归还后后续请求可继续使用，不创建后台排队任务。
 池等待与事务预算是顺序发生的独立阶段，不能把任一参数当成整个请求的硬截止。
 
-Realm 建角另按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独立数据库工作进程。
+Realm 建角按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独立数据库工作进程。进程管理和命令处理位于 `game/realm`，宿主仅分派专用启动模式。
 `realm.create_timeout_ms` 默认 6000（最大 60000），从请求进入 Session 队列开始计时；
 `create_cleanup_reserve_ms` 默认 1000，必须为正且小于总预算，预留在总预算内部。
 工作截止前完成 spawn/exec、IPC、MongoDB 初始化和建角；否则终止子进程并 wait 回收。
@@ -330,6 +330,8 @@ Realm 建角另按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独
 导入 Lua 账号。配置/URI 经私有 IPC 传入，不出现在 argv、回包或日志；其他继承 fd 在 exec
 时关闭。建角子进程不继承宿主环境变量。正常回复后直接退出，绕开池析构的网络清理；父端丢失时子进程监视线程直接退出。
 该监视线程只存在于专用子进程，不是在 Realm 内继续执行数据库任务的后台线程。
+建角执行失败时，`realm_data_unavailable` 记录受理到释放本地工作进程的 `released_us` 和
+受理到交给出站机制的 `outbox_us`，两者均为单调时钟经过的微秒数。网络送达时间由客户端独立记录。
 列表、选角、训练、Scene 以及启动导入仍使用原有路径。
 
 失败不证明回滚：Realm 沿用 `3010`，Scene 写沿用 `SceneWriteUncertain`；
