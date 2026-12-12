@@ -576,7 +576,25 @@ TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
     int status = 0;
     ASSERT_EQ(::waitpid(child, &status, 0), child);
     ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 0);
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto roster = database.list_characters(second_account_id, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    const auto& beta = roster.characters.front();
+    ASSERT_EQ(beta.name, "SceneBeta");
+    const auto saved = database.scene_state({second_account_id, 1, beta.character_id});
+    ASSERT_TRUE(saved);
+    ASSERT_TRUE(saved->confirmed_location);
+    ASSERT_TRUE(saved->last_result);
+    EXPECT_EQ(saved->last_result->command.type, common::SceneCommandType::Move);
+    EXPECT_EQ(saved->last_result->location, *saved->confirmed_location);
+    EXPECT_EQ(saved->confirmed_location->shard_id, 1U);
+    EXPECT_EQ(saved->confirmed_location->x, 0);
+    EXPECT_GE(saved->confirmed_location->y, 1);
+    RecordProperty(
+        "database_verification",
+        "SceneBeta final move matches confirmed position in camp; y=" +
+            std::to_string(saved->confirmed_location->y));
 }
 #endif
 
@@ -625,6 +643,18 @@ TEST_F(SceneTransferJourneyTest, ExpeditionLetterChecksBothNpcsAndReturnsOnePers
     const auto selected_again = again->select_character(id, soon());
     ASSERT_TRUE(selected_again.ok());
     EXPECT_EQ(selected_again.value.character.expedition_letter_stage, 2U);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto saved = database.realm_character(journey_account_id, 1, id);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->expedition_letter_stage, 2U);
+    EXPECT_EQ(saved->exp, 0U);
+    EXPECT_EQ(saved->training_tokens, 0U);
+    const auto scene = database.scene_state({journey_account_id, 1, id});
+    ASSERT_TRUE(scene);
+    EXPECT_EQ(scene->confirmed_location, std::optional(common::SceneLocation{2, 1, 2}));
+    RecordProperty(
+        "database_verification",
+        "repeated delivery persisted stage 2 at keeper; exp=0; tokens=0");
 }
 
 TEST_F(SceneTransferJourneyTest, CampSupplyRequiresTrainerAndCommitsEachTargetOnce) {
@@ -681,6 +711,18 @@ TEST_F(SceneTransferJourneyTest, CampSupplyRequiresTrainerAndCommitsEachTargetOn
     EXPECT_EQ(reselected.value.character.supply_packs, 2U);
     EXPECT_EQ(reselected.value.character.training_tokens, 2U);
     EXPECT_FALSE(reselected.value.character.training_token_equipped);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto saved = database.realm_character(journey_account_id, 1, id);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->supply_packs, 2U);
+    EXPECT_EQ(saved->training_tokens, 2U);
+    EXPECT_FALSE(saved->training_token_equipped);
+    const auto scene = database.scene_state({journey_account_id, 1, id});
+    ASSERT_TRUE(scene);
+    EXPECT_EQ(scene->confirmed_location, std::optional(common::SceneLocation{2, 4, 2}));
+    RecordProperty(
+        "database_verification",
+        "retries and wrong-shard redemption left packs=2; tokens=2; unequipped");
 }
 
 TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
@@ -754,6 +796,17 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     EXPECT_EQ(worn->peer_character_id(), cb);
     EXPECT_EQ(worn->peer_shard_id(), 2U);
     EXPECT_EQ(worn->peer_accessory(), State::TRAINING_TOKEN);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto check_peer = [&](std::uint64_t shard, bool equipped) {
+        const auto scene = database.scene_state({second_account_id, 1, cb});
+        ASSERT_TRUE(scene);
+        ASSERT_TRUE(scene->confirmed_location);
+        EXPECT_EQ(scene->confirmed_location->shard_id, shard);
+        const auto saved = database.realm_character(second_account_id, 1, cb);
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(saved->training_token_equipped, equipped);
+    };
+    check_peer(worn->peer_shard_id(), true);
 
     ASSERT_TRUE(b->set_training_token_equipped(true, soon()).ok());
     EXPECT_EQ(b->set_star_chart_rubbing_equipped(true, soon()).error_code,
@@ -773,6 +826,10 @@ TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
     ASSERT_TRUE(b->scene()->transfer_scene(4, 1, soon()).ok());
     ASSERT_TRUE(a->heartbeat(soon()));
     EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
+    check_peer(1, false);
+    RecordProperty(
+        "database_verification",
+        "peer on shard 2 with token while grouped; back on shard 1 unequipped after leave");
 }
 
 TEST_F(
