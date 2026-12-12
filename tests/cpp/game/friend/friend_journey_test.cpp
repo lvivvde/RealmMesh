@@ -1,7 +1,9 @@
 #include "realmmesh/cluster/etcd_service_registry.hpp"
+#include "realmmesh/common/v1/envelope.pb.h"
 #include "realmmesh/game/common/friend_client.hpp"
 #include "realmmesh/game/common/friend_rpc.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/network/client/edge_client_connection.hpp"
 #include "realmmesh/network/client/tls_client_stream.hpp"
 #include "realmmesh/test_support/mesh_process.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
@@ -9,10 +11,12 @@
 #include "realmmesh/test_support/temporary_directory.hpp"
 
 #include <gtest/gtest.h>
+#include <httplib.h>
 #include <atomic>
 #include <barrier>
 #include <future>
 #include <map>
+#include <span>
 #include <stdexcept>
 
 namespace realm::game::friends {
@@ -156,21 +160,35 @@ protected:
                 {"friend-b", "friend-dev-02.friend.service"}}};
     }
 
+    network::client::TlsClientOptions credentials(
+        const std::string& instance, const std::string& role) const {
+        return {
+            .alpn = common::friend_alpn,
+            .ca_file = (tls / "ca.pem").string(),
+            .certificate_chain_file = (tls / (role + ".pem")).string(),
+            .private_key_file = (tls / (role + ".key")).string(),
+            .server_identity = caller().server_identities.at(instance)};
+    }
+
+    static std::string frame(const FriendRequest& command) {
+        ::realmmesh::protocol::common::v1::Envelope envelope;
+        envelope.set_protocol_version(1);
+        envelope.set_request_id(41);
+        envelope.set_message_id(FRIEND_REQUEST);
+        envelope.set_payload(command.SerializeAsString());
+        return envelope.SerializeAsString();
+    }
+
     FriendReply call(
         const FriendRequest& req,
         std::string instance = "friend-a",
         std::string role = {}) const {
         if (role.empty())
             role = req.actor().realm_id() == 2 ? "realm2" : "realm";
-        network::client::TlsClientOptions options{
-            .ca_file = (tls / "ca.pem").string(),
-            .certificate_chain_file = (tls / (role + ".pem")).string(),
-            .private_key_file = (tls / (role + ".key")).string(),
-            .server_identity = caller().server_identities.at(instance)};
         return common::call_friend(
             "127.0.0.1",
             ports.at(instance),
-            options,
+            credentials(instance, role),
             req,
             steady_clock::now() + seconds{4});
     }
@@ -796,6 +814,130 @@ TEST_F(
             EXPECT_EQ(list.entries_size(), 0);
         }
     }
+}
+
+TEST_F(FriendJourneyTest, MutualTlsRejectsWrongCallerCaServerIdentityAndAlpn) {
+    const auto accepted = [this](const network::client::TlsClientOptions& options) {
+        const auto deadline = steady_clock::now() + 2s;
+        auto dial = network::client::TlsClientStream::dial(
+            "127.0.0.1", ports.at("friend-a"), options, deadline);
+        if (!dial.ok()) return false;
+        network::client::EdgeClientConnection client(dial.stream, common::friend_frame_max);
+        auto query = request(LIST_REQUESTS, 1);
+        query.set_deadline_ms(
+            duration_cast<milliseconds>(system_clock::now().time_since_epoch() + 2s).count());
+        const auto bytes = frame(query);
+        return client.send_frame(std::as_bytes(std::span(bytes)), deadline) &&
+               client.receive_frame(deadline).has_value();
+    };
+    const auto valid = credentials("friend-a", "realm");
+    ASSERT_TRUE(accepted(valid));
+    auto missing = valid;
+    missing.certificate_chain_file.clear();
+    missing.private_key_file.clear();
+    EXPECT_FALSE(accepted(missing));
+    EXPECT_FALSE(accepted(credentials("friend-a", "other")));
+    auto wrong_ca = valid;
+    wrong_ca.ca_file = REALMMESH_TEST_TLS_CERTIFICATE;
+    EXPECT_FALSE(accepted(wrong_ca));
+    auto wrong_server = valid;
+    wrong_server.server_identity = "chat-dev-01.chat.service";
+    EXPECT_FALSE(accepted(wrong_server));
+    auto wrong_alpn = valid;
+    wrong_alpn.alpn = "realmmesh-edge/1";
+    EXPECT_FALSE(accepted(wrong_alpn));
+    EXPECT_TRUE(accepted(valid));
+}
+
+TEST_F(FriendJourneyTest, ExpiredDeadlineGetsTypedReplyAndBadFrameClosesSession) {
+    a.reset();
+    test_support::LoopbackPortReservations reservation;
+    const auto metrics = reservation.reserve();
+    rewrite(first.path() / "services/friend.lua", "metrics_port = 0",
+            "metrics_port = " + std::to_string(metrics));
+    reservation.release();
+    a.emplace(first.path());
+    discover_instances();
+    auto dial = network::client::TlsClientStream::dial(
+        "127.0.0.1", ports.at("friend-a"), credentials("friend-a", "realm"),
+        steady_clock::now() + 2s);
+    ASSERT_TRUE(dial.ok());
+    network::client::EdgeClientConnection client(dial.stream, common::friend_frame_max);
+    auto expired = request(APPLY, 1, 2);
+    expired.set_deadline_ms(expired.issued_at_ms() - 1);
+    const auto data = frame(expired);
+    const auto deadline = steady_clock::now() + 2s;
+    ASSERT_TRUE(client.send_frame(std::as_bytes(std::span(data)), deadline));
+    const auto received = client.receive_frame(deadline);
+    ASSERT_TRUE(received);
+    ::realmmesh::protocol::common::v1::Envelope envelope;
+    ASSERT_TRUE(envelope.ParseFromArray(received->data(), static_cast<int>(received->size())));
+    EXPECT_EQ(envelope.protocol_version(), 1u);
+    EXPECT_EQ(envelope.message_id(), FRIEND_REPLY);
+    EXPECT_EQ(envelope.request_id(), 41u);
+    FriendReply reply;
+    ASSERT_TRUE(reply.ParseFromString(envelope.payload()));
+    EXPECT_EQ(reply.status(), UNAVAILABLE);
+    const std::byte malformed[]{std::byte{1}, std::byte{2}};
+    const auto closed_by = steady_clock::now() + 2s;
+    ASSERT_TRUE(client.send_frame(malformed, closed_by));
+    EXPECT_FALSE(client.receive_frame(closed_by));
+    EXPECT_LT(steady_clock::now(), closed_by);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(inbox.status(), OK);
+    EXPECT_EQ(inbox.entries_size(), 0);
+    httplib::Client http("127.0.0.1", metrics);
+    http.set_connection_timeout(1, 0);
+    http.set_read_timeout(1, 0);
+    const auto response = http.Get("/metrics");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    EXPECT_NE(response->body.find("friend_requests_total 1"), std::string::npos);
+    EXPECT_NE(response->body.find("friend_ingress_rejected_total 1"), std::string::npos);
+}
+
+TEST_F(FriendJourneyTest, ConcurrentDistinctMutationsKeepOnePendingRequest) {
+    const auto [left, right] =
+        concurrent_calls(request(APPLY, 1, 2), request(APPLY, 1, 2));
+    ASSERT_EQ(left.reply.status(), REQUEST_PENDING);
+    ASSERT_EQ(right.reply.status(), REQUEST_PENDING);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(inbox.status(), OK);
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).character().character_id(), 11u);
+}
+
+TEST_F(FriendJourneyTest, RequestLifetimeTravelsWithTheOriginalApplication) {
+    a.reset();
+    const auto config = first.path() / "services/friend.lua";
+    rewrite(config, "request_lifetime_seconds = 604800", "request_lifetime_seconds = 60");
+    rewrite(config, "future_tolerance_seconds = 30", "future_tolerance_seconds = 1");
+    rewrite(config, "idempotency_lifetime_seconds = 86400", "idempotency_lifetime_seconds = 172800");
+    a.emplace(first.path());
+    discover_instances();
+    auto future = request(APPLY, 1, 2);
+    future.set_issued_at_ms(future.issued_at_ms() + 20000);
+    EXPECT_EQ(call(future).status(), EXPIRED);
+    auto old = request(APPLY, 1, 2);
+    old.set_issued_at_ms(old.issued_at_ms() - 86400000);
+    EXPECT_EQ(call(old).status(), EXPIRED);
+    ASSERT_EQ(call(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    ASSERT_EQ(call(request(APPLY, 1, 2), "friend-b").status(), REQUEST_PENDING);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(inbox.status(), OK);
+    ASSERT_EQ(inbox.entries_size(), 1);
+    const auto& item = inbox.entries(0);
+    EXPECT_EQ(item.expires_at_ms() - item.since_ms(), 60000);
+    const auto& db = player_data();
+    EXPECT_EQ(db.eval(database, R"(print(db.friend_mutations.countDocuments(
+        {expires_at: {$gt: new Date(Date.now() + 129600000)}})))"), "1");
+    ASSERT_EQ(db.eval(database, R"(print(db.friend_lists.updateOne(
+        {"_id.id": NumberLong('12'), "requests.id": NumberLong('11')},
+        {$set: {"requests.$.since": NumberLong(String(Date.now() - 61000))}}).modifiedCount))"), "1");
+    const auto expired = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(expired.status(), OK);
+    EXPECT_EQ(expired.entries_size(), 0);
+    EXPECT_EQ(call(request(ACCEPT, 2, 1), "friend-b").status(), REQUEST_NOT_FOUND);
 }
 
 TEST_F(FriendJourneyTest, ChecksRealmIdentityOwnershipAndMutationBinding) {

@@ -1,6 +1,7 @@
 #include "friend_store.hpp"
 #include "realmmesh/game/common/player_data_config.hpp"
 #include "realmmesh/game/common/player_data_mongo_uri.hpp"
+#include "realmmesh/game/friend/friend_config.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -8,12 +9,14 @@
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/basic/kvp.hpp>
 #include <bsoncxx/validate.hpp>
+#include <limits>
 #include <map>
 #include <mongocxx/client_session.hpp>
 #include <mongocxx/exception/operation_exception.hpp>
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/transaction.hpp>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 
 namespace realm::game::friends {
@@ -26,8 +29,12 @@ using bsoncxx::builder::basic::make_document;
 using common::friend_result;
 using Session = mongocxx::client_session;
 using Key = std::pair<std::uint32_t, std::uint64_t>;
-using Entries = std::map<Key, std::int64_t>;
-constexpr auto request_lifetime = duration_cast<milliseconds>(days{7}).count();
+struct EntryTime {
+    std::int64_t since;
+    std::int64_t lifetime_ms{};
+};
+using Entries = std::map<Key, EntryTime>;
+constexpr auto default_lifetime = duration_cast<milliseconds>(days{7}).count();
 constexpr auto replay_window = duration_cast<milliseconds>(days{1}).count();
 
 std::int64_t now_ms() {
@@ -41,7 +48,8 @@ Key key(const Character& character) {
 
 bool listing(Operation op) { return op == LIST_FRIENDS || op == LIST_REQUESTS; }
 
-Status validate(const FriendRequest& request, std::int64_t now) {
+Status validate(
+    const FriendRequest& request, std::int64_t now, const FriendConfig& settings) {
     if (request.deadline_ms() <= now) return UNAVAILABLE;
     if (!Operation_IsValid(request.operation()) ||
         request.operation() == OPERATION_UNSPECIFIED || !request.account_id() ||
@@ -57,7 +65,7 @@ Status validate(const FriendRequest& request, std::int64_t now) {
         request.mutation_id().size() != 16)
         return INVALID;
     if (request.issued_at_ms() <= now - replay_window ||
-        request.issued_at_ms() > now + 30000)
+        request.issued_at_ms() > now + settings.future_tolerance.count())
         return EXPIRED;
     return OK;
 }
@@ -80,16 +88,25 @@ struct Lists {
     Entries requests;
 };
 
-Entries read_entries(bsoncxx::array::view array_view, std::int64_t after) {
+Entries read_entries(
+    bsoncxx::array::view array_view, std::optional<std::int64_t> request_now) {
     Entries entries;
     for (auto item : array_view) {
         auto view = item.get_document().view();
         const auto since = view["since"].get_int64().value;
-        if (since > after)
-            entries.emplace(
-                Key{static_cast<std::uint32_t>(view["realm"].get_int64().value),
-                    std::bit_cast<std::uint64_t>(view["id"].get_int64().value)},
-                since);
+        EntryTime time{since};
+        if (request_now) {
+            const auto lifetime = view["lifetime_ms"];
+            time.lifetime_ms = lifetime ? lifetime.get_int64().value : default_lifetime;
+            if (time.lifetime_ms <= 0 || time.lifetime_ms > default_lifetime ||
+                since > std::numeric_limits<std::int64_t>::max() - time.lifetime_ms)
+                throw std::runtime_error("invalid stored friend request lifetime");
+            if (since + time.lifetime_ms <= *request_now) continue;
+        }
+        entries.emplace(
+            Key{static_cast<std::uint32_t>(view["realm"].get_int64().value),
+                std::bit_cast<std::uint64_t>(view["id"].get_int64().value)},
+            time);
     }
     return entries;
 }
@@ -101,19 +118,20 @@ Lists load(
     if (!row) return {};
     auto view = row->view();
     return {
-        read_entries(view["friends"].get_array().value, 0),
-        read_entries(
-            view["requests"].get_array().value, now - request_lifetime)};
+        read_entries(view["friends"].get_array().value, std::nullopt),
+        read_entries(view["requests"].get_array().value, now)};
 }
 
 auto pack_entries(const Entries& entries) {
     array result;
-    for (const auto& [character, since] : entries) {
+    for (const auto& [character, time] : entries) {
         auto row = owner_key(character);
         bsoncxx::builder::basic::document entry;
         entry.append(
             bsoncxx::builder::basic::concatenate(row.view()),
-            kvp("since", since));
+            kvp("since", time.since));
+        if (time.lifetime_ms && time.lifetime_ms != default_lifetime)
+            entry.append(kvp("lifetime_ms", time.lifetime_ms));
         result.append(entry.view());
     }
     return result.extract();
@@ -159,7 +177,7 @@ FriendReply describe(
     FriendReply reply = friend_result(OK);
     if (entries.empty()) return reply;
     array ids;
-    for (const auto& [character, since] : entries)
+    for (const auto& [character, time] : entries)
         ids.append(std::bit_cast<std::int64_t>(character.second));
     bsoncxx::validator validator;
     validator.check_utf8(true);
@@ -172,7 +190,7 @@ FriendReply describe(
         const Key character{
             static_cast<std::uint32_t>(profile["realm_id"].get_int64().value),
             std::bit_cast<std::uint64_t>(profile["_id"].get_int64().value)};
-        const auto since = entries.at(character);
+        const auto time = entries.at(character);
         auto* entry = reply.add_entries();
         entry->mutable_character()->set_realm_id(character.first);
         entry->mutable_character()->set_character_id(character.second);
@@ -181,8 +199,8 @@ FriendReply describe(
             !bsoncxx::validate(profile.data(), profile.length(), validator))
             return friend_result(UNAVAILABLE);
         entry->set_name(std::string(name));
-        entry->set_since_ms(since);
-        if (pending) entry->set_expires_at_ms(since + request_lifetime);
+        entry->set_since_ms(time.since);
+        if (pending) entry->set_expires_at_ms(time.since + time.lifetime_ms);
     }
     if (static_cast<std::size_t>(reply.entries_size()) != entries.size() ||
         reply.ByteSizeLong() + 32 > common::friend_frame_max)
@@ -205,8 +223,7 @@ Status change(
     Lists& own,
     Lists& other,
     std::int64_t now,
-    std::size_t max_friends,
-    std::size_t max_requests) {
+    const FriendConfig& settings) {
     if (op == REMOVE) {
         own.friends.erase(target);
         other.friends.erase(actor);
@@ -220,15 +237,15 @@ Status change(
     if (!own.requests.contains(target)) {
         if (op == ACCEPT) return REQUEST_NOT_FOUND;
         if (other.requests.contains(actor)) return REQUEST_PENDING;
-        if (other.requests.size() >= max_requests) return LIST_FULL;
-        other.requests.emplace(actor, now);
+        if (other.requests.size() >= settings.max_requests) return LIST_FULL;
+        other.requests.emplace(actor, EntryTime{now, settings.request_lifetime.count()});
         return REQUEST_PENDING;
     }
-    if (own.friends.size() >= max_friends ||
-        other.friends.size() >= max_friends)
+    if (own.friends.size() >= settings.max_friends ||
+        other.friends.size() >= settings.max_friends)
         return LIST_FULL;
-    own.friends.emplace(target, now);
-    other.friends.emplace(actor, now);
+    own.friends.emplace(target, EntryTime{now});
+    other.friends.emplace(actor, EntryTime{now});
     own.requests.erase(target);
     other.requests.erase(actor);
     return FRIEND_ADDED;
@@ -239,8 +256,7 @@ FriendReply transact(
     Session& session,
     const FriendRequest& request,
     std::int64_t now,
-    std::size_t max_friends,
-    std::size_t max_requests) {
+    const FriendConfig& settings) {
     const auto actor = key(request.actor());
     const auto target = key(request.target());
     if (!character_exists(db, session, actor, request.account_id()))
@@ -270,14 +286,7 @@ FriendReply transact(
     if (character_exists(db, session, target)) {
         auto other = load(db, session, target, now);
         status = change(
-            request.operation(),
-            actor,
-            target,
-            own,
-            other,
-            now,
-            max_friends,
-            max_requests);
+            request.operation(), actor, target, own, other, now, settings);
         save(db, session, actor, own);
         save(db, session, target, other);
     }
@@ -289,21 +298,17 @@ FriendReply transact(
             kvp("status", static_cast<int>(status)),
             kvp("expires_at",
                 bsoncxx::types::b_date{milliseconds{
-                    std::max(now, request.issued_at_ms()) + replay_window}})));
+                    std::max(now, request.issued_at_ms()) +
+                    settings.idempotency_lifetime.count()}})));
     return friend_result(status);
 }
 }
 
-FriendStore::FriendStore(
-    const common::PlayerDataConfig& config,
-    std::size_t max_friends,
-    std::size_t max_requests)
+FriendStore::FriendStore(const common::PlayerDataConfig& config)
     : pool_(
           mongocxx::uri{
               common::player_data_mongo_uri(config.uri, config.options)}),
       database_(config.database),
-      max_friends_(max_friends),
-      max_requests_(max_requests),
       write_timeout_(config.options.socket_timeout) {
     auto client = pool_.acquire();
     auto db = (*client)[database_];
@@ -315,11 +320,13 @@ FriendStore::FriendStore(
         make_document(kvp("expires_at", 1)), ttl);
 }
 
-FriendReply FriendStore::handle(const FriendRequest& request) {
+FriendReply FriendStore::handle(
+    const FriendRequest& request,
+    const FriendConfig& settings) {
     const auto deadline = request.deadline_ms();
     for (int attempt = 0; attempt < 5; ++attempt) {
         const auto now = now_ms();
-        auto status = validate(request, now);
+        auto status = validate(request, now, settings);
         if (status != OK) return friend_result(status);
         try {
             auto connection = pool_.try_acquire();
@@ -339,8 +346,7 @@ FriendReply FriendStore::handle(const FriendRequest& request) {
             options.max_commit_time_ms(milliseconds{deadline - now});
             session.start_transaction(options);
             auto db = (*client)[database_];
-            auto reply = transact(
-                db, session, request, now, max_friends_, max_requests_);
+            auto reply = transact(db, session, request, now, settings);
             if (now_ms() >= deadline) break;
             session.commit_transaction();
             return reply;

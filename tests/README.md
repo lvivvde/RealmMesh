@@ -278,9 +278,9 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 
 ## 好友服务
 
-运行 `ctest --preset dev -j1 -R '^Friend(Journey|FaultJourney|Protocol)Test' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
+运行 `ctest --preset dev -j1 -R '^(Friend(Journey|FaultJourney|Protocol)Test|ConfigsLoadSmokeTest[.]Friend)' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
 
-`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
 
 运行 `ctest --preset dev -R StalledHandshakeLeavesTimeForAnotherInstance --output-on-failure` 可单独复查握手超时。用例暂停已注册的好友进程 A，保留 TCP 监听。只允许 A 时，握手超时且修改尚未发出。允许 A 和 B 时，同一请求能在总截止时间内经 B 完成，恢复 A 后能读回申请。
 
