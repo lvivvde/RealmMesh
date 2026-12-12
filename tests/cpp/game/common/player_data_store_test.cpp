@@ -1044,7 +1044,7 @@ TEST(PlayerDataTransactionTest, CharacterIdCollisionsShareTheOriginalBudget) {
         test_support::MongodProcess::TestCommands::Enabled);
     MongoPlayerDataStore store(
         mongod.uri(), test_support::MongodProcess::fresh_database(),
-        {.transaction_timeout = 425ms});
+        {.transaction_timeout = 425ms, .bootstrap_accounts_file = std::nullopt});
     store.provision_account({.account_id = 42, .account_name = "player",
                              .credential = "secret", .whitelisted = true});
     const auto before = mongod.eval("admin", R"js(
