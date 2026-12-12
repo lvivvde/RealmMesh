@@ -1,11 +1,14 @@
 #include "journey_fixture.hpp"
 #include "realmmesh/network/tcp/tcp_listener.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <future>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 namespace realm::game::realm {
 namespace {
@@ -72,40 +75,292 @@ protected:
         const auto config = realm_root_.path() / "common" / "player_data.lua";
         rewrite(config, "transaction_timeout_ms = 5000", "transaction_timeout_ms = 250");
         const auto realm = realm_root_.path() / "services" / "realm.lua";
-        rewrite(realm, "create_timeout_ms = 6000", "create_timeout_ms = 500");
-        rewrite(realm, "create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = 100");
+        rewrite(realm, "data_request_timeout_ms = 6000", "data_request_timeout_ms = 500");
+        rewrite(realm, "data_cleanup_reserve_ms = 1000", "data_cleanup_reserve_ms = 100");
     }
+    void inject(const std::string& data, std::string mode = "'alwaysOn'") {
+        fault_count_ = std::stoi(fault_mongo_.eval("admin",
+            "const r = db.runCommand({configureFailPoint:'failCommand', mode:" +
+            mode + ", data:" + data + "}); if (!r.ok) throw new Error(JSON.stringify(r));"
+            "print(Number(r.count));"));
+    }
+    void clear_fault(int minimum = 1) {
+        static_cast<void>(fault_mongo_.eval("admin",
+            "const r = db.runCommand({configureFailPoint:'failCommand', mode:'off'});"
+            "if (!r.ok || Number(r.count) < " + std::to_string(fault_count_ + minimum) +
+            ") throw new Error(JSON.stringify(r));"));
+    }
+    template <typename Call>
+    void expect_deadline(std::string_view step, Call&& call,
+                         std::chrono::milliseconds limit = 750ms) {
+        const auto started = client::Clock::now();
+        const auto reply = call(started + std::max(3000ms, limit * 2));
+        const auto elapsed = client::Clock::now() - started;
+        expect_rejected(reply, common::edge_error_realm_data_unavailable, step);
+        EXPECT_LT(elapsed, limit) << step;
+        EXPECT_EQ(child_processes(realm_->pid()), 0U) << step;
+        RecordProperty(std::string(step) + "_elapsed_us",
+            std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+    }
+    void check_commit_failure(std::chrono::milliseconds limit) {
+        auto session = login();
+        ASSERT_NE(session, nullptr);
+        inject(R"js({failCommands:['commitTransaction'],writeConcernError:{
+            code:64,codeName:'WriteConcernFailed',errmsg:'injected commit acknowledgement failure'
+        }})js");
+        expect_deadline("commit", [&](auto deadline) {
+            return session->create_character("Hero", deadline);
+        }, limit);
+        clear_fault(2);
+        const auto roster = session->list_characters(soon());
+        ASSERT_TRUE(roster.ok());
+        ASSERT_EQ(roster.value.characters.size(), 1U);
+        EXPECT_EQ(roster.value.characters.front().name, "Hero");
+        EXPECT_TRUE(session->select_character(
+            roster.value.characters.front().character_id, soon()).ok());
+        EXPECT_TRUE(session->heartbeat(soon()));
+    }
+
+    int fault_count_{0};
     test_support::MongodProcess fault_mongo_{
         test_support::MongodProcess::TestCommands::Enabled};
 };
 
-TEST_F(RealmTransactionFailureTest, CommitFailureReturns3010AndRecoversByName) {
+class RealmColdConnectionTest : public RealmTransactionFailureTest {
+protected:
+    void prepare_services(const std::string& database) override {
+        RealmTransactionFailureTest::prepare_services(database);
+        static_cast<void>(fault_mongo_.eval(database,
+            "db.createUser({user:'realm_worker',pwd:'fixture',roles:['readWrite']})"));
+        auto uri = fault_mongo_.uri();
+        uri.insert(std::string("mongodb://").size(), "realm_worker:fixture@");
+        rewrite(realm_root_.path() / "common" / "player_data.lua",
+                fault_mongo_.uri(), uri + "&authSource=" + database);
+    }
+};
+
+TEST_F(RealmColdConnectionTest, SelectionAndAuthenticationShareTheColdConnectionBudget) {
     auto session = login();
     ASSERT_NE(session, nullptr);
-    static_cast<void>(fault_mongo_.eval("admin", R"js(
-const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'alwaysOn', data: {
-  failCommands: ['commitTransaction'], writeConcernError: {
-    code: 64, codeName: 'WriteConcernFailed', errmsg: 'injected commit acknowledgement failure'
-  }
-}});
-if (!r.ok) throw new Error(JSON.stringify(r));
-)js"));
-    const auto started = client::Clock::now();
-    const auto reply = session->create_character("Hero", started + 3s);
-    // 先解除故障；即使旧实现耗尽客户端截止，服务进程也能退出并回收。
-    static_cast<void>(fault_mongo_.eval("admin", R"js(
-const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
-if (!r.ok) throw new Error(JSON.stringify(r));
-)js"));
-    expect_rejected(reply, common::edge_error_realm_data_unavailable, "commit timeout");
-    // 3010 不代表回滚：按名字找回已提交角色，不以新身份重做。
+    const auto list = [&](auto deadline) { return session->list_characters(deadline); };
+    ASSERT_TRUE(list(soon()).ok());
+    fault_mongo_.pause();
+    expect_deadline("cold_connection", list);
+    fault_mongo_.resume();
+    ASSERT_TRUE(retry_unavailable(list).ok());
+    inject("{failCommands:['saslStart','saslContinue'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("authentication", list);
+    clear_fault();
+    EXPECT_TRUE(list(soon()).ok());
+    EXPECT_TRUE(session->heartbeat(soon()));
+}
+
+class RealmWorkerSaturationTest : public RealmTransactionFailureTest {
+protected:
+    void prepare_services(const std::string& database) override {
+        RealmTransactionFailureTest::prepare_services(database);
+        common::MongoPlayerDataStore store(fault_mongo_.uri(), database);
+        store.provision_account({.account_id = 7002, .account_name = "second",
+            .credential = "second-secret", .whitelisted = true});
+        const auto realm = realm_root_.path() / "services" / "realm.lua";
+        rewrite(realm, "data_request_timeout_ms = 500", "data_request_timeout_ms = 1200");
+        rewrite(realm, "data_cleanup_reserve_ms = 100", "data_cleanup_reserve_ms = 200");
+        rewrite(realm, "data_workers = 4", "data_workers = 2");
+        rewrite(realm, "data_capacity = 256", "data_capacity = 2");
+        rewrite(realm_root_.path() / "common" / "player_data.lua",
+                fault_mongo_.uri(), fault_mongo_.uri() + "&maxPoolSize=1");
+    }
+};
+
+TEST_F(RealmWorkerSaturationTest, ReapsEveryBlockedClientAndRefillsAllWorkers) {
+    auto first = login();
+    auto second = login("second", "second-secret");
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_EQ(child_processes(realm_->pid()), 0U);
+    for (const auto round : {1, 2, 3}) {
+        SCOPED_TRACE(round);
+        const bool recover = round == 3;
+        if (recover)
+            inject("{failCommands:['find'],blockConnection:true,blockTimeMS:250}", "{times:2}");
+        else
+            inject("{failCommands:['find'],blockConnection:true,blockTimeMS:2500}");
+        std::promise<void> start;
+        const auto ready = start.get_future().share();
+        const auto run = [&](client::RealmSession& session) {
+            ready.wait();
+            auto reply = session.list_characters(client::Clock::now() + 4s);
+            return std::pair{std::move(reply), client::Clock::now()};
+        };
+        auto a = std::async(std::launch::async, run, std::ref(*first));
+        auto b = std::async(std::launch::async, run, std::ref(*second));
+        const auto started = client::Clock::now();
+        start.set_value();
+        const auto observed = [&](std::size_t count) {
+            while (client::Clock::now() < started + 1500ms) {
+                if (child_processes(realm_->pid()) == count) return true;
+                std::this_thread::sleep_for(10ms);
+            }
+            return false;
+        };
+        EXPECT_TRUE(observed(2));
+        EXPECT_TRUE(observed(0));
+        const auto released = client::Clock::now();
+        const auto first_result = a.get();
+        const auto second_result = b.get();
+        EXPECT_EQ(child_processes(realm_->pid()), 0U);
+        clear_fault(2);
+        EXPECT_LT(released - started, 1450ms);
+        const auto key = "round_" + std::to_string(round);
+        RecordProperty(key + "_reaped_us", std::chrono::duration_cast<std::chrono::microseconds>(
+            released - started).count());
+        RecordProperty(key + "_observed_us", std::chrono::duration_cast<std::chrono::microseconds>(
+            std::max(first_result.second, second_result.second) - started).count());
+        for (const auto* result : {&first_result, &second_result}) {
+            EXPECT_LT(result->second - started, 1450ms);
+            if (recover) EXPECT_TRUE(result->first.ok());
+            else expect_rejected(result->first, common::edge_error_realm_data_unavailable, "saturation");
+        }
+    }
+    EXPECT_TRUE(first->heartbeat(soon()));
+    EXPECT_TRUE(second->heartbeat(soon()));
+}
+
+TEST_F(RealmTransactionFailureTest, CommitFailureReturns3010AndRecoversByName) {
+    check_commit_failure(750ms);
+}
+
+class RealmDefaultDeadlineTest : public RealmTransactionFailureTest {
+protected:
+    void prepare_services(const std::string&) override {}
+};
+
+TEST_F(RealmDefaultDeadlineTest, PersistentCommitFailureReturns3010WithinSixSeconds) {
+    check_commit_failure(6s);
+}
+
+TEST_F(RealmTransactionFailureTest, LostAcknowledgementsKeepSelectionRetryableAndTrainingIdempotent) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    const auto created = session->create_character("Ranger", soon());
+    ASSERT_TRUE(created.ok());
+    const auto hero = created.value.character_id;
+    const auto fail_writes = [&] {
+        inject(R"js({failCommands:['update','findAndModify'],writeConcernError:{
+            code:64,codeName:'WriteConcernFailed',errmsg:'injected write acknowledgement failure'
+        }})js");
+    };
+    fail_writes();
+    expect_deadline("selection_ack", [&](auto deadline) {
+        return session->select_character(hero, deadline);
+    });
+    clear_fault();
+    const auto roster = session->list_characters(soon());
+    ASSERT_TRUE(roster.ok());
+    EXPECT_EQ(roster.value.last_selected_character_id, hero);
+    ASSERT_TRUE(session->select_character(hero, soon()).ok());
+    fail_writes();
+    expect_deadline("training_ack", [&](auto deadline) { return session->train(1, deadline); });
+    clear_fault();
+    const auto replay = session->train(1, soon());
+    ASSERT_TRUE(replay.ok());
+    EXPECT_TRUE(replay.value.replayed);
+    EXPECT_EQ(replay.value.training_tokens, 1U);
+    EXPECT_EQ(replay.value.seq, 1U);
+    EXPECT_EQ(replay.value.exp, 10U);
+    const auto next = session->train(2, soon());
+    ASSERT_TRUE(next.ok());
+    EXPECT_FALSE(next.value.replayed);
+    EXPECT_EQ(next.value.training_tokens, 2U);
+    EXPECT_EQ(next.value.exp, 20U);
+}
+
+TEST_F(RealmTransactionFailureTest, BlockedAbortReleasesTheWorkerBeforePublishingFailure) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    const auto created = session->create_character("Hero", soon());
+    ASSERT_TRUE(created.ok());
+    inject("{failCommands:['abortTransaction'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("abort", [&](auto deadline) {
+        return session->create_character("Hero", deadline);
+    });
+    clear_fault();
     const auto roster = session->list_characters(soon());
     ASSERT_TRUE(roster.ok());
     ASSERT_EQ(roster.value.characters.size(), 1U);
-    EXPECT_EQ(roster.value.characters.front().name, "Hero");
-    EXPECT_TRUE(session->select_character(
-        roster.value.characters.front().character_id, soon()).ok());
+    EXPECT_EQ(roster.value.characters.front().character_id, created.value.character_id);
+    expect_rejected(session->create_character("Hero", soon()), 3005, "same name");
+}
+
+TEST_F(RealmTransactionFailureTest, ShortReadsCannotRestartTheSelectionDeadline) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    const auto hero = session->create_character("Hero", soon());
+    ASSERT_TRUE(hero.ok());
+    inject("{failCommands:['find'],blockConnection:true,blockTimeMS:225}");
+    expect_deadline("cumulative", [&](auto deadline) {
+        return session->select_character(hero.value.character_id, deadline);
+    });
+    clear_fault(2);
+    const auto roster = session->list_characters(soon());
+    ASSERT_TRUE(roster.ok());
+    EXPECT_EQ(roster.value.last_selected_character_id, 0U);
+    EXPECT_TRUE(session->select_character(hero.value.character_id, soon()).ok());
+}
+
+TEST_F(RealmTransactionFailureTest, RosterDoesNotRequireSchemaWritesAfterStartup) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    const auto hero = session->create_character("Ranger", soon());
+    ASSERT_TRUE(hero.ok());
+    inject("{failCommands:['createIndexes','findAndModify'],errorCode:13}");
+    const auto roster = session->list_characters(soon());
+    clear_fault(0);
+    ASSERT_TRUE(roster.ok());
+    ASSERT_EQ(roster.value.characters.size(), 1U);
+    EXPECT_EQ(roster.value.characters.front().character_id, hero.value.character_id);
+}
+
+TEST_F(RealmTransactionFailureTest, BlockedCharacterWritesShareOneRequestDeadline) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    const auto created = session->create_character("Ranger", soon());
+    ASSERT_TRUE(created.ok());
+    const auto hero = created.value.character_id;
+    const auto selection = [&](auto deadline) { return session->select_character(hero, deadline); };
+    inject("{failCommands:['update'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("selection", selection);
+    clear_fault();
+    ASSERT_TRUE(session->list_characters(soon()).ok());
+    ASSERT_TRUE(selection(soon()).ok());
+
+    inject("{failCommands:['findAndModify'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("training", [&](auto deadline) { return session->train(1, deadline); });
+    clear_fault();
+    const auto trained = session->train(1, soon());
+    ASSERT_TRUE(trained.ok());
+    EXPECT_EQ(trained.value.exp, 10U);
+    EXPECT_EQ(trained.value.training_tokens, 1U);
+
+    inject("{failCommands:['findAndModify'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("equipment", [&](auto deadline) {
+        return session->set_training_token_equipped(true, deadline);
+    });
+    clear_fault();
+    const auto equipped = session->set_training_token_equipped(true, soon());
+    ASSERT_TRUE(equipped.ok());
+    EXPECT_TRUE(equipped.value.training_token_equipped);
+    EXPECT_EQ(equipped.value.training_tokens, 1U);
     EXPECT_TRUE(session->heartbeat(soon()));
+}
+
+TEST_F(RealmTransactionFailureTest, BlockedRosterReturns3010AndReleasesWorker) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    inject("{failCommands:['find'],blockConnection:true,blockTimeMS:1500}", "{skip:1}");
+    expect_deadline("roster", [&](auto deadline) { return session->list_characters(deadline); });
+    clear_fault();
+    EXPECT_TRUE(session->list_characters(soon()).ok());
 }
 
 TEST_F(RealmTransactionFailureTest, InFlightOperationHonorsRequestDeadline) {
@@ -115,24 +370,11 @@ TEST_F(RealmTransactionFailureTest, InFlightOperationHonorsRequestDeadline) {
 const r = db.runCommand({setParameter: 1, transactionLifetimeLimitSeconds: 1});
 if (!r.ok) throw new Error(JSON.stringify(r));
 )js"));
-    static_cast<void>(fault_mongo_.eval("admin", R"js(
-const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'alwaysOn', data: {
-  failCommands: ['findAndModify'], blockConnection: true, blockTimeMS: 1500
-}});
-if (!r.ok) throw new Error(JSON.stringify(r));
-)js"));
-    const auto started = client::Clock::now();
-    const auto reply = session->create_character("DeadlineHero", started + 3s);
-    const auto elapsed = client::Clock::now() - started;
-    static_cast<void>(fault_mongo_.eval("admin", R"js(
-const entered = db.runCommand({waitForFailPoint: 'failCommand', timesEntered: 1, maxTimeMS: 1000});
-const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
-if (!entered.ok) throw new Error(JSON.stringify(entered));
-if (!r.ok) throw new Error(JSON.stringify(r));
-)js"));
-    expect_rejected(reply, common::edge_error_realm_data_unavailable, "in-flight deadline");
-    EXPECT_LT(elapsed, 750ms);
-    EXPECT_EQ(child_processes(realm_->pid()), 0U);
+    inject("{failCommands:['findAndModify'],blockConnection:true,blockTimeMS:1500}");
+    expect_deadline("deadline", [&](auto deadline) {
+        return session->create_character("DeadlineHero", deadline);
+    });
+    clear_fault();
     const auto roster = session->list_characters(soon());
     ASSERT_TRUE(roster.ok());
     EXPECT_TRUE(roster.value.characters.empty());
@@ -146,8 +388,6 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     ASSERT_EQ(final_roster.value.characters.size(), 1U);
     EXPECT_EQ(final_roster.value.characters.front().name, "DeadlineHero");
     EXPECT_EQ(final_roster.value.characters.front().character_id, recovered.value.character_id);
-    RecordProperty("deadline_elapsed_us",
-        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
     EXPECT_EQ(child_processes(realm_->pid()), 0U);
 }
 

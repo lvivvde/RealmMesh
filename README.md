@@ -83,6 +83,7 @@ flowchart LR
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
+| [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |
 | 身份 Token 回放守卫收敛（#63）、客户端真实兑换口（#64） | 已实现 |
@@ -97,7 +98,7 @@ flowchart LR
 | MongoDB 测试夹具初始化与 CTest 运行内复用（#119） | 真实副本集按 CTest 运行复用、每例数据库隔离；完整同合集中位缩短 Mac 11.59% / Lima 10.38%，两平台同期 R0 × 1.05 上限通过；保留全部守卫、截止时间与回退，采用已确认的双重收束口径，见[报告](docs/research/build-mongodb-ctest-fixture-119.md) |
 | 开发 Supervisor 停止信号与进程回收（#143/#129） | 已修复解析竞态及 wait 再次中断后的提前清理；逆序停止与真实进程回收证据见[诊断记录](docs/research/dev-services-signal-stop.md) |
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
-| Realm 建角请求截止 | 独立数据库工作进程、有界队列与退出回收；默认总预算 6 秒（含 1 秒回收预留）；其他数据操作尚未覆盖。[设计与范围](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
+| Realm 角色数据请求截止（#186） | 已覆盖角色列表、建角、选角、训练、送信、换装与补给兑换。默认 6 秒总预算内预留 1 秒回收工作进程。超时回 `3010`，写入结果可按原业务身份确认。[范围与故障验收](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
 | Friend Service | 支持跨 Realm 离线申请、拒绝后重新申请、同意、交叉申请自动同意和双向删除。可查询好友申请队列、好友名单和自己的好友黑名单。拉黑同时解除好友并清理双方申请，解除后须重新申请。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
@@ -496,6 +497,8 @@ UDP 与 TCP 端口空间）。
 
 调用服务在工作线程共用 [FriendClient](game/common/include/realmmesh/game/common/friend_client.hpp)，传入持续维护订阅的 Service Registry、服务 CA、调用方证书链和私钥。`FriendClientOptions::server_identities` 逐项配置实例编号与服务端证书的精确 DNS SAN，例如将 `friend-dev-01` 映射到 `friend-dev-01.friend.service`。先在调用方登记新实例的身份，再启动新实例。etcd 只提供地址。调用方须先停止使用客户端、调用 `stop()`，再销毁注册表。故障时按[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)处理未知结果。[多实例验证](tests/README.md#好友服务)
 
+同名重启前，须成功查询 etcd 并确认旧实例已注销或租约已过期。查询失败时继续等待。新进程可更换端口，调用方仍按该实例编号核对证书。若更换了证书上的 DNS SAN，须同步更新调用方的允许列表。短暂失去所有获准实例时，保留待确认修改的原编号和签发时间，待新快照到达后再确认。
+
 启用好友黑名单前，先将调用端升级到能识别 `BLOCKED` 的版本，排空并停用全部旧好友服务实例，再由新实例接收拉黑请求。`friend.max_blocklist` 默认 200，允许 1 至 256。首次拉黑会升级该角色的名单格式，即使解除全部拉黑，旧实例也无法读取。回滚前须检查[存储兼容性](docs/architecture.md#friend-service)。
 
 ## 配置
@@ -567,8 +570,10 @@ ctest --preset dev -L '^lua$' # 只筛 Lua 用例（标签筛选是正则，要�
 压测工具 `realm_mesh_loadgen`（#48）以真实服务回环驱动机器人，按阶段
 （`--phase verify|tickets|poll|gateway|gateway_soak|full`，旧 `all` 是
 `gateway_soak` 的 CLI 别名）与内置档（`--profile soak|m2`）跑定向压测。
-所有目标与应用客户端共用 `game/client` 的 Login Chain；工具层只负责配置转换、
-既有五相位指标和报告汇总，不保留独立登录状态机，也不进入服务拓扑。测试证书和私钥
+所有目标与应用客户端共用 `game/client` 的 Login Chain。工具按验证、取号、轮询、
+网关准入、Handoff、Realm 入场和心跳分别汇总指标。`full` 可使用
+[连续账号区间、Realm Session 保持和分片 JSON 报告](tools/loadgen/README.md)
+做本地回环验证。测试证书和私钥
 只生成在 `build/` 中。push / PR 时 GitHub
 Actions 在 macOS 与 Linux 双平台跑全量 `ctest --preset dev`
 （`.github/workflows/ci.yml`；预设名集中在工作流的 `REALMMESH_CI_PRESET`，验收报告按

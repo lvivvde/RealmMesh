@@ -21,7 +21,10 @@ target_compile_features(realm_loadgen_core PUBLIC cxx_std_20)
 set_target_properties(realm_loadgen_core PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(realm_mesh_loadgen main.cpp)
-target_link_libraries(realm_mesh_loadgen PRIVATE realm_loadgen_core)
+target_link_libraries(realm_mesh_loadgen PRIVATE
+    realm_loadgen_core
+    nlohmann_json::nlohmann_json
+)
 target_compile_features(realm_mesh_loadgen PRIVATE cxx_std_20)
 set_target_properties(realm_mesh_loadgen PROPERTIES
     CXX_EXTENSIONS OFF

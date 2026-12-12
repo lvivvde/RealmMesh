@@ -45,7 +45,7 @@ _Avoid_: 心跳(续约的载体是租约,不是独立的心跳通道)
 _Avoid_: load balancer(它只暴露端点,选择策略在连接层)
 
 **Lease**:
-借用 etcd v3 的租约语义:注册随 TTL 存活,停止续约即过期摘除,不引入额外的心跳通道。
+借用 etcd v3 的租约语义:注册随 TTL 存活,停止续约即过期摘除,不引入额外的心跳通道。续约只能替换本实例持有的租约，失效后须在实例编号空闲时重新登记。
 _Avoid_: heartbeat、TTL(TTL 是租约的时长参数,不是租约本身)
 
 **Watch**:
@@ -135,15 +135,15 @@ _Avoid_: player(玩家是操作客户端的人)、user
 _Avoid_: player、avatar、role
 
 **Realm Session**:
-Realm 内一条已兑换 EnterRealm 票据的直连会话,绑定在一条 Edge Connection 上,以账号为主体:先处于选角,选中角色后进入游戏;同一账号在一个 Realm 同一时刻至多一条,新会话入场即顶替旧会话。
+Realm 内一条已兑换 EnterRealm 票据的直连会话,绑定在一条 Edge Connection 上,以账号为主体:先处于选角,选中角色后进入游戏;同一账号在一个 Realm 同一时刻至多一条,新会话入场即顶替旧会话。角色数据请求有从入队起计算的截止，旧会话的结果不能改变新会话。
 _Avoid_: Edge Session(网关侧概念)、Edge Connection(承载它的传输连接)、player session
 
 **Character Selection**(选角):
-Realm Session 入场后的初始阶段:列出、创建并选中本账号在该 Realm 的角色;选中后会话才接受游戏动作。
+Realm Session 入场后的初始阶段:列出、创建并选中本账号在该 Realm 的角色;选中后会话才接受游戏动作。选角写入确认丢失时，会话仍处于选角阶段，可重新选择原角色。
 _Avoid_: login(登录链已在入场时结束)、character screen(那是客户端界面)
 
 **Training**(训练):
-每次成功训练为当前角色增加经验和一枚训练徽记。客户端用递增的动作序号标识训练，Realm 确认时经验与徽记已一同保存。重放同一序号不会重复发奖，角色达到等级上限后训练会被拒绝。
+每次成功训练为当前角色增加经验和一枚训练徽记。客户端用递增的动作序号标识训练，Realm 确认时经验与徽记已一同保存。收到 `3010` 时仍用原序号重试，重放同一序号不会重复发奖。角色达到等级上限后训练会被拒绝。
 _Avoid_: action(泛指,须指明是训练)、tick、XP grind
 
 **Training Token**（训练徽记）

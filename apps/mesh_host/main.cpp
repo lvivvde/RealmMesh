@@ -1,5 +1,5 @@
 #include "realmmesh/mesh_host/service_modules.hpp"
-#include "realmmesh/game/common/isolated_character_creator.hpp"
+#include "realmmesh/game/common/isolated_character_data.hpp"
 #include "realmmesh/observability/logger.hpp"
 #include "realmmesh/scheduler/frame_scheduler.hpp"
 #include "realmmesh/service_host/mesh_host.hpp"

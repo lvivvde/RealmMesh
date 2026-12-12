@@ -89,3 +89,10 @@ add_test(NAME ChatAcceptanceReportTest.FailClosed
         "${PROJECT_SOURCE_DIR}")
 set_tests_properties(ChatAcceptanceReportTest.FailClosed PROPERTIES
     LABELS integration TIMEOUT 20)
+
+add_test(NAME M5PlanTest.FreezeAndReconcile
+    COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/scripts/m5_plan_test.py"
+        "${PROJECT_SOURCE_DIR}")
+set_tests_properties(M5PlanTest.FreezeAndReconcile PROPERTIES
+    LABELS integration TIMEOUT 60)

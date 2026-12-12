@@ -1,5 +1,4 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
-#include "realmmesh/game/common/isolated_character_creator.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
@@ -46,10 +45,11 @@ public:
     struct Sent {
         EdgeConnectionId session;
         std::vector<std::byte> payload;
+        std::chrono::steady_clock::time_point sent_at;
     };
 
     void send(EdgeConnectionId session, std::vector<std::byte> payload) override {
-        sent.push_back({session, std::move(payload)});
+        sent.push_back({session, std::move(payload), std::chrono::steady_clock::now()});
     }
     void close(EdgeConnectionId session) override { closed.insert(session.value); }
 
@@ -620,6 +620,57 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     EXPECT_EQ(for_session(first).size(), 3U);
 }
 
+TEST_F(RealmSessionsTest, AClosedSessionCannotPublishIntoANewSelection) {
+    RealmConfig config;
+    config.data_workers = 1;
+    auto& realm = sessions(config);
+    realm.enter(first, account);
+    store_.close_gate();
+    request(first, common::ListCharacters{}, 11);
+    realm.closed(first);
+    realm.enter(first, account);
+    request(first, common::ListCharacters{}, 12);
+    store_.open_gate();
+    const auto& roster = reply(first);
+    EXPECT_EQ(common::realm_request_id(roster), 12U);
+    EXPECT_TRUE(common::decode_character_list(roster));
+    EXPECT_EQ(for_session(first).size(), 1U);
+}
+
+TEST_F(RealmSessionsTest, CancellingExpiredTrainingUnblocksReplacementSelection) {
+    RealmConfig config;
+    config.data_workers = 1;
+    config.data_capacity = 2;
+    config.data_request_timeout = 150ms;
+    config.data_cleanup_reserve = 30ms;
+    auto& realm = sessions(config);
+    const auto character = enter_game(first);
+    const EdgeConnectionId busy{3};
+    realm.enter(busy, 43);
+    store_.pause_next_call();
+    request(busy, common::ListCharacters{}, 1);
+    if (!store_.wait_for_paused_call(2s)) {
+        store_.open_gate();
+        FAIL() << "roster request did not reach the store";
+    }
+    common::Train train;
+    train.set_seq(1);
+    request(first, train, 3);
+    realm.enter(second, account);
+    std::this_thread::sleep_for(config.data_request_timeout);
+    common::SelectCharacter select;
+    select.set_character_id(character);
+    request(second, select, 4);
+    realm.complete(64);
+    store_.open_gate();
+    const auto selected = common::decode_character_selected(reply(second));
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->training_seq(), 0U);
+    EXPECT_EQ(selected->character().training_tokens(), 0U);
+    EXPECT_EQ(for_session(first).size(), 3U);
+    EXPECT_EQ(for_session(second).size(), 1U);
+}
+
 TEST_F(RealmSessionsTest, ReplacementSelectWaitsForTrainingRewardAndSequence) {
     RealmConfig config;
     config.data_workers = 2;
@@ -816,19 +867,56 @@ return {
     EXPECT_EQ(store_.stored(id)->exp, 10U);
 }
 
+TEST_F(RealmSessionsTest, ANewArrivalReclaimsExpiredCapacityBeforeThrottle) {
+    RealmConfig config;
+    config.data_workers = 1;
+    config.data_capacity = 2;
+    config.max_pending_per_session = 1;
+    config.data_request_timeout = 150ms;
+    config.data_cleanup_reserve = 30ms;
+    auto& realm = sessions(config);
+    realm.enter(first, account);
+    realm.enter(second, 43);
+    store_.pause_next_call();
+    request(first, common::ListCharacters{}, 1);
+    if (!store_.wait_for_paused_call(2s)) {
+        store_.open_gate();
+        FAIL() << "roster request did not reach the store";
+    }
+    common::CreateCharacter create;
+    create.set_name("Expired");
+    const auto start = std::chrono::steady_clock::now();
+    request(second, create, 2);
+    std::this_thread::sleep_until(start + config.data_request_timeout);
+    request(second, common::ListCharacters{}, 3);
+    store_.open_gate();
+    const auto& expired = reply(second);
+    EXPECT_EQ(common::edge_request_id(expired), 2U);
+    EXPECT_EQ(error_code(expired), common::edge_error_realm_data_unavailable);
+    const auto sent_after = outbox_.sent.front().sent_at - start;
+    RecordProperty("queued_outbox_us",
+        std::chrono::duration_cast<std::chrono::microseconds>(sent_after).count());
+    EXPECT_LT(sent_after, 400ms);
+    const auto roster = common::decode_character_list(reply(second, 2));
+    ASSERT_TRUE(roster);
+    EXPECT_TRUE(roster->characters().empty());
+    EXPECT_EQ(for_session(second).size(), 2U);
+}
+
 TEST_F(RealmSessionsTest, ExpiredCreatesLeaveBothQueuesWithoutStartingDatabaseWork) {
     RealmConfig config;
     config.data_workers = 1;
-    config.create_timeout = 40ms;
-    config.create_cleanup_reserve = 10ms;
-    common::IsolatedCharacterCreator creator({}, 10ms);
-    sessions_.emplace(
-        store_, rule_, outbox_, config, nullptr, nullptr, nullptr, &creator);
-    auto& realm = *sessions_;
+    config.data_request_timeout = 40ms;
+    config.data_cleanup_reserve = 10ms;
+    auto& realm = sessions(config);
     realm.enter(first, account);
     realm.enter(second, 43);
-    store_.close_gate();
+    store_.pause_next_call();
     request(first, common::ListCharacters{}, 1);
+    if (!store_.wait_for_paused_call(2s)) {
+        store_.open_gate();
+        FAIL() << "roster request did not reach the store";
+    }
     common::CreateCharacter create;
     create.set_name("Expired");
     request(first, create, 2);

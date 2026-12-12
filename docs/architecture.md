@@ -49,6 +49,8 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 `FriendClient` 通过 Service Resolver 订阅 `friend`。etcd 的每个订阅同时只进行一次刷新，从发起查询到交付完这一批事件为止。初始快照也遵守这一顺序，避免注销事件先于加入事件送达，或迟到的查询把已移除的实例加回缓存。查询与回调都在注册表锁外执行。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。
 
+Service Registry 首次登记时通过 etcd 事务确认实例键不存在。续约时，事务先核对实例键仍绑定本进程持有的旧租约，再换上新租约。若旧租约已经失效，只能按首次登记的条件重新申请空位。同名实例已接管时，迟到的续约无法改变它的地址，旧进程退出也只撤销自己持有的租约。
+
 一次调用读取一份完整快照，从本地允许列表中选出通告了 `friend_internal` TLS/TCP 端点的实例。通告地址只接受数字 IPv4，避免同步域名解析占用请求时间。客户端按实例编号排序，轮换每次调用的起点，角色和 Realm 均可跨实例访问。后续调用使用加入、注销或租约过期后的新快照。
 
 调用在调用方的工作线程同步执行。每个客户端默认最多接受 16 个在途调用，`max_in_flight` 范围为 1 至 64，满额直接返回 `Busy`。客户端没有待执行队列或独立线程，每个在途调用同时最多持有一条连接。最多顺序尝试三个不同实例，每次将剩余时间按剩余尝试数均分，整体上限为 5 秒。`stop()` 关闭入口，中断拨号与读写等待，等在途调用退出后取消订阅。已发送的操作可能仍会提交，调用方按[未知结果处理约定](protocol.md#好友服务内部-rpc)确认。
@@ -280,7 +282,8 @@ Edge Connection 的唯一 primary transport 与阶段(pending/established);网�
 `game::realm::RealmSessions`(#93)。Realm Session 单向经历选角 → 游戏中两个阶段:
 选角阶段只受理角色列表、创建与选择,选定后进入游戏中,可训练，并在启用相应服务后执行场景或聊天指令；角色业务阶段不符回
 `3003`,会话保留。在线表按账号唯一,同账号新会话入场时,旧会话收到
-`RealmSessionDisplaced`(1409)后关闭,其在途写仍会落库、回包丢弃。旧连接已有训练、书信任务、换装或补给兑换进入工作线程时，新连接选中同一角色会等到写入完成，再从 MongoDB 读取经验、背包和任务进度。等待发生在该会话的请求队列里，其他账号和角色仍可选角。
+`RealmSessionDisplaced`(1409)后关闭，旧写可能已提交。Realm 丢弃旧结果，只有当前会话的在途任务编号匹配才结算。
+旧连接已提交训练、书信任务、换装或补给兑换到工作池时，新连接选中同一角色会等待旧任务结束或过期撤回，再从 MongoDB 读取经验、背包和任务进度。等待计入新请求的预算，其他账号和角色仍可选角。
 角色数据访问(`RealmCharacterStore`)在有界工作者上执行,不阻塞 Realm 帧,同一会话的
 请求按到达顺序逐个处理;工作者在途数或单会话未决数达上限回 `429` 加
 `retry_after_seconds`,数据源故障或训练规则运行时出错回 `3010`,会话都保留。训练规则是 Lua 脚本
@@ -315,33 +318,36 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 `player_data` 中的超时上限（选主 `server_selection_timeout_ms`、套接字 `socket_timeout_ms`、
 写关注等待 `write_concern_timeout_ms`，默认均为 2 秒；事务的 `maxCommitTimeMS` 与写关注等待
 取同一上限；写关注等待长于套接字超时的配置在构造时拒绝），即按数据源不可用失败。
-事务通过项目内的有界循环执行，不使用驱动固定 120 秒的 `with_transaction`：
-`transaction_timeout_ms`（默认 5000）为事务体与提交重试共享的单调时钟预算，在数据库操作之间检查，
-到期不再开始操作或重试。`TransientTransactionError` 可在预算内重跑事务体，
-`UnknownTransactionCommitResult` 只重试同一事务的提交；保留驱动提交时的 majority、unpin 与一次内部网络重试。
-这是操作间截止，不能中断已经发出的同步调用；实际返回还需等待该调用和必要的 abort 清理，
-它们受选主、套接字及驱动单次调用边界约束，不应把 5000 毫秒解释为整个 RPC 的硬截止。
-预算从开始事务计时，不涵盖取得连接、schema 初始化或 Lua 账号哈希准备。
-连接池等待另由 `pool_wait_timeout_ms`（默认 2000）映射到驱动原生 `waitQueueTimeoutMS`，
-耗尽即退出等待并按数据源不可用失败；所有存储入口共用此上限。URI 自带该参数会被拒绝，
-避免重复配置关闭等待上限。连接归还后后续请求可继续使用，不创建后台排队任务。
-池等待与事务预算是顺序发生的独立阶段，不能把任一参数当成整个请求的硬截止。
+事务用 `start_transaction` / `commit_transaction` 替代驱动固定 120 秒的 `with_transaction`。
+`MongoPlayerDataOptions::transaction_timeout` 对应 `transaction_timeout_ms`，默认 5000，
+从取得客户端后开始，以单调时钟检查操作间的剩余预算。建角撞号换编号、事务体重跑与提交重试共用这次截止。
+每次启动事务，`maxCommitTimeMS` 与写关注等待取原上限和剩余预算的较小值，不向驱动传零超时。
+首次出现 `UnknownTransactionCommitResult` 后，只允许重试同一笔提交。即使下一次返回
+`TransientTransactionError` 也不重跑事务体。出现未知结果之前，瞬态冲突仍可在预算内重跑事务。
+保留官方驱动的 majority、journal、unpin 和提交内部网络重试语义。
 
-Realm 建角另按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独立数据库工作进程。
-`realm.create_timeout_ms` 默认 6000（最大 60000），从请求进入 Session 队列开始计时；
-`create_cleanup_reserve_ms` 默认 1000，必须为正且小于总预算，预留在总预算内部。
-工作截止前完成 spawn/exec、IPC、MongoDB 初始化和建角；否则终止子进程并 wait 回收。
-只有完成进程回收才形成结果并释放工作者；结果交由下一可调度帧发出，不承诺网络送达或
-操作系统暂停期间的实时保证。队列中的过期建角直接撤回，不开始数据库工作。
-每次建角一个子进程，数量受 `data_workers` 约束，冷启动同样计入预算；不预热常驻池。
-专用模式 `realm_mesh --player-data-worker` 只读取继承的 fd 3，不监听服务端口，且不重新
-导入 Lua 账号。配置/URI 经私有 IPC 传入，不出现在 argv、回包或日志；其他继承 fd 在 exec
-时关闭。建角子进程不继承宿主环境变量。正常回复后直接退出，绕开池析构的网络清理；父端丢失时子进程监视线程直接退出。
-该监视线程只存在于专用子进程，不是在 Realm 内继续执行数据库任务的后台线程。
-列表、选角、训练、Scene 以及启动导入仍使用原有路径。
+`MongoPlayerDataOptions::pool_wait_timeout` 对应 `pool_wait_timeout_ms`，默认 2000，
+由驱动的 `waitQueueTimeoutMS` 约束借用客户端的等待。禁止 URI 另行覆盖选主、套接字和池等待上限。
+直接访问存储时，池等待和事务预算相互独立。同步在途调用、abort 和驱动析构仍可能占用时间。
+启动时的 schema 初始化、Lua 首次导入、登录链与 Scene 跨服务流程沿用各自预算。
 
-失败不证明回滚：Realm 沿用 `3010`，Scene 写沿用 `SceneWriteUncertain`；
-建角按原名字找回、训练按原序号重放、Scene 按原命令与版本回读确认。隔离测试副本集仅监听本机，手动开发使用下述启用 TLS 与认证的共享库。
+Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-isolated-character-creation.md)。
+角色列表、建角、选角、训练、送信、换装与补给兑换从进入 Realm Session 队列开始计时。
+`realm.data_request_timeout_ms` 默认 6000，`realm.data_cleanup_reserve_ms` 默认 1000。
+工作截止为受理时间加总预算再减回收预留。会话队列、工作队列、进程启动、IPC、冷连接、读写和重试均沿用该绝对截止。
+工作进程启动时按剩余工作时间收紧 `MongoPlayerDataOptions` 各阶段上限。数据库操作之间继续检查剩余时间。
+正在执行的驱动调用由父进程在工作截止时终止子进程并用 `waitpid` 回收。
+队列中的过期任务直接撤回，先回收容量再判定新请求是否限流。只有确认子进程已退出才返回工作结果，下一可调度帧发送回包。
+
+每次数据库请求启动一个 `realm_mesh --player-data-worker`，并发数由 `data_workers` 限制。
+工作进程通过继承的 fd 3 收发[一次私有请求](protocol.md#角色数据工作进程-ipc186)，不继承宿主环境变量及其他业务描述符。
+URI 不进入命令行、日志或回复。服务启动时初始化索引、迁移 schema 并按需导入 Lua 账号。
+工作进程只读校验副本集和 schema 版本。正常回复后直接退出，交由操作系统回收客户端，避免池析构的 `endSessions` 再次等待网络。
+父端消失、收到多余数据或工作时间耗尽时，子进程的监视线程也会终止本进程。
+
+本地资源回收不能证明远端已回滚。Realm 超时返回 `3010`，建角按原名字找回，选角仍可重选，
+训练按原序号重放。Scene 写沿用 `SceneWriteUncertain`，按原命令与版本回读。
+预算不承诺操作系统暂停、线程饥饿和网络送达时间。配置层级与验收见[请求截止规格](specs/player-data-request-deadline.md)。
 
 手动跨机器开发另提供共享临时库：服务器仅监听回环地址，启用 TLS 与数据库认证，
 开发机经 SSH 隧道连接单节点 `rs0`。`player_data.uri_environment` 在 C++ 解析边界
@@ -443,7 +449,7 @@ Realm 按角色保存训练徽记。在 MongoDB 的同一次条件更新中，�
 - `framework/cluster`：多协议端点注册与发现。
 - `framework/observability` 与 `framework/scheduler`：结构化日志管道与领域指标注册表 `MetricsRegistry`（counter/gauge/histogram 的 Prometheus 文本渲染，输出按名与标签确定排序）。histogram 缺省用 0.005~10s 默认桶，`histogram_buckets(name, {…})` 在该名首次观测前按指标名注册自定义桶；`ScopedTimer` 在析构时把作用域耗时（秒）记入 histogram，只用于业务关键边界。`FrameScheduler` 按固定 tick 率驱动主循环，测量每帧回调的实际工作耗时（不含帧间睡眠），经 `set_frame_observer` 交给装配方，自身不依赖指标库（ADR-0014）。`realm_mesh` 把它转给 `MeshHost::record_frame`，每个 `ServiceHost` 在自己的 `/metrics` 发布 `frame_work_duration_seconds`（0.1ms~250ms 桶）、`frame_overrun_total`（工作耗时超过帧周期的帧数，从 0 起发布）与 `frame_budget_seconds`，并用 `ScopedTimer` 记本服务模块 tick 的 `service_tick_duration_seconds`。模式 1 多服务共用一个主循环时，各服务的帧耗时与超帧相同，服务 tick 耗时区分各自份额。Realm 与 Scene 仪表盘按 `realmmesh_service_ready{service_name}` 关联 instance 展示帧耗时 P50/P99 与超帧。
 - `game/client`：客户端登录链路（七态状态机、分档轮询、两段竞速）与其 HTTPS/网关/业务服生产传输绑定，目标 `RealmMesh::GameClient`，命名空间 `realm::game::client`。它是共享领域层的客户端库，服务层不依赖它，只有装配层与测试链接。外部通过经验证的 `LoginRun` 选择 Verify、Tickets、Poll、Gateway、GatewaySoak 或 Full 停止点；Gateway/Realm 连接由 move-only RAII Session 独占，只有 Full 成功会把已入场 Realm Session 转移给调用方。
-- `tools/loadgen`：负载调度、报告与 Login Chain 的配置/指标适配层。所有目标都转换为同一个 `LoginRun` 并执行 `game::client::LoginChain`；`gateway_soak` 负责保持 Gateway Session 水位，`full` 继续兑换 Realm Session，报告单列 Realm 拨号与入场的成功、失败和延迟。macOS 本机验收再通过同一 Full 路径发送生产 1105/1106 心跳并显式关闭会话。Linux CI 由 `scripts/run-linux-login-acceptance.sh` 汇总真实 QUIC、TLS/TCP 降级、四进程恢复与 M1–M4 缩减负载证据并上传报告；报告明确区分 CI 回归基线与专用机器上的 10 万/百万容量目标。CLI 的旧拼法 `all` 只在解析边界映射为 `GatewaySoak`，代码库中没有第二套登录状态机或新旧路径开关。
+- `tools/loadgen`：负载调度、报告与 Login Chain 的配置/指标适配层。所有目标都转换为同一个 `LoginRun` 并执行 `game::client::LoginChain`；`gateway_soak` 负责保持 Gateway Session 水位，`full` 继续兑换 Realm Session，报告单列 Realm 拨号与入场的成功、失败和延迟。Full 默认在入场后发送一次 1105/1106 心跳并关闭会话。[本地分片模式](../tools/loadgen/README.md)可分配连续账号区间，登录工作线程将通过首次心跳的 Realm Session 移交主线程，主线程在后续登录及共同保持窗口内串行驱动有截止的心跳。报告分别记录入场与入场后的心跳失败。Linux CI 由 `scripts/run-linux-login-acceptance.sh` 汇总真实 QUIC、TLS/TCP 降级、四进程恢复与 M1–M4 缩减负载证据并上传报告；报告明确区分 CI 回归基线与专用机器上的 10 万/百万容量目标。CLI 的旧拼法 `all` 只在解析边界映射为 `GatewaySoak`，代码库中没有第二套登录状态机或新旧路径开关。
 - `tools/build-bench`：构建优化的测量工具（编译/链接 launcher 与场景驱动脚本），只在测量时使用，不进 CMake 构建；结果见 [build-optimization-results](research/build-optimization-results.md)。
 - `framework/service_host`：把服务名、分层配置与集群接线装配成一个可运行服务（ADR-0014 第 4 步，[#152](https://github.com/lvivvde/RealmMesh/issues/152)）。`LayeredConfigLoader::load` 合并 `common/*.lua` 与 `services/<name>.lua`，只把宿主级节段（服务发现、日志，`HostConfig`）与接入面节段（transports、runtime、ingress_source，`edge::EdgeConfig`）解析成配置值，返回只可移动的 `LayeredConfig`；服务专属节段留在合并根表里，由各服务模块经 `layered_config_lua.hpp` 自行解析。`ServiceHost` 不认识具体服务：按服务名在进程入口传入的 `ServiceModuleRegistry` 里查 `ServiceModuleRegistration`（工厂、可选依赖服务、模式 2 是否等依赖），未注册的名字在构造期抛错；它负责日志与指标、发现注册、依赖端点解析与额度上报器的装配，业务体是 `ServiceModule`（start/stop/tick 与 started/stopped/ready/budget_policy 等生命周期钩子）。监听边协议的服务派生自 `EdgeServiceModule`，由它持有 `edge::EdgeRuntime`。本目录不依赖任何 `game/*`，五个服务的模块都在各自服务目录（ADR-0014 第 5 步）。`load_topology`（`startup_topology.hpp`）读取 `main.config` 的 `services` 表，返回 `ServiceSpec` 列表，Lua 只在其实现 `startup_topology_lua.cpp` 里（[#127](https://github.com/lvivvde/RealmMesh/issues/127)）。
 - 配置头分两种（[#126](https://github.com/lvivvde/RealmMesh/issues/126)）：各模块的普通配置头（`player_data_config.hpp`、`gateway_config.hpp`、`login_verify_config.hpp`、`queue_config.hpp`、`realm_config.hpp`）只声明配置值，不经 include 传递 sol2；已合并 Lua 根表的解析入口是同目录的 `*_config_lua.hpp`（`parse_*_config`，只含 `<sol/forward.hpp>`），只由解析实现、服务模块的装载入口（`load_gateway_config`、`load_realm_config`、`load_login_verify_config`、`load_queue_config`）与解析测试显式包含，包含方自行链接 `RealmMesh::Scripting`。Lua 运行时与合并根表由 `LayeredConfig` 私有持有，公共头 `layered_config.hpp` 不带 sol2，越出模块装载入口的只有配置值。`training_rule.hpp` 只前置声明 `LuaRuntime`，Lua 调用与析构都在 `training_rule.cpp`，`realm_game_realm` 对 `realm_scripting` 为 PRIVATE（#127）。`config_headers_test` 在编译期守住这条边界。
