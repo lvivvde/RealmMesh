@@ -492,7 +492,7 @@ UDP 与 TCP 端口空间）。
 ./scripts/with-shared-mongodb.sh ./build/dev-ninja/bin/realm_mesh --config deploy/friend --service friend
 ```
 
-`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。
+`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。每个允许的身份必须填写完整的 `.realm.service` 域下的 DNS SAN，映射到一个非零 Realm 编号。以点开头、包含通配符或空字符的身份会使启动失败。
 
 调用服务在工作线程共用 [FriendClient](game/common/include/realmmesh/game/common/friend_client.hpp)，传入持续维护订阅的 Service Registry、服务 CA、调用方证书链和私钥。`FriendClientOptions::server_identities` 逐项配置实例编号与服务端证书的精确 DNS SAN，例如将 `friend-dev-01` 映射到 `friend-dev-01.friend.service`。先在调用方登记新实例的身份，再启动新实例。etcd 只提供地址。调用方须先停止使用客户端、调用 `stop()`，再销毁注册表。故障时按[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)处理未知结果。[多实例验证](tests/README.md#好友服务)
 
