@@ -203,6 +203,31 @@ TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeV
     }
 }
 
+TEST_F(ConfigsLoadSmokeTest, FriendScopeRequiresAnExactRealmIdentity) {
+    test_support::TemporaryDirectory root("realmmesh-friend-identity-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/friend.lua";
+    const auto original = read_file(file);
+    const std::string valid = "realm-dev-01.realm.service";
+    for (const std::string identity : {
+             ".realm.service", ".dev.realm.service", "*.realm.service",
+             "invalid\\000name.realm.service", "chat-dev-01.chat.service"}) {
+        SCOPED_TRACE(identity);
+        auto contents = original;
+        for (int occurrence = 0; occurrence < 2; ++occurrence) {
+            const auto at = contents.find(valid);
+            ASSERT_NE(at, std::string::npos);
+            contents.replace(at, valid.size(), identity);
+        }
+        std::ofstream(file) << contents;
+        EXPECT_THROW(
+            static_cast<void>(game::friends::load_friend_config(
+                LayeredConfigLoader::load(root.path(), "friend"))),
+            std::invalid_argument);
+    }
+}
+
 TEST_F(ConfigsLoadSmokeTest, LoginVerifyConfigLoadsThroughDedicatedLoader) {
     const auto config = game::login_verify::load_login_verify_config(
         LayeredConfigLoader::load(configs_root(), "login_verify"));
