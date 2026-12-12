@@ -368,18 +368,20 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    MsQuic[MsQuic 回调线程] --> Adapter[有界回调适配器]
-    Tls[TLS/TCP epoll I/O] --> Adapter
-    Adapter --> Inbound[有界 EdgeEvent 队列]
+    MsQuic[MsQuic 回调线程] --> Adapter[有界 Transport 事件队列]
+    Adapter --> IO[EdgeRuntime I/O 线程]
+    Tls[TLS/TCP Event Loop] --> IO
+    IO --> Inbound[有界 EdgeEvent 队列]
     Inbound --> Frame[帧逻辑线程]
     Frame --> Outbound[有界命令队列]
-    Outbound --> IO[I/O owner]
+    Outbound --> IO
 ```
 
-MsQuic 自有调度不会直接调用业务逻辑。回调只完成长度帧组装并发布统一事件；队列满
-时关闭可靠连接。鉴权成功响应与 pending→established 迁移由同一个 I/O 命令
-(`try_accept`)完成，避免发送成功但迁移失败的半状态；decline/close 与 accept
-失败等本地终结由 runtime 合成恰好一次 SessionClosed 事件，不依赖传输层上报。
+MsQuic 回调组装长度帧并发布事件，TLS/TCP 由 I/O 线程驱动 Event Loop。
+`try_accept` 把发送响应与 pending→established 迁移放在同一条 I/O 命令中，
+发送失败则终结 Edge Connection。本地终结由 EdgeRuntime 生成 `ConnectionClosed`，
+无需等待 Transport 上报。各线程如何交接对象、处理队列满和热更新失败，
+见[框架与共享领域层的并发、所有权和协议不变量](runtime-invariants.md)。
 
 ## 安全与资源限制
 
@@ -388,7 +390,7 @@ MsQuic 自有调度不会直接调用业务逻辑。回调只完成长度帧组�
 - QUIC：一个客户端双向流、零单向流、无 Datagram、无 0-RTT、无恢复、允许迁移。
 - `Envelope` 最大 64KiB；每连接有待发送字节高水位。
 - 握手 3 秒、空闲 30 秒、keepalive 关闭。
-- `SIGHUP` 当前被忽略（前台运行时终端关闭不再终止进程）；证书上下文热替换为规划中的后续能力，未实现前更换证书需重启进程。
+- Transport 提供凭据替换接口。`realm_mesh` 目前忽略 `SIGHUP`，运维更换证书仍需重启进程。
 - libsodium 仅用于业务会话票据，不参与传输加密。
 
 ## 分层
