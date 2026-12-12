@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 
-# 用途：变异测试（mutator）。用 mutation 预设（clang-21 + Mull 插件）构建一个
-# unit 测试目标，只变异路径匹配给定正则的源码，再用 mull-runner 逐个变异体跑
-# 该测试。只在 Linux 上可用。步骤见 docs/agents/quality-checks.md。
-#
-# 用法：./tools/quality/mutate.sh <unit 测试目标> <源码路径正则> [gtest 参数...]
-# 例：  ./tools/quality/mutate.sh character_name_test 'game/realm/src/character_name'
-# 环境：MULL_GIT_DIFF_REF=origin/main 时只变异相对该 ref 改过的行。
-
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-    sed -n '7,9p' "$0" >&2
+    cat >&2 <<'USAGE'
+用法：./tools/quality/mutate.sh <unit 测试目标> <源码路径正则> [gtest 参数...]
+例：  ./tools/quality/mutate.sh character_name_test 'game/realm/src/character_name'
+环境：MULL_GIT_DIFF_REF=origin/main 时只变异相对该 ref 改过的行。
+USAGE
     exit 64
 fi
 target="$1"
