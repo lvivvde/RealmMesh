@@ -1,11 +1,12 @@
 #pragma once
 
-#include <cstddef>
+#include "realmmesh/game/common/character_name_limits.hpp"
+
 #include <string_view>
 
 namespace realm::game::realm {
 
-inline constexpr std::size_t max_character_name_code_points = 16;
+using common::max_character_name_code_points;
 
 [[nodiscard]] bool is_valid_character_name(std::string_view name) noexcept;
 
