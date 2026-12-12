@@ -35,6 +35,18 @@ public:
     MeshProcess(const MeshProcess&) = delete;
     MeshProcess& operator=(const MeshProcess&) = delete;
 
+    void pause() {
+        if (pid_ <= 0 || ::kill(pid_, SIGSTOP) != 0)
+            throw std::runtime_error("cannot pause mesh process");
+        paused_ = true;
+    }
+
+    void resume() {
+        if (pid_ <= 0 || ::kill(pid_, SIGCONT) != 0)
+            throw std::runtime_error("cannot resume mesh process");
+        paused_ = false;
+    }
+
     void crash() noexcept {
         if (pid_ <= 0) return;
         static_cast<void>(::kill(pid_, SIGKILL));
@@ -46,6 +58,7 @@ public:
 
     void stop() noexcept {
         if (pid_ <= 0) return;
+        if (paused_) static_cast<void>(::kill(pid_, SIGCONT));
         static_cast<void>(::kill(pid_, SIGINT));
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -66,6 +79,7 @@ public:
 
 private:
     pid_t pid_{-1};
+    bool paused_{false};
 };
 
 [[nodiscard]] inline std::string read_file(const std::filesystem::path& path) {

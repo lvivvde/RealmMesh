@@ -13,6 +13,7 @@
 #include <barrier>
 #include <future>
 #include <map>
+#include <stdexcept>
 
 namespace realm::game::friends {
 namespace {
@@ -638,6 +639,76 @@ TEST_F(FriendJourneyTest, RetryBudgetLimitsContactWithStaleRegistrations) {
     const auto after = call(request(LIST_REQUESTS, 2), "friend-b");
     ASSERT_EQ(after.status(), OK);
     EXPECT_EQ(after.entries_size(), 1);
+}
+
+TEST_F(FriendJourneyTest, StalledHandshakeLeavesTimeForAnotherInstance) {
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(), .background_maintenance = false});
+    auto only_a = caller();
+    only_a.server_identities.erase("friend-b");
+    common::FriendClient restricted(registry, only_a);
+    common::FriendClient client(registry, caller());
+    const auto apply = request(APPLY, 1, 2);
+    a->pause();
+    const auto blocked = restricted.call(apply, steady_clock::now() + 300ms);
+    const auto deadline = steady_clock::now() + 2s;
+    const auto recovered = client.call(apply, deadline);
+    const auto finished = steady_clock::now();
+    a->resume();
+    EXPECT_EQ(blocked.state, common::FriendCallState::TimedOut);
+    EXPECT_EQ(blocked.attempts, 1u);
+    EXPECT_FALSE(blocked.outcome_unknown);
+    EXPECT_LT(finished, deadline);
+    EXPECT_EQ(recovered.attempts, 2u);
+    EXPECT_EQ(recovered.instance_id, "friend-b");
+    EXPECT_FALSE(recovered.outcome_unknown);
+    ASSERT_EQ(recovered.reply.status(), REQUEST_PENDING);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-a");
+    ASSERT_EQ(inbox.status(), OK);
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).character().character_id(), 11u);
+}
+
+TEST_F(FriendJourneyTest, BackgroundWatchKeepsLastSnapshotAndFindsReplacement) {
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(),
+         .request_timeout = 300ms,
+         .watch_interval = 30ms});
+    auto options = caller();
+    options.server_identities.erase("friend-b");
+    common::FriendClient client(registry, options);
+    const auto query = request(LIST_FRIENDS, 1);
+    const auto await_state = [&](common::FriendCallState expected) {
+        const auto deadline = steady_clock::now() + 6s;
+        auto result = client.call(query, deadline);
+        while (result.state != expected && steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(25ms);
+            result = client.call(query, deadline);
+        }
+        return result;
+    };
+    ASSERT_EQ(await_state(common::FriendCallState::Replied).reply.status(), OK);
+    ASSERT_TRUE(registry.last_error().empty());
+    etcd.pause();
+    const auto cutoff = steady_clock::now() + 3s;
+    while (registry.last_error().empty() && steady_clock::now() < cutoff)
+        std::this_thread::sleep_for(25ms);
+    const bool missed_update = !registry.last_error().empty();
+    const auto cached = client.call(query, steady_clock::now() + 2s);
+    etcd.resume();
+    EXPECT_TRUE(missed_update);
+    EXPECT_EQ(cached.reply.status(), OK);
+    EXPECT_EQ(cached.instance_id, "friend-a");
+    etcd.wait_ready();
+    a.reset();
+    const auto removed = await_state(common::FriendCallState::NoInstance);
+    ASSERT_EQ(removed.state, common::FriendCallState::NoInstance);
+    EXPECT_EQ(removed.attempts, 0u);
+    a.emplace(first.path());
+    const auto added = await_state(common::FriendCallState::Replied);
+    ASSERT_EQ(added.reply.status(), OK);
+    EXPECT_EQ(added.instance_id, "friend-a");
+    EXPECT_EQ(added.attempts, 1u);
 }
 
 TEST_F(

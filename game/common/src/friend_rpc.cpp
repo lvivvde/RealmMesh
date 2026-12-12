@@ -257,10 +257,10 @@ FriendCallResult FriendClient::try_instances(
     if (candidates.empty()) return result;
     const auto start = sequence % candidates.size();
     const auto limit = std::min<std::size_t>(3, candidates.size());
-    network::client::TlsClientOptions tls{
-        .ca_file = options_.ca_file,
-        .certificate_chain_file = options_.certificate_chain_file,
-        .private_key_file = options_.private_key_file};
+    network::client::TlsClientOptions tls;
+    tls.ca_file = options_.ca_file;
+    tls.certificate_chain_file = options_.certificate_chain_file;
+    tls.private_key_file = options_.private_key_file;
     for (std::size_t i = 0; i < limit; ++i) {
         if (stopping_.stop_requested()) {
             result.state = FriendCallState::Stopped;
