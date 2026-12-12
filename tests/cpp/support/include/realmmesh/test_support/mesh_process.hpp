@@ -4,12 +4,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace realm::test_support {
 
@@ -36,15 +39,28 @@ public:
         if (pid_ <= 0) return;
         static_cast<void>(::kill(pid_, SIGKILL));
         int status = 0;
-        static_cast<void>(::waitpid(pid_, &status, 0));
+        while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+        }
         pid_ = -1;
     }
 
     void stop() noexcept {
         if (pid_ <= 0) return;
         static_cast<void>(::kill(pid_, SIGINT));
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds{5};
         int status = 0;
-        static_cast<void>(::waitpid(pid_, &status, 0));
+        for (;;) {
+            const auto reaped = ::waitpid(pid_, &status, WNOHANG);
+            if (reaped == pid_ || (reaped < 0 && errno == ECHILD)) break;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                static_cast<void>(::kill(pid_, SIGKILL));
+                while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+                }
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
         pid_ = -1;
     }
 
