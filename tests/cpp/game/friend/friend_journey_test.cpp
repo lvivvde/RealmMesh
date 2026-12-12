@@ -76,7 +76,9 @@ protected:
     }
 
     void configure(
-        const std::filesystem::path& root, const std::string& instance) {
+        const std::filesystem::path& root,
+        const std::string& instance,
+        bool restrict_limits = true) {
         test_support::copy_configs(
             root,
             test_support::read_file(
@@ -88,8 +90,10 @@ protected:
             instance == "friend-b" ? "friend2" : "friend";
         rewrite(config, "listen_port = 7400", "listen_port = 0");
         rewrite(config, "metrics_port = 9108", "metrics_port = 0");
-        rewrite(config, "max_requests = 100", "max_requests = 2");
-        rewrite(config, "max_friends = 200", "max_friends = 1");
+        if (restrict_limits) {
+            rewrite(config, "max_requests = 100", "max_requests = 2");
+            rewrite(config, "max_friends = 200", "max_friends = 1");
+        }
         rewrite(config, "friend-dev-01", instance);
         rewrite(
             config,
@@ -891,6 +895,52 @@ TEST_F(FriendJourneyTest, TwoInstancesCompeteForLastRequestSlotAndExpiredSlotReo
     ASSERT_EQ(reopened.entries_size(), 2);
     EXPECT_EQ(reopened.entries(0).character().character_id(), refused.actor().character_id());
     EXPECT_EQ(reopened.entries(1).character().character_id(), winner_id);
+}
+
+TEST_F(FriendJourneyTest, DefaultQueueRetainsOneHundredOfflineApplicants) {
+    a.reset();
+    test_support::TemporaryDirectory defaults("friend-defaults-");
+    configure(defaults.path(), "friend-a", false);
+    test_support::MeshProcess writer(defaults.path());
+    discover_instances();
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(), .background_maintenance = false});
+    auto producer = caller();
+    producer.server_identities.erase("friend-b");
+    common::FriendClient sender(registry, producer);
+    auto consumer = caller("realm2");
+    consumer.server_identities.erase("friend-a");
+    common::FriendClient receiver(registry, consumer);
+    common::MongoPlayerDataStore players(
+        player_data().uri(), database,
+        {.credential_hash_cost = common::CredentialHashCost::Minimum});
+    for (int id = 100; id <= 200; ++id) {
+        SCOPED_TRACE(id);
+        const auto account = static_cast<std::uint64_t>(id);
+        players.provision_account(
+            {.account_id = account,
+             .account_name = "owner" + std::to_string(id),
+             .credential = "secret"});
+        players.provision_character(
+            {.character_id = account + 10,
+             .account_id = account,
+             .realm_id = 1,
+             .name = "角色" + std::to_string(id)});
+        const auto result =
+            sender.call(request(APPLY, id, 2), steady_clock::now() + 4s);
+        ASSERT_EQ(result.reply.status(), id == 200 ? LIST_FULL : REQUEST_PENDING);
+    }
+    const auto inbox =
+        receiver.call(request(LIST_REQUESTS, 2), steady_clock::now() + 4s);
+    ASSERT_EQ(inbox.reply.status(), OK);
+    ASSERT_EQ(inbox.reply.entries_size(), 100);
+    for (int index = 0; index < 100; ++index) {
+        const auto& entry = inbox.reply.entries(index);
+        EXPECT_EQ(entry.character().realm_id(), 1u);
+        EXPECT_EQ(entry.character().character_id(), 209u - index);
+        EXPECT_EQ(entry.name(), "角色" + std::to_string(199 - index));
+        EXPECT_EQ(entry.expires_at_ms() - entry.since_ms(), 604800000);
+    }
 }
 
 TEST_F(FriendJourneyTest, InvalidApplicantNameFailsTheWholeInboxUntilRepaired) {
