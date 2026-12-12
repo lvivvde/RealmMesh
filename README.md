@@ -99,7 +99,7 @@ flowchart LR
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
 | Realm 建角请求截止 | 独立数据库工作进程、有界队列与退出回收；默认总预算 6 秒（含 1 秒回收预留）；其他数据操作尚未覆盖。[设计与范围](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
-| Friend Service | 已实现跨 Realm 离线申请、收件箱查询、同意、拒绝和双向删除。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。黑名单与玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
+| Friend Service | 已实现跨 Realm 离线申请、收件箱查询、同意、拒绝和双向删除。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。黑名单与玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
