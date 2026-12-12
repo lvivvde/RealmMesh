@@ -130,6 +130,7 @@ RealmSessions::FriendCall RealmSessions::prepare_friend_call(
         if (authorization.expired())
             return common::FriendCallResult{
                 .reply = common::friend_result(common::friend_wire::FORBIDDEN),
+                .instance_id = {},
                 .state = common::FriendCallState::IdentityRejected};
         return client.call(request, deadline);
     };
