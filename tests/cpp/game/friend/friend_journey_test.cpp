@@ -853,26 +853,44 @@ TEST_F(FriendJourneyTest, PendingRequestSurvivesRestartWithoutRefreshingTime) {
 }
 
 TEST_F(FriendJourneyTest, TwoInstancesCompeteForLastRequestSlotAndExpiredSlotReopens) {
-    ASSERT_EQ(call(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
-    const auto [left, right] =
-        concurrent_calls(request(APPLY, 3, 2), request(APPLY, 4, 2));
+    const auto original = request(APPLY, 1, 2);
+    ASSERT_EQ(call(original).status(), REQUEST_PENDING);
+    const auto before = call(request(LIST_REQUESTS, 2));
+    ASSERT_EQ(before.status(), OK);
+    ASSERT_EQ(before.entries_size(), 1);
+    const auto third = request(APPLY, 3, 2);
+    const auto fourth = request(APPLY, 4, 2);
+    const auto [left, right] = concurrent_calls(third, fourth);
     const auto first_status = left.reply.status();
     const auto second_status = right.reply.status();
     ASSERT_TRUE((first_status == REQUEST_PENDING && second_status == LIST_FULL) ||
                 (second_status == REQUEST_PENDING && first_status == LIST_FULL));
+    ASSERT_EQ(call(request(APPLY, 1, 2), "friend-b").status(), REQUEST_PENDING);
     const auto full = call(request(LIST_REQUESTS, 2));
+    ASSERT_EQ(full.status(), OK);
     ASSERT_EQ(full.entries_size(), 2);
     const auto winner_id = first_status == REQUEST_PENDING ? 13u : 14u;
-    const auto loser = first_status == REQUEST_PENDING ? 4 : 3;
+    const auto& refused = first_status == LIST_FULL ? third : fourth;
+    EXPECT_EQ(full.entries(0).character().character_id(), winner_id);
+    EXPECT_GT(full.entries(0).since_ms(), full.entries(1).since_ms());
+    EXPECT_EQ(full.entries(1).SerializeAsString(), before.entries(0).SerializeAsString());
     const auto& db = test_support::MongodProcess::shared();
     ASSERT_EQ(db.eval(database, R"(print(db.friend_lists.updateOne(
         {"_id.id": NumberLong('12'), "requests.id": NumberLong('11')},
         {$set: {"requests.$.since": NumberLong('1')}}).modifiedCount))"), "1");
+    EXPECT_EQ(call(original, "friend-b").status(), REQUEST_PENDING);
+    EXPECT_EQ(call(refused, "friend-b").status(), LIST_FULL);
     const auto remaining = call(request(LIST_REQUESTS, 2));
+    ASSERT_EQ(remaining.status(), OK);
     ASSERT_EQ(remaining.entries_size(), 1);
-    EXPECT_EQ(remaining.entries(0).character().character_id(), winner_id);
+    EXPECT_EQ(remaining.entries(0).SerializeAsString(), full.entries(0).SerializeAsString());
+    const auto loser = first_status == LIST_FULL ? 3 : 4;
     ASSERT_EQ(call(request(APPLY, loser, 2)).status(), REQUEST_PENDING);
-    EXPECT_EQ(call(request(LIST_REQUESTS, 2)).entries_size(), 2);
+    const auto reopened = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(reopened.status(), OK);
+    ASSERT_EQ(reopened.entries_size(), 2);
+    EXPECT_EQ(reopened.entries(0).character().character_id(), refused.actor().character_id());
+    EXPECT_EQ(reopened.entries(1).character().character_id(), winner_id);
 }
 
 TEST_F(FriendJourneyTest, InvalidApplicantNameFailsTheWholeInboxUntilRepaired) {
