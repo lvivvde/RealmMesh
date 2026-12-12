@@ -25,7 +25,6 @@ namespace {
 using namespace std::chrono_literals;
 using common::JsonCodec;
 
-/// 认定被挡住的账号源:模拟 Argon2 + 存储查询的慢路径。
 class BlockingAccountStore final : public common::AccountStore {
 public:
     [[nodiscard]] std::optional<common::AccountRecord> authenticate(
@@ -90,7 +89,6 @@ protected:
         store_, codec_, [] { return std::chrono::system_clock::now(); }};
 };
 
-/// 验签挂起到工作者上,loop 线程上的其他路由照常即时应答(#98)。
 TEST_F(LoginVerifyDispatcherTest, SlowVerificationDoesNotBlockOtherRoutes) {
     LoginVerifyDispatcher dispatcher(handler_, {.workers = 1, .capacity = 4});
 
@@ -112,8 +110,6 @@ TEST_F(LoginVerifyDispatcherTest, SlowVerificationDoesNotBlockOtherRoutes) {
     EXPECT_TRUE(payload->contains("identity_token"));
 }
 
-/// 工作者满额:验签即时回 503 + Retry-After,不排进无界队列;
-/// 满额不影响其他路由。
 TEST_F(LoginVerifyDispatcherTest, FullCapacityAnswersServiceUnavailableWithRetryAfter) {
     LoginVerifyDispatcher dispatcher(handler_, {.workers = 1, .capacity = 1});
     ASSERT_TRUE(std::holds_alternative<network::HttpDeferred>(
@@ -136,13 +132,11 @@ TEST_F(LoginVerifyDispatcherTest, FullCapacityAnswersServiceUnavailableWithRetry
 
     store_.release();
     ASSERT_EQ(wait_for_completions(dispatcher, 1).size(), 1U);
-    // 结果取走即释放槽位,下一次验签重新挂起。
     EXPECT_TRUE(std::holds_alternative<network::HttpDeferred>(
         dispatcher.dispatch(verify_request(), 4)));
     ASSERT_EQ(wait_for_completions(dispatcher, 1).size(), 1U);
 }
 
-/// 非 POST 的验签路由不占工作者:405 即时应答。
 TEST_F(LoginVerifyDispatcherTest, WrongMethodOnVerifyRouteAnswersImmediately) {
     LoginVerifyDispatcher dispatcher(handler_, {.workers = 1, .capacity = 1});
     const auto result = dispatcher.dispatch(request("GET", "/v1/login/verify"), 1);
@@ -159,5 +153,5 @@ TEST_F(LoginVerifyDispatcherTest, RejectsZeroWorkersAndZeroCapacity) {
         std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::login_verify
+}
+}

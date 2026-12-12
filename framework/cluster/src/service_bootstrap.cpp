@@ -38,4 +38,4 @@ ServiceInstance make_service_instance(
     return instance;
 }
 
-}  // namespace realm::cluster
+}

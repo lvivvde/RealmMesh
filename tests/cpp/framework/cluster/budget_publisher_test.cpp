@@ -49,7 +49,6 @@ ServiceInstance minimal_instance(ServiceType type, std::string instance_id) {
     };
 }
 
-/// put_leased 按预设结果序列返回失败的注册中心(其余方法不参与)。
 class FlakyRegistry final : public IServiceRegistry {
 public:
     explicit FlakyRegistry(std::deque<bool> outcomes)
@@ -170,7 +169,6 @@ TEST(BudgetPublishPolicyTest, ReturnToFullPublishesImmediately) {
     BudgetPublishPolicy policy;
     policy.conn_capacity = 100;
     policy.fetch_capacity = 10;
-    // 回满(free 回到容量)即发布:放行阀门需要立即知道实例可全额接纳。
     EXPECT_TRUE(policy.should_publish(
         gateway_snapshot(95, 9),
         gateway_snapshot(100, 10),
@@ -181,13 +179,11 @@ TEST(BudgetPublishPolicyTest, ReturnToFullPublishesImmediately) {
         gateway_snapshot(95, 10),
         t0,
         t0 + std::chrono::milliseconds(100)));
-    // 未回满且变化低于阈值:仍按间隔节流。
     EXPECT_FALSE(policy.should_publish(
         gateway_snapshot(95, 9),
         gateway_snapshot(99, 9),
         t0,
         t0 + std::chrono::milliseconds(100)));
-    // 容量未知(默认 0)时不触发回满语义。
     const BudgetPublishPolicy default_policy;
     EXPECT_FALSE(default_policy.should_publish(
         gateway_snapshot(95, 9),
@@ -328,12 +324,10 @@ TEST(InstanceBudgetReporterTest, FailedWriteNotifiesSinkNotThrottledRetries) {
         [&failures](const std::string& key) { failures.push_back(key); });
 
     EXPECT_FALSE(reporter.publish(gateway_snapshot(98, 10), t0));
-    // 节流中的重试未触达存储,不重复记录。
     EXPECT_FALSE(
         reporter.publish(gateway_snapshot(98, 10), t0 + std::chrono::milliseconds(500)));
     ASSERT_TRUE(
         reporter.publish(gateway_snapshot(98, 10), t0 + std::chrono::milliseconds(1000)));
-    // 恢复后再失败,重新记录(每次真实写失败恰好一条)。
     EXPECT_FALSE(
         reporter.publish(gateway_snapshot(50, 10), t0 + std::chrono::milliseconds(1001)));
 
@@ -346,5 +340,5 @@ TEST(InstanceBudgetReporterTest, FailedWriteNotifiesSinkNotThrottledRetries) {
         "/realmmesh/budgets/service/gateway/gateway-01/budget");
 }
 
-}  // namespace
-}  // namespace realm::cluster
+}
+}

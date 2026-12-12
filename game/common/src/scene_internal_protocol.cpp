@@ -64,7 +64,6 @@ bool valid(const SceneReply& m, std::uint64_t id) {
         m.status() < internal::STATUS_OK ||
         m.status() > internal::STATUS_UNAVAILABLE)
         return false;
-    // 拒绝回复不携带快照、候选位置或不完整路由；关联 ID 和操作足够定位原请求。
     if (m.status() != internal::STATUS_OK)
         return !m.has_route() && !m.has_location() && !m.has_snapshot() &&
                m.scene_seq() == 0 && m.active_members() == 0 && !m.draining() &&
@@ -136,7 +135,7 @@ bool valid(const ScenePush& m, std::uint64_t id) {
     return id == 0 && valid_identity(m) && m.has_event() &&
            detail::valid_scene_event(m.event());
 }
-}  // namespace
+}
 
 std::optional<SceneInternalMessageId> scene_internal_message_id(
     std::span<const std::byte> payload) {
@@ -193,4 +192,4 @@ std::optional<ScenePush> decode_scene_push(std::span<const std::byte> payload) {
             return valid(m, id);
         });
 }
-}  // namespace realm::game::common
+}

@@ -185,7 +185,6 @@ TEST(RealmProtocolTest, PartyStateReplyAndPushUseDistinctEnvelopes) {
     EXPECT_EQ(notice->SerializeAsString(), result->SerializeAsString());
 }
 
-/// Realm 与 Edge 两组编号互不认领:各自的 message_id 解析只接受本组。
 TEST(RealmProtocolTest, EdgeAndRealmIdsDoNotOverlap) {
     const auto realm_wire = encode(Train{}, 1);
     EXPECT_FALSE(edge_message_id(realm_wire).has_value());
@@ -210,5 +209,5 @@ TEST(RealmProtocolTest, ErrorCodesFollowSpec) {
     EXPECT_EQ(edge_error_camp_supply_unavailable, 3014);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

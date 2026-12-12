@@ -94,8 +94,6 @@ std::uint64_t QueueCore::release_batch(
         released_number_.load(std::memory_order_relaxed);
     const std::uint64_t batch = std::min(allowance, issued_ahead);
     if (batch != 0) {
-        // 快照与 JWS 都以 Unix 秒承载时间；在事实产生处归一化，保证
-        // 重启前后窗口边界和确定性签名完全一致，而不是恢复后被截短。
         const auto released_at = std::chrono::system_clock::time_point{
             std::chrono::duration_cast<std::chrono::seconds>(
                 now.time_since_epoch())};
@@ -181,4 +179,4 @@ void QueueCore::prune_release_batches(
     }
 }
 
-}  // namespace realm::game::queue
+}

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# 加载仓库外的私有连接配置，按需建立仅监听回环地址的 SSH 隧道。
-# 用法：./scripts/with-shared-mongodb.sh --check
-#       ./scripts/with-shared-mongodb.sh <command> [args...]
 set -euo pipefail
 umask 077
 realmmesh_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -10,7 +7,6 @@ config_dir="${REALMMESH_MONGODB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/
     printf 'Private MongoDB configuration missing; see docs/operations/shared-mongodb.md\n' >&2
     exit 1
 }
-# shellcheck disable=SC1091
 source "${config_dir}/env.sh"
 : "${REALMMESH_MONGODB_URI:?Private MongoDB URI is missing}"
 export REALMMESH_MONGODB_URI

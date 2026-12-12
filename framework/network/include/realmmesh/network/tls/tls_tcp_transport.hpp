@@ -73,4 +73,4 @@ private:
     std::unordered_map<SessionId, EventLoopHandle> descriptors_;
 };
 
-}  // namespace realm::network
+}

@@ -37,15 +37,12 @@
 namespace realm::observability {
 namespace {
 
-/// 单条日志事件允许的最大属性字段数,超出直接拒绝。
 constexpr std::size_t max_attribute_count = 64;
 
-/// 取严重级别的序数值,数值越大越严重,用于级别比较。
 [[nodiscard]] int severity_rank(Severity severity) noexcept {
     return static_cast<int>(severity);
 }
 
-/// 生成纳秒精度的 UTC 时间戳,格式为 ISO 8601:2026-08-23T12:34:56.123456789Z
 [[nodiscard]] std::string utc_timestamp() {
     const auto now = std::chrono::system_clock::now();
     const auto seconds = std::chrono::floor<std::chrono::seconds>(now);
@@ -67,7 +64,6 @@ constexpr std::size_t max_attribute_count = 64;
     return output.str();
 }
 
-/// 生成 16 字节随机数的 32 位小写 hex 串,用作进程启动实例 ID。
 [[nodiscard]] std::string random_hex_id() {
     std::array<unsigned char, 16> bytes{};
     std::random_device random;
@@ -84,8 +80,6 @@ constexpr std::size_t max_attribute_count = 64;
     return result;
 }
 
-/// 校验是否为合法 snake_case:小写字母/数字/单个下划线,不以 _ 开头或结尾,
-/// 长度 1~64。event_name 与字段名都必须满足此约束。
 [[nodiscard]] bool is_snake_case(std::string_view value) noexcept {
     if (value.empty() || value.size() > 64 || value.front() == '_' ||
         value.back() == '_') {
@@ -103,7 +97,6 @@ constexpr std::size_t max_attribute_count = 64;
     return true;
 }
 
-/// 敏感字段名黑名单:命中即拒绝整条日志,防止凭据类信息落盘。
 [[nodiscard]] bool is_forbidden_field(std::string_view name) {
     static const std::unordered_set<std::string_view> forbidden{
         "authorization",
@@ -117,7 +110,6 @@ constexpr std::size_t max_attribute_count = 64;
     return forbidden.contains(name);
 }
 
-/// 校验关联 ID 格式:恰好 32 位小写 hex(与 random_hex_id() 输出一致)。
 [[nodiscard]] bool is_correlation_id(std::string_view value) noexcept {
     return value.size() == 32 && std::ranges::all_of(value, [](char character) {
                return (character >= '0' && character <= '9') ||
@@ -125,7 +117,6 @@ constexpr std::size_t max_attribute_count = 64;
            });
 }
 
-/// DataClass 枚举转小写字符串,写入 attribute_data_classes。
 [[nodiscard]] std::string_view to_string(DataClass data_class) noexcept {
     switch (data_class) {
     case DataClass::Public:
@@ -138,9 +129,6 @@ constexpr std::size_t max_attribute_count = 64;
     return "unknown";
 }
 
-/// 从源码文件路径推导模块名:定位 /tests/ /apps/ /framework/ /game/ 标记,
-/// 取标记后两级目录并以 '.' 连接,如 "framework.observability"。
-/// 匹配失败返回 "unknown"。
 [[nodiscard]] std::string module_from_source(std::string_view source) {
     constexpr std::array markers{"/tests/", "/apps/", "/framework/", "/game/"};
     for (const std::string_view marker : markers) {
@@ -159,8 +147,6 @@ constexpr std::size_t max_attribute_count = 64;
     return "unknown";
 }
 
-/// 确定性采样判定:用事件名哈希异或序列号做伪随机,归一化后与采样率比较。
-/// rate <= 0 全部丢弃,rate >= 1 全部保留;同一事件按序列近似均匀采样。
 [[nodiscard]] bool retain_sample(
     std::string_view event_name, double rate, std::uint64_t sequence) noexcept {
     if (rate <= 0.0) return false;
@@ -174,7 +160,6 @@ constexpr std::size_t max_attribute_count = 64;
     return normalized < rate;
 }
 
-/// 获取当前进程 ID,写入日志事件的 process_id 字段。
 [[nodiscard]] std::uint64_t process_id() noexcept {
 #if defined(_WIN32)
     return static_cast<std::uint64_t>(_getpid());
@@ -183,7 +168,6 @@ constexpr std::size_t max_attribute_count = 64;
 #endif
 }
 
-/// 转义 Prometheus 标签值中的 \ " 与换行,保证指标输出格式合法。
 [[nodiscard]] std::string prometheus_label(std::string_view value) {
     std::string escaped;
     escaped.reserve(value.size());
@@ -206,8 +190,6 @@ constexpr std::size_t max_attribute_count = 64;
     return escaped;
 }
 
-/// 将 Field 写入 JSON attributes;超长字符串截断到 max_string_size 并置
-/// truncated 标记。
 void set_json_value(
     nlohmann::json& attributes,
     const Field& field_value,
@@ -231,13 +213,10 @@ void set_json_value(
         field_value.value);
 }
 
-}  // namespace
+}
 
-/// Logger 的具体实现(Pimpl):持有双队列、spdlog sink 与后台写出线程。
 class Logger::Impl final {
 public:
-    /// 构造:校验配置 → 创建滚动文件 sink(可选 stdout)→ 启动两条消费线程。
-    /// development 环境下文件创建失败降级为 stderr sink,其他环境直接抛出。
     Impl(LoggerConfig config, ServiceIdentity identity)
         : config_(std::move(config)),
           identity_(std::move(identity)),
@@ -300,7 +279,6 @@ public:
         });
     }
 
-    /// 析构:先冲刷(最多 2 秒),再请求停止并唤醒后台线程。
     ~Impl() {
         static_cast<void>(flush(std::chrono::seconds(2)));
         normal_worker_.request_stop();
@@ -308,12 +286,6 @@ public:
         work_ready_.notify_all();
     }
 
-    /// 日志提交主流程(调用方线程执行,线程安全):
-    /// 1. 按模块/全局级别过滤;
-    /// 2. 低于 Warn 的事件按事件名采样;
-    /// 3. 校验 event_name / 字段名 / correlation_id;
-    /// 4. 组装 JSON 并按 max_event_size 逐级裁剪(attributes → message);
-    /// 5. Warn 及以上入优先队列,其余入普通队列;队列满则丢弃并计数。
     [[nodiscard]] LogResult log(
         Severity severity,
         std::string_view event_name,
@@ -421,7 +393,6 @@ public:
         if (event_truncated) {
             event["truncated"] = true;
             truncated_.fetch_add(1, std::memory_order_relaxed);
-            // 仅截断路径需要重序列化;未截断时首次 dump 结果仍然有效。
             encoded = event.dump();
         }
         if (encoded.size() > config_.max_event_size) {
@@ -449,9 +420,6 @@ public:
         return LogResult::Accepted;
     }
 
-    /// 运行时配置通过 shared_ptr 原子替换,实现无锁热更新。
-    /// 使用 std::atomic_load/store 自由函数而非 std::atomic<std::shared_ptr>:
-    /// 后者要求类型可平凡复制,libc++(Apple 工具链)尚未提供该特化。
     void set_min_severity(Severity severity) noexcept {
         auto updated = *std::atomic_load_explicit(
             &runtime_config_, std::memory_order_acquire);
@@ -462,7 +430,6 @@ public:
             std::memory_order_release);
     }
 
-    /// 整体替换运行时过滤配置;采样率名称或取值非法时抛 std::invalid_argument。
     void reconfigure(LoggerRuntimeConfig config) {
         for (const auto& [event_name, rate] : config.sample_rates) {
             if (!is_snake_case(event_name) || rate < 0.0 || rate > 1.0) {
@@ -476,7 +443,6 @@ public:
             std::memory_order_release);
     }
 
-    /// 等待 pending_ 归零(所有入队事件已写出)后冲刷底层 sink;超时返回 false。
     [[nodiscard]] bool flush(std::chrono::milliseconds timeout) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         std::unique_lock lock(flush_mutex_);
@@ -494,7 +460,6 @@ public:
         }
     }
 
-    /// 汇总各原子计数与队列长度,生成统计快照。
     [[nodiscard]] LogStats stats() const noexcept {
         return LogStats{
             .accepted = accepted_.load(std::memory_order_relaxed),
@@ -517,8 +482,6 @@ public:
         };
     }
 
-    /// 输出 Prometheus 文本格式指标:计数器(accepted/emitted/dropped/…)、
-    /// 按队列维度的丢弃数、队列水位 gauge 与最近成功写出时间戳。
     [[nodiscard]] std::string prometheus_metrics() const {
         const auto snapshot = stats();
         const std::string labels =
@@ -567,15 +530,12 @@ public:
     }
 
 private:
-    /// 后台消费循环:弹出事件 → 写 sink,队列排空时才 flush(积压时自然攒批)
-    /// → 失败降级 stderr;队列空时在条件变量上等待,最长 20ms 醒来检查停止标志。
     void consume(
         concurrency::BoundedQueue<std::string>& queue, std::stop_token stop) {
         while (true) {
             if (auto event = queue.try_pop(); event.has_value()) {
                 try {
                     sink_->info(*event);
-                    // 排空即刷:积压时跳过 flush 自然攒批,队列见底才落盘。
                     if (queue.size() == 0) sink_->flush();
                     emitted_.fetch_add(1, std::memory_order_relaxed);
                     last_success_timestamp_seconds_.store(
@@ -605,7 +565,6 @@ private:
     concurrency::BoundedQueue<std::string> normal_queue_;
     concurrency::BoundedQueue<std::string> priority_queue_;
     std::shared_ptr<spdlog::logger> sink_;
-    // 通过 std::atomic_load/store 自由函数原子替换,见 set_min_severity()。
     std::shared_ptr<const LoggerRuntimeConfig> runtime_config_;
     const std::string process_start_id_;
     std::atomic<std::uint64_t> sequence_{0};
@@ -629,10 +588,8 @@ private:
     std::jthread priority_worker_;
 };
 
-/// LoggerMetricsServer 的具体实现:注册 /metrics 路由,绑定端口并启动监听线程。
 class LoggerMetricsServer::Impl final {
 public:
-    /// port 为 0 时随机分配可用端口;绑定失败抛 std::runtime_error。
     Impl(
         std::function<std::string()> metrics_provider,
         MetricsServerConfig config)
@@ -752,4 +709,4 @@ std::string_view to_string(Severity severity) noexcept {
     return "UNKNOWN";
 }
 
-}  // namespace realm::observability
+}

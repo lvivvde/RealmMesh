@@ -1,8 +1,5 @@
 #pragma once
 
-// HTTP/1 词法助手:请求侧(http1_parser)与响应侧(http1_response_parser
-// / http1_response)共用的字符集与大小写规则。内部实现头,同目录源文件
-// 直接引用,不进公开 include/。
 
 #include <algorithm>
 #include <cstddef>
@@ -24,7 +21,6 @@ namespace realm::network::lexing {
 }
 
 [[nodiscard]] inline bool is_tchar(char value) {
-    // RFC 9110 tchar:token 允许字符集(方法名与头名共用)。
     return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'z') ||
         (value >= 'A' && value <= 'Z') || value == '!' || value == '#' ||
         value == '$' || value == '%' || value == '&' || value == '\'' ||
@@ -34,7 +30,6 @@ namespace realm::network::lexing {
 }
 
 [[nodiscard]] inline bool is_valid_value_char(char value) {
-    // 允许可见 ASCII、HTAB 与 obs-text(%x80-FF);拒其他控制字符。
     return value == '\t' || (value >= 0x20 && value <= 0x7E) ||
         static_cast<unsigned char>(value) >= 0x80U;
 }
@@ -71,4 +66,4 @@ namespace realm::network::lexing {
     return text;
 }
 
-}  // namespace realm::network::lexing
+}

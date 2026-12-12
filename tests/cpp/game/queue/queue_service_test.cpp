@@ -1,8 +1,3 @@
-/// 排队调度服进程内集成测试:真实 TLS loopback,服务绑内核临时端口、
-/// std::jthread 驱动 tick;主线程用共享测试客户端走完整 HTTPS 请求。
-/// etcd 存取用 fake store 注入,验证放行阀门帧与确定性故障边界；真实
-/// etcd/真实 Queue 进程重启分别由独立 integration 目标覆盖。
-
 #include "realmmesh/game/queue/queue_service.hpp"
 
 #include "realmmesh/game/common/admission_grant.hpp"
@@ -80,8 +75,6 @@ protected:
                 "REALMMESH_QUEUE_NUMBER_KEY_SEED",
                 std::string{kSeedHex}.c_str(), 1),
             0);
-        // 凭据角色不得共用签名材料:Admission Grant 用独立种子,
-        // 否则 QueueAdmissionSecurityConfig::validate() 拒绝启动。
         ASSERT_EQ(
             ::setenv(
                 "REALMMESH_ADMISSION_GRANT_KEY_SEED",
@@ -129,14 +122,12 @@ protected:
         service_.reset();
     }
 
-    /// 服务侧身份验签键的测试侧对偶(同种子同 kid)。
     [[nodiscard]] IdentityTokenCodec identity_codec() const {
         return IdentityTokenCodec(
             common::parse_identity_seed_hex(kSeedHex),
             std::string{kIdentityKid});
     }
 
-    /// 服务侧 Queue Number v2 验签键的测试侧对偶(同种子同 kid)。
     [[nodiscard]] common::QueueNumberV2Codec queue_number_codec() const {
         const auto seed = common::parse_identity_seed_hex(kSeedHex);
         return common::QueueNumberV2Codec(
@@ -147,7 +138,6 @@ protected:
             std::chrono::seconds{3600});
     }
 
-    /// 服务侧 Admission Grant 验签键环的测试侧对偶(独立种子,角色不共材)。
     [[nodiscard]] common::AdmissionGrantVerifier admission_grant_verifier()
         const {
         const auto seed = common::parse_identity_seed_hex(kGrantSeedHex);
@@ -159,7 +149,6 @@ protected:
              .grant_window = std::chrono::seconds{300}});
     }
 
-    /// jti 需 32 字符小写 hex;suffix 变体保证不同身份。
     [[nodiscard]] static std::string jti(std::string_view suffix) {
         std::string hex(32 - suffix.size(), 'a');
         hex += suffix;
@@ -207,7 +196,6 @@ protected:
             *token, static_cast<std::uint64_t>(*number)};
     }
 
-    /// 轮询等待谓词成立(tick 驱动的异步帧不即时)。
     template <typename Predicate>
     static void wait_for(Predicate&& predicate) {
         for (int attempt = 0; attempt < 2000; ++attempt) {
@@ -226,11 +214,8 @@ protected:
     static constexpr std::string_view kKid = "queue-test-1";
     static constexpr std::string_view kGrantKid = "grant-test-1";
     static constexpr std::string_view kIdentityKid = "login-verify-test-1";
-    /// 与 identity_token() 的 exp 上界一致;Grant 验签要求
-    /// exp ≤ identity_expires_at,测试侧只用它做上界,不重复计时。
     static constexpr std::chrono::seconds kIdentityTtl{1800};
 
-    // 注册表声明在首位(成员逆序析构):服务持有的指针最后失效。
     observability::MetricsRegistry metrics_;
     std::shared_ptr<FakeStore> store_;
     std::unique_ptr<QueueService> service_;
@@ -250,7 +235,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
     const auto token = post_number("01");
     ASSERT_TRUE(token.has_value());
 
-    // 号牌是 v2 排位凭据:绑定签发时的 identity jti,且只证明位次。
     const auto identity_now = std::chrono::system_clock::now();
     const auto number_claims = queue_number_codec().validate(
         *token, jti("01"), identity_now + kIdentityTtl, identity_now);
@@ -258,7 +242,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
     EXPECT_EQ(number_claims->identity_jti, jti("01"));
     EXPECT_EQ(number_claims->number, 1U);
 
-    // 未放行前:progress 水位 0,号牌查询为排队态。
     const auto before = https_exchange(
         port_, get_request("/v1/queue/tickets/me", token));
     ASSERT_TRUE(before.has_value());
@@ -271,7 +254,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
         BudgetAggregate{.gateway_admission = 100, .realm_connections = 100});
     wait_for([this] { return !store_->saved().empty(); });
 
-    // 放行帧落快照:released 1(只发了 1 号,被已发余量封顶)。
     const auto saved = store_->saved();
     ASSERT_EQ(saved.size(), 1U);
     EXPECT_EQ(saved.at(0).released_number, 1U);
@@ -280,9 +262,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
     EXPECT_EQ(saved.at(0).release_batches.front().first_number, 1U);
     EXPECT_EQ(saved.at(0).release_batches.front().last_number, 1U);
 
-    // 放行后:查询返回 Admission Grant(spec:凭据嵌套 admit_grant 对象,
-    // 外层只带状态/位次/估时;JsonCodec 只编扁平对象,以尾段与嵌套截取
-    // 核验)。#79 起准入凭据是独立的 Grant,不再是重签 admitted 号牌。
     const auto after = https_exchange(
         port_, get_request("/v1/queue/tickets/me", token));
     ASSERT_TRUE(after.has_value());
@@ -305,7 +284,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
     const auto grant_claims = admission_grant_verifier().validate(
         *grant, jti("01"), grant_now + kIdentityTtl, grant_now);
     ASSERT_TRUE(grant_claims.has_value());
-    // Grant 绑定同一身份与来源号值:跨身份拼接在签发侧就不可能。
     EXPECT_EQ(grant_claims->identity_jti, jti("01"));
     EXPECT_EQ(grant_claims->queue_number, 1U);
 
@@ -317,8 +295,6 @@ TEST_F(QueueServiceTest, IssuesAndReleasesByBudgetFrame) {
         std::get<std::int64_t>(progress_payload->at("released_number")), 1);
 }
 
-/// 旧世界的 admitted 号牌(#82 已从生产库删除,夹具见 test_support)必须
-/// 在 Queue HTTP 边界被拒:问位次只认 v2 排位凭据。
 TEST_F(QueueServiceTest, RejectsLegacyAdmittedQueueNumberAtQueryBoundary) {
     const test_support::LegacyQueueNumberCodec legacy(
         common::parse_identity_seed_hex(kSeedHex), std::string{kKid});
@@ -368,7 +344,6 @@ TEST_F(QueueServiceTest, FailedSnapshotWriteDoesNotPublishRelease) {
 }
 
 TEST_F(QueueServiceTest, MetricsTrackIssueAdmitAndProgress) {
-    // tick 尾部轮询发布:空闲水位 0 的基线先就绪。
     wait_for([this] {
         return metrics_.render().find("tickets_issued_total 0\n") !=
                std::string::npos;
@@ -386,10 +361,8 @@ TEST_F(QueueServiceTest, MetricsTrackIssueAdmitAndProgress) {
     });
     const std::string issued = metrics_.render();
     EXPECT_NE(issued.find("queue_length_est 1\n"), std::string::npos);
-    // 未发生放行:批次计数不出现(计数器只在首次 add/set 后渲染)。
     EXPECT_EQ(issued.find("admit_batches_total"), std::string::npos);
 
-    // 放行帧发生:批次计数与水位随核心外显。
     store_->set_budgets(
         BudgetAggregate{.gateway_admission = 100, .realm_connections = 100});
     wait_for([this] {
@@ -400,7 +373,6 @@ TEST_F(QueueServiceTest, MetricsTrackIssueAdmitAndProgress) {
     const std::string admitted = metrics_.render();
     EXPECT_NE(admitted.find("queue_length_est 0\n"), std::string::npos);
 
-    // progress 请求计数经 handler 上报(告警 6 的 CDN 卸载监测源)。
     ASSERT_TRUE(
         https_exchange(port_, get_request("/v1/queue/progress")).has_value());
     wait_for([this] {
@@ -412,7 +384,6 @@ TEST_F(QueueServiceTest, MetricsTrackIssueAdmitAndProgress) {
 TEST_F(QueueServiceTest, FailClosedWhenBudgetsUnavailable) {
     const auto token = post_number("01");
     ASSERT_TRUE(token.has_value());
-    // 额度保持未知(nullopt):tick 轮询照跑,但不放行、不落快照。
     store_->set_budgets(std::nullopt);
     std::this_thread::sleep_for(std::chrono::milliseconds{60});
     EXPECT_TRUE(store_->saved().empty());
@@ -426,8 +397,6 @@ TEST_F(QueueServiceTest, FailClosedWhenBudgetsUnavailable) {
 }
 
 TEST_F(QueueServiceTest, RestoresWaterLevelsFromColdBackup) {
-    // 快照在启动前注入:先停驱动与服务,再带冷备重启(tick 线程不得与
-    // stop/start 并发)。
     stopping_.store(true);
     if (driver_.joinable()) driver_.join();
     store_->set_snapshot(QueueSnapshot{
@@ -447,7 +416,6 @@ TEST_F(QueueServiceTest, RestoresWaterLevelsFromColdBackup) {
         }
     });
 
-    // 恢复的水位直接外显:progress 从 5 起算,新发号续 6。
     const auto progress = https_exchange(port_, get_request("/v1/queue/progress"));
     ASSERT_TRUE(progress.has_value());
     const auto progress_payload = JsonCodec::decode(body_of(*progress));
@@ -502,5 +470,5 @@ TEST_F(QueueServiceTest, RestartRecoversAcknowledgedIssueAndReleasePosition) {
               std::string_view::npos);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

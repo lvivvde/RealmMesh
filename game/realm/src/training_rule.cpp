@@ -22,7 +22,7 @@ constexpr std::string_view module_name = "realm_training_rule";
     return static_cast<lua_Integer>(exp);
 }
 
-}  // namespace
+}
 
 TrainingRule::TrainingRule(const std::filesystem::path& file)
     : file_(file.string()) {
@@ -34,8 +34,6 @@ TrainingRule::TrainingRule(const std::filesystem::path& file)
     contents << input.rdbuf();
     source_ = std::move(contents).str();
     build();
-    // 启动时以经验 0 试调一次,返回值形状不对即启动失败,而不是等到
-    // 第一个玩家训练时才暴露。
     try {
         static_cast<void>(train(0));
         static_cast<void>(level(0));
@@ -94,4 +92,4 @@ std::uint32_t TrainingRule::level(std::uint64_t exp) {
     return static_cast<std::uint32_t>(result.as<lua_Integer>());
 }
 
-}  // namespace realm::game::realm
+}

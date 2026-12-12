@@ -18,8 +18,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// This executable owns the driver lifetime; the tested process keeps its own
-// unique mongocxx::instance. The deadline also covers blocked driver operations.
 class Deadline final {
 public:
     explicit Deadline(std::chrono::milliseconds timeout)
@@ -163,7 +161,7 @@ void drop_database(const std::string& member, const std::string& database) {
     }
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     try {

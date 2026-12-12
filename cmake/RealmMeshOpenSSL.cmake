@@ -1,33 +1,5 @@
-# Single OpenSSL source for the whole build (#121).
-#
-# realmmesh_find_openssl()
-#
-# Called from the top-level CMakeLists.txt before any vendored dependency
-# that looks for OpenSSL (mongo-c-driver does), so every consumer reuses the
-# same FindOpenSSL cache entries and imported targets:
-#   * an explicit OPENSSL_ROOT_DIR (-D, cache or environment) wins and must
-#     hold OpenSSL headers; an invalid one fails instead of falling back;
-#   * otherwise macOS defaults to Homebrew's dedicated openssl@3 prefix. The
-#     shared /opt/homebrew/include that FindOpenSSL would pick on its own also
-#     exposes Homebrew's Abseil, which then shadows the pinned one;
-#   * discovery results already in the cache (OPENSSL_INCLUDE_DIR and the two
-#     libraries) must lie inside the selected root. find_path/find_library
-#     never revisit a cached result, so a stale entry is reported with its
-#     `-U<key>` migration rather than silently kept. Fresh results are held to
-#     the same root, since search paths such as OpenSSL_ROOT or
-#     CMAKE_PREFIX_PATH come before the root hints;
-#   * the found headers must come from a dedicated include directory, and
-#     headers and libraries from one installation;
-#   * a probe program links OpenSSL::SSL and OpenSSL::Crypto (catching an
-#     architecture mismatch) and, when not cross-compiling, checks that the
-#     header and runtime major.minor versions agree. Its verdict is cached
-#     until the resolved files change.
-#
-# The check functions below have no project dependencies on purpose:
-# tests/cmake exercises every branch against fixture trees.
 include("${CMAKE_CURRENT_LIST_DIR}/RealmMeshCacheIsolation.cmake")
 
-# Sets <out_error> to an empty string when <root> holds OpenSSL headers.
 function(realmmesh_openssl_check_root root out_error)
     if(EXISTS "${root}/include/openssl/opensslv.h")
         set(${out_error} "" PARENT_SCOPE)
@@ -38,9 +10,6 @@ function(realmmesh_openssl_check_root root out_error)
     endif()
 endfunction()
 
-# Sets <out_error> to an empty string when each cached discovery result is
-# unset or resolves inside <root>, and to a message naming the stale keys and
-# their `-U` migration otherwise.
 function(realmmesh_openssl_check_selection root include_dir ssl_library crypto_library out_error)
     file(REAL_PATH "${root}" _root)
     set(_stale "")
@@ -73,10 +42,6 @@ function(realmmesh_openssl_check_selection root include_dir ssl_library crypto_l
         PARENT_SCOPE)
 endfunction()
 
-# Sets <out_error> to an empty string and <out_prefix> to the installation
-# prefix when <include_dir> is a dedicated OpenSSL include directory and both
-# libraries belong to the same installation. <library_architecture> is the
-# Debian multiarch subdirectory under lib/, or empty.
 function(realmmesh_openssl_check_layout include_dir ssl_library crypto_library library_architecture out_error out_prefix)
     set(${out_prefix} "" PARENT_SCOPE)
     set(_header "${include_dir}/openssl/opensslv.h")
@@ -145,8 +110,6 @@ function(realmmesh_find_openssl)
         if(_root STREQUAL "")
             set(_origin "FindOpenSSL search")
         else()
-            # A normal variable: the default stays a default and is chosen
-            # afresh by every configure.
             set(OPENSSL_ROOT_DIR "${_root}" PARENT_SCOPE)
             set(OPENSSL_ROOT_DIR "${_root}")
         endif()
@@ -165,8 +128,6 @@ function(realmmesh_find_openssl)
     endif()
 
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
-    # Imported targets and cache entries are directory-wide already; hand the
-    # result variables to the caller too.
     set(OPENSSL_FOUND "${OPENSSL_FOUND}" PARENT_SCOPE)
     set(OPENSSL_VERSION "${OPENSSL_VERSION}" PARENT_SCOPE)
 
@@ -197,7 +158,6 @@ function(realmmesh_find_openssl)
     message(STATUS "RealmMesh: OpenSSL ${OPENSSL_VERSION} from ${_prefix} (root ${_root_text}, ${_origin})")
 endfunction()
 
-# Links and runs cmake/RealmMeshOpenSSLCheck.c against the imported targets.
 function(_realmmesh_openssl_probe)
     set(_signature "${CMAKE_C_COMPILER};${CMAKE_OSX_ARCHITECTURES}")
     foreach(_file IN ITEMS "${OPENSSL_INCLUDE_DIR}/openssl/opensslv.h" "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}")

@@ -14,8 +14,6 @@ QueueService::QueueService(
     QueueConfig config,
     observability::MetricsRegistry* metrics)
     : config_(std::move(config)), metrics_(metrics) {
-    // 生产存取:etcd 客户端与额度前缀/快照键按配置装配(存取注入构造
-    // 供测试换 fake;这里成员初始化已完成,直接读 config_)。
     store_ = std::make_shared<EtcdQueueStore>(
         EtcdQueueStore::Options{
             .budget_prefix = config_.budget_prefix,
@@ -66,8 +64,6 @@ void QueueService::start(observability::Logger* logger) {
         security.queue_number_ttl);
     admission_grant_issuer_ = std::make_unique<common::AdmissionGrantIssuer>(
         *security.active_admission_grant_key, security.admission_grant);
-    // TODO(#42):身份验签当前信任环境变量注入的对称种子;生产应改为
-    // 消费 login_verify 发布的 JWKS/公钥并支持轮换。
     identity_codec_ = std::make_unique<common::IdentityTokenCodec>(
         common::seed_from_environment("REALMMESH_IDENTITY_KEY_SEED"),
         config_.identity_kid);
@@ -82,9 +78,6 @@ void QueueService::start(observability::Logger* logger) {
         config_.identity_issuer,
         metrics_);
 
-    // 冷备恢复(§10):有快照即整体替换水位;无快照(确属空状态)从零
-    // 开始;etcd 不可达、快照或发号映射损坏一律抛出——不得在未知水位
-    // 上从零重发存量号码，也不存在生产内存降级路径。
     if (const auto snapshot = store_->load_snapshot(); snapshot.has_value()) {
         core_->restore(*snapshot);
         if (logger != nullptr) {
@@ -139,24 +132,17 @@ void QueueService::stop() {
     admission_grant_issuer_.reset();
     identity_codec_.reset();
     budgets_.reset();
-    // store_ 不随停机释放:注入的基础设施(测试 fake / etcd 客户端)
-    // 跨 restart 生命周期,冷备恢复在下次 start 仍需读取。
     endpoints_.clear();
 }
 
 void QueueService::release_frame() {
     const auto now = std::chrono::system_clock::now();
     const auto before = core_->snapshot(now);
-    // 额度取最近一次额度帧的缓存(独立按 budget_interval 轮询);未知
-    // (fail-closed)即零额度过阀:本批停放,不误放。
     const auto released =
         core_->release_batch(budgets_.value_or(BudgetAggregate{}), now);
     if (released == 0) {
         return;
     }
-    // 单帧循环内没有并发 handler。先生成包含新水位和 release ledger
-    // 的完整快照，持久化成功后本帧才对外发布；失败则回滚域状态，避免
-    // 客户端看见一个重启后会消失或被续期的放行窗口。
     bool saved = false;
     try {
         saved = store_->save_snapshot(
@@ -172,7 +158,6 @@ void QueueService::release_frame() {
         core_->restore(before, now);
         return;
     }
-    // 实际发生放行的批次才计数(#34 admit_batches_total)。
     if (metrics_ != nullptr) {
         metrics_->counter_add("admit_batches_total");
     }
@@ -182,7 +167,6 @@ void QueueService::publish_metrics() {
     if (metrics_ == nullptr) {
         return;
     }
-    // 权威核心是唯一事实源:轮询读水位与速率(域内核零污染)。
     const auto issued = core_->next_number() - 1;
     const auto released = core_->released_number();
     metrics_->counter_set(
@@ -192,7 +176,6 @@ void QueueService::publish_metrics() {
     metrics_->gauge_set(
         "admit_rate",
         static_cast<double>(core_->admit_rate(std::chrono::system_clock::now())));
-    // 队列估算 = 已发未放行余量(spec §5.1 的 queue_length_est 口径)。
     metrics_->gauge_set(
         "queue_length_est", static_cast<double>(issued - released));
 }
@@ -205,14 +188,12 @@ void QueueService::tick() {
     const auto now = std::chrono::steady_clock::now();
     if (now >= next_budget_poll_) {
         next_budget_poll_ = now + config_.budget_interval;
-        // 刷新失败保持 nullopt:阀门继续按零额度停放(fail-closed)。
         budgets_ = store_->refresh_budgets();
     }
     if (now >= next_release_) {
         next_release_ = now + config_.release_interval;
         release_frame();
     }
-    // 帧尾指标发布(#47)。
     publish_metrics();
 }
 
@@ -225,4 +206,4 @@ QueueService::local_endpoints() const noexcept {
     return endpoints_;
 }
 
-}  // namespace realm::game::queue
+}

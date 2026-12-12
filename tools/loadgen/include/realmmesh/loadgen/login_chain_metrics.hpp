@@ -18,14 +18,11 @@ struct LoginChainCounters final {
     PhaseCounters& realm;
 };
 
-/// LoginChainTransport Decorator：只把既有端口动词翻译到既有六相位
-/// 计数器，不观察 LoginChain 的内部阶段。
 class MetricsLoginChainTransport final : public client::LoginChainTransport {
 public:
     MetricsLoginChainTransport(client::LoginChainTransport& inner,
                                LoginChainCounters counters);
 
-    /// 保留旧报告的号码牌采集能力；仅暴露最近一次成功取号的原始值。
     [[nodiscard]] const std::string& last_number_token() const noexcept {
         return last_number_token_;
     }
@@ -70,4 +67,4 @@ private:
     std::optional<client::TimePoint> realm_started_;
 };
 
-}  // namespace realm::loadgen
+}

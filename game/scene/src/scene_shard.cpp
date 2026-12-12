@@ -295,4 +295,4 @@ void SceneShard::expire(Clock::time_point now) {
 std::vector<common::SceneEvent> SceneShard::drain_events() {
     return std::exchange(events_, {});
 }
-}  // namespace realm::game::scene
+}

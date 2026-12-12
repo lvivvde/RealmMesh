@@ -1,11 +1,3 @@
-/// 告警 rules 与 Grafana 仪表盘的指标名一致性校验(#47):抽取
-/// deploy/observability 下 prometheus rules 的 expr 与仪表盘 JSON 的
-/// panel targets,断言引用的指标名 ⊆ 本文件登记的暴露指标清单。改名
-/// 若不同步规则/仪表盘即在此失败,不会静默弄瞎告警。清单与代码的
-/// 贴合由第二层防线保证:每个在册指标的外显行为都在对应服务测试里
-/// 以实际渲染行断言(login_verify/queue 服务测试、网关帧级测试、
-/// mesh_host e2e),代码改名而清单未动会在那里先失败。
-
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -35,9 +27,6 @@ namespace {
                        std::istreambuf_iterator<char>()};
 }
 
-/// 从 rules YAML 抽取 expr 值:单行取冒号后文本;`>-` 块取更深缩进的
-/// 连续行(遇同层/更浅缩进止,该行回退参与键检测)。注释行与
-/// annotations 不参与抽取。
 [[nodiscard]] std::vector<std::string> extract_exprs(
     const std::string& text) {
     std::vector<std::string> exprs;
@@ -57,7 +46,6 @@ namespace {
             }
             in_block = false;
         }
-        // expr: 键可能带列表前缀 "- "。
         std::size_t key_at = std::string::npos;
         std::size_t probe = first;
         if (line.compare(probe, 2, "- ") == 0) {
@@ -82,7 +70,6 @@ namespace {
     return exprs;
 }
 
-/// PromQL 关键字/函数与标签名:抽取时剔除(先删引号内文本再取标识符)。
 constexpr std::string_view kNonMetrics[] = {
     "abs",        "absent",       "absent_over_time", "avg",
     "avg_over_time", "bool",      "bottomk",          "by",
@@ -120,29 +107,22 @@ constexpr std::string_view kNonMetrics[] = {
     return false;
 }
 
-/// 已暴露指标清单:代码真实渲染的指标名(#34 清单接线后的形态 +
-/// 既有日志管道/就绪指标,与各服务测试断言的渲染行一致)。
 [[nodiscard]] std::set<std::string> exposed_metrics() {
     return {
-        // 健全服(#34)
         "verify_requests_total",
         "verify_reject_total",
         "verify_issue_duration_seconds",
-        // 排队调度服(#34)
         "tickets_issued_total",
         "released_number",
         "admit_rate",
         "queue_length_est",
         "progress_requests_total",
         "admit_batches_total",
-        // 网关(#34;budget 编码为 edge_budget{kind},fetch/jti 带 edge_
-        // 前缀——/metrics 按服务隔离,见 #47 解决评论)
         "edge_sessions",
         "edge_budget",
         "edge_fetch_retry_total",
         "edge_fetch_duration_seconds",
         "edge_jti_replay_rejected_total",
-        // Scene S2(Realm 编排与 Scene 成员)
         "scene_commands_total",
         "scene_command_duration_seconds",
         "scene_active_bindings",
@@ -169,7 +149,6 @@ constexpr std::string_view kNonMetrics[] = {
         "scene_drain_failures_total",
         "scene_shard_assignments_total",
         "scene_shard_reconcile_errors_total",
-        // 既有暴露(LoggerMetricsServer / ServiceHost)
         "realmmesh_service_ready",
         "realmmesh_log_events_accepted_total",
         "realmmesh_log_events_emitted_total",
@@ -185,9 +164,7 @@ constexpr std::string_view kNonMetrics[] = {
 
 [[nodiscard]] std::set<std::string> allowlisted_metrics() {
     return {
-        // Prometheus 内建
         "up",
-        // realm 侧接线属 #46 后续:仪表盘占位引用,接线前显示为空
         "enter_realm_total",
         "enter_realm_rejected_total",
         "sessions_current",
@@ -200,8 +177,6 @@ void assert_refs_known(
     const auto known = exposed_metrics();
     const auto allowlist = allowlisted_metrics();
     static const std::regex quoted{"\"[^\"]*\""};
-    // 区间/时长选择器([5m] 等)与标签匹配器({k=v})内不会出现指标名,
-    // 先行剔除,避免把单位字母等误当指标。
     static const std::regex selector{"\\[[^\\]]*\\]"};
     static const std::regex matcher{"\\{[^}]*\\}"};
     static const std::regex identifier{
@@ -234,7 +209,6 @@ void assert_refs_known(
     }
 }
 
-/// 仪表盘交付清单(六块,#34 定案):五服务 + 洪峰总览。
 constexpr std::string_view kDashboards[] = {
     "login-verify.json",
     "queue.json",
@@ -250,7 +224,6 @@ TEST(ObservabilityArtifactsTest, AlertRulesReferenceExposedMetrics) {
         std::string{REALMMESH_SOURCE_DIR} +
         "/deploy/observability/prometheus/rules/realmmesh.yaml");
     ASSERT_FALSE(rules.empty());
-    // 六条 v1 告警(#34 定案)全部在册。
     static const std::regex alert{"alert:\\s*([A-Za-z0-9_]+)"};
     std::set<std::string> alerts;
     for (std::sregex_iterator it{rules.begin(), rules.end(), alert};
@@ -310,5 +283,5 @@ TEST(ObservabilityArtifactsTest, DashboardsPinPrometheusDatasource) {
     }
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

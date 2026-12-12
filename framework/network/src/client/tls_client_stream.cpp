@@ -27,9 +27,6 @@ namespace {
 
 constexpr std::chrono::milliseconds kStopCheckSlice{50};
 
-// 客户端写向已关闭的服务端(如 Realm 重启后的心跳)同样会触发 SIGPIPE。
-// 只用客户端的二进制不一定链接服务端 TCP 后端,所以本 TU 自带一份进程级
-// 兜底;macOS 另在拨号的套接字上置 SO_NOSIGPIPE。语义见 tcp_platform.hpp。
 [[maybe_unused]] const detail::IgnoreSigpipeOnStartup ignore_sigpipe_on_startup{};
 
 [[nodiscard]] int remaining_ms(StreamDeadline deadline) {
@@ -46,7 +43,6 @@ constexpr std::chrono::milliseconds kStopCheckSlice{50};
     return static_cast<int>(remaining.count());
 }
 
-/// 等 SSL/socket 就绪;带停止令牌时按 kStopCheckSlice 分片以便响应取消。
 [[nodiscard]] bool wait_ready(int descriptor,
                               short events,
                               StreamDeadline deadline,
@@ -74,7 +70,6 @@ constexpr std::chrono::milliseconds kStopCheckSlice{50};
             }
             return false;
         }
-        // 超时:无停止令牌即整体超时;有令牌时是分片边界,回环重判。
         if (stop == nullptr) {
             return false;
         }
@@ -93,7 +88,7 @@ struct SslDeleter {
     void operator()(SSL* value) const noexcept { SSL_free(value); }
 };
 
-}  // namespace
+}
 
 std::string_view tls_dial_failure_name(TlsDialFailure failure) noexcept {
     switch (failure) {
@@ -137,8 +132,6 @@ struct TlsClientStream::Impl final {
         if (ssl != nullptr) {
             ERR_clear_error();
             static_cast<void>(SSL_shutdown(ssl.get()));
-            // 对端已断时 SSL_shutdown 会失败;结果本就忽略,别把错误留给
-            // 本线程的下一次 SSL 调用(见 read_some)。
             ERR_clear_error();
             ssl.reset();
         }
@@ -209,8 +202,6 @@ TlsClientStream::DialResult TlsClientStream::dial(
         ::freeaddrinfo(resolved);
         return result;
     }
-    // fd 从此刻起归 impl:失败路径直接返回,由析构按 SSL_shutdown →
-    // close 的次序收尾(不得提前 close,否则析构会写向已释放的描述符)。
     impl->descriptor = descriptor;
 #if defined(SO_NOSIGPIPE)
     const int no_sigpipe = 1;
@@ -393,8 +384,6 @@ std::optional<std::size_t> TlsClientStream::read_some(
     StreamDeadline deadline) {
     for (;;) {
         std::size_t received = 0;
-        // SSL_get_error 先看本线程的错误队列:别的连接留下的残留会把这里的
-        // WANT_READ 误判成致命(#93:被顶替会话关闭后新会话读失败)。
         ERR_clear_error();
         const int result =
             SSL_read_ex(impl_->ssl.get(), out.data(), out.size(), &received);
@@ -418,4 +407,4 @@ void TlsClientStream::shutdown() {
     impl_->close_now();
 }
 
-}  // namespace realm::network::client
+}

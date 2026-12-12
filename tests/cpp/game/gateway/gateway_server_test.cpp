@@ -39,8 +39,6 @@ public:
     }
 };
 
-/// 拷贝权威 configs/ 的两层输入(common/ 与 services/)到临时目录:
-/// LayeredConfigLoader 会把日志写进 <root>/logs/,拷贝避免污染源码树。
 void copy_layered_configs(
     const std::filesystem::path& source,
     const std::filesystem::path& target) {
@@ -59,8 +57,6 @@ void copy_layered_configs(
     ASSERT_FALSE(error) << "failed to copy services layer: " << error.message();
 }
 
-/// 生产路径:分层加载权威 configs/ 树,逐项断言真实合并结果——服务层
-/// 覆盖公共层(network 模块 info、发现 enabled=false)。
 TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     const ScopedTlsEnvironment tls_environment;
     const test_support::TemporaryDirectory configs("realmmesh-gateway-config-");
@@ -74,7 +70,6 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     const auto& edge = layered.edge();
     const auto config = load_gateway_config(layered);
 
-    // 公共层(configs/common/logging.lua)提供的基础字段。
     EXPECT_EQ(host.logging.min_severity, observability::Severity::Info);
     EXPECT_EQ(host.logging.normal_queue_capacity, 8192U);
     EXPECT_EQ(host.logging.priority_queue_capacity, 2048U);
@@ -82,7 +77,6 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     EXPECT_EQ(host.logging.retained_files, 8U);
     EXPECT_TRUE(host.logging.console);
 
-    // 服务层覆盖公共层:framework.network 在 services/gateway.lua 里是 info。
     ASSERT_EQ(host.logging.module_levels.size(), 1U);
     EXPECT_EQ(
         host.logging.module_levels.at("framework.network"),
@@ -90,13 +84,10 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     ASSERT_EQ(host.logging.sample_rates.size(), 1U);
     EXPECT_DOUBLE_EQ(host.logging.sample_rates.at("malformed_request"), 0.1);
 
-    // 日志文件路径由加载器按实例身份生成到临时树内,不落到源码树。
     EXPECT_EQ(
         host.logging.file_path,
         configs.path() / "logs" / "gateway" / "gateway-gateway-dev-01.jsonl");
 
-    // 身份:environment/cluster/region 来自公共层,service_instance 等由
-    // 服务发现身份回填。
     EXPECT_EQ(host.logging_identity.environment, "development");
     EXPECT_EQ(host.logging_identity.cluster, "local");
     EXPECT_EQ(host.logging_identity.region, "local");
@@ -105,7 +96,6 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     EXPECT_EQ(host.logging_identity.node_id, "development-node");
     EXPECT_EQ(host.logging_identity.zone, "development");
 
-    // 公共层(configs/common/discovery.lua)把发现默认关闭。
     EXPECT_FALSE(host.service_discovery.enabled);
     EXPECT_FALSE(host.service_discovery.required);
     EXPECT_EQ(host.service_discovery.endpoint, "http://127.0.0.1:2379");
@@ -125,17 +115,13 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
         host.service_discovery.startup_timeout,
         std::chrono::milliseconds(5000));
 
-    // 服务层其余字段逐项校验。
     EXPECT_EQ(host.logging_metrics.listen_address, "127.0.0.1");
     EXPECT_EQ(host.logging_metrics.port, 9103U);
     EXPECT_EQ(config.tick_rate, 20U);
     EXPECT_EQ(config.max_events_per_frame, 4096U);
-    // 服务层提供的拉取重试参数(#44):基数 2s、最多重试 3 次。
     EXPECT_EQ(config.login.fetch_retry_base, std::chrono::milliseconds(2000));
     EXPECT_EQ(config.login.fetch_retry_max, 3U);
-    // handoff 收尾宽限(#45):服务层显式 5s。
     EXPECT_EQ(config.login.handoff_grace, std::chrono::milliseconds(5000));
-    // 静态兜底下游(#45):发现缺失时 handoff 回退本机 realm。
     EXPECT_EQ(config.downstream_address, "127.0.0.1");
     EXPECT_EQ(config.downstream_port, 7100U);
     ASSERT_TRUE(config.login.static_realm.has_value());
@@ -172,14 +158,11 @@ TEST(LayeredConfigLoaderTest, MergesAuthoritativeGatewayTreeFieldByField) {
     EXPECT_EQ(tls_tcp.tls->private_key_file, REALMMESH_TEST_TLS_PRIVATE_KEY);
 }
 
-/// 分层装载 gateway 并解析其节段:越界取值在任一层抛 invalid_argument。
 void load_gateway(const std::filesystem::path& configs_root) {
     static_cast<void>(load_gateway_config(
         service_host::LayeredConfigLoader::load(configs_root, "gateway")));
 }
 
-/// 原位改写临时树 services/gateway.lua 里的一行键值,构造越界的拉取
-/// 重试参数(直接替换既有键:lua 表构造器中后出现的同名键会覆盖前者)。
 void rewrite_gateway_service_line(
     const std::filesystem::path& configs_root,
     std::string_view from,
@@ -196,7 +179,6 @@ void rewrite_gateway_service_line(
     output << content;
 }
 
-/// 拉取重试参数越界(#44):基数必须为正,重试次数上限 10。
 TEST(LayeredConfigLoaderTest, RejectsInvalidFetchRetryTuning) {
     const ScopedTlsEnvironment tls_environment;
     const auto authoritative_root =
@@ -226,7 +208,6 @@ TEST(LayeredConfigLoaderTest, RejectsInvalidFetchRetryTuning) {
     }
 }
 
-/// handoff 收尾宽限必须为正(#45)。
 TEST(LayeredConfigLoaderTest, RejectsZeroHandoffGrace) {
     const ScopedTlsEnvironment tls_environment;
     const auto authoritative_root =
@@ -242,7 +223,6 @@ TEST(LayeredConfigLoaderTest, RejectsZeroHandoffGrace) {
         std::invalid_argument);
 }
 
-/// CLI 覆盖优先级最高,并参与日志文件名的实例身份。
 TEST(LayeredConfigLoaderTest, CliOverrideWinsAndNamesTheLogFile) {
     const ScopedTlsEnvironment tls_environment;
     const test_support::TemporaryDirectory configs("realmmesh-gateway-config-");
@@ -266,5 +246,5 @@ TEST(LayeredConfigLoaderTest, CliOverrideWinsAndNamesTheLogFile) {
         configs.path() / "logs" / "gateway" / "gateway-gateway-test-07.jsonl");
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

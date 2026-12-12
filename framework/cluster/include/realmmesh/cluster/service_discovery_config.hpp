@@ -20,4 +20,4 @@ struct ServiceDiscoveryConfig {
     std::chrono::milliseconds startup_timeout{5'000};
 };
 
-}  // namespace realm::cluster
+}

@@ -39,7 +39,6 @@ public:
     [[nodiscard]] bool expire_registration(
         cluster::RegistrationId registration_id);
 
-    /// 挂到注册租约上的 key(put_leased 的观察口);未知注册返回空表。
     [[nodiscard]] std::map<std::string, std::string> leased_keys(
         cluster::RegistrationId registration_id) const;
 
@@ -70,4 +69,4 @@ private:
     std::unordered_map<cluster::WatchId, Watch> watches_;
 };
 
-}  // namespace realm::test_support
+}

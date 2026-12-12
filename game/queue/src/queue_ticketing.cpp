@@ -53,7 +53,7 @@ std::string deterministic_grant_jti(
     return result;
 }
 
-}  // namespace
+}
 
 QueueTicketing::QueueTicketing(
     QueueCore& core,
@@ -133,8 +133,6 @@ QueueTicketQuery QueueTicketing::query(
         .issued_at = eligibility.released_at,
         .identity_expires_at = claims->expires_at,
     });
-    // 剩余窗口与签发时的 exp 同源:min(身份 Token 到期, 放行批次 + 窗口),
-    // 不重新起算,也不给客户端留一个可以自行延长的近似值。
     const auto grant_expires_at = std::min(
         claims->expires_at,
         eligibility.released_at + admission_grants_.grant_window());
@@ -161,4 +159,4 @@ std::uint64_t QueueTicketing::admit_rate(
     return core_->admit_rate(now);
 }
 
-}  // namespace realm::game::queue
+}

@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 
-# 用途：在 Linux 生产基准上复现 Login Chain 的 QUIC/TLS 与 M1–M4
-# 缩减验收矩阵，并生成可上传的 Markdown 报告和原始日志。
-# 用法：./scripts/run-linux-login-acceptance.sh [--preset NAME]（默认 dev）[--jobs N]
-# 可选：REALMMESH_ACCEPTANCE_REPEATS=5 ./scripts/run-linux-login-acceptance.sh
-# CI 已构建时：REALMMESH_LINUX_ACCEPTANCE_SKIP_BUILD=1 ./scripts/run-linux-login-acceptance.sh --preset dev
-# 构建目录取所选预设在配置期记录的真实 binaryDir(#122),报告写到其 acceptance/。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
-# shellcheck source=lib/build-jobs.sh
 source "${project_root}/scripts/lib/build-jobs.sh"
 repeat_count="${REALMMESH_ACCEPTANCE_REPEATS:-3}"
 skip_build="${REALMMESH_LINUX_ACCEPTANCE_SKIP_BUILD:-0}"
@@ -83,7 +74,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 realmmesh_require_preset_name "${preset}" || exit 2
-# 编译并行度(#125):--jobs > CMAKE_BUILD_PARALLEL_LEVEL > CPU/内存预算。
 realmmesh_resolve_build_jobs "${jobs}" || exit 2
 if [[ "$(uname -s)" != "Linux" ]]; then
     echo "This acceptance profile is Linux-only (QUIC + TLS/TCP baseline)." >&2
@@ -109,8 +99,6 @@ fi
 ctest_bin="$(dirname "${cmake_bin}")/ctest"
 
 cd "${project_root}"
-# 配置先于报告目录:报告写在所选预设的构建目录里,配置之前还不知道它在哪。
-# 配置输出先落到临时文件,确定报告目录后再并入原始日志。
 configure_log=""
 cleanup_configure_log() {
     if [[ -n "${configure_log}" ]]; then
@@ -126,7 +114,6 @@ if [[ "${skip_build}" == "0" ]]; then
     configure_status="${PIPESTATUS[0]}"
     set -e
     if [[ "${configure_status}" -ne 0 ]]; then
-        # 报告目录尚未确定:保留配置输出供排查。
         trap - EXIT
         echo "Configure failed; its output is kept at ${configure_log}." >&2
         exit "${configure_status}"
@@ -158,7 +145,6 @@ if [[ -n "$(git -C "${project_root}" status --porcelain)" ]]; then
 fi
 linux_name="Linux"
 if [[ -r /etc/os-release ]]; then
-    # PRETTY_NAME is distribution-owned text, used only as report metadata.
     linux_name="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -1 | tr -d '"')"
 fi
 platform="${linux_name}; kernel $(uname -r); $(uname -m)"

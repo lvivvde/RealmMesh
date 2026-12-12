@@ -77,4 +77,4 @@ void ServiceResolver::apply(const ServiceEvent& event) {
     }
 }
 
-}  // namespace realm::cluster
+}

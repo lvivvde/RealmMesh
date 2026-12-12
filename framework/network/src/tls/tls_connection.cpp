@@ -183,9 +183,6 @@ bool TlsConnection::decode_available(ReceiveBatch& batch) {
     }
 }
 
-// SSL_get_error 先看本线程的 OpenSSL 错误队列:队列里若残留别的连接失败时
-// 留下的条目,健康连接的 WANT_READ 也会被判成致命。故每个 SSL I/O 调用前
-// 都先 ERR_clear_error(),让这里只看到本次调用的结果。
 TlsIoState TlsConnection::classify_result(SSL* ssl, int result) {
     switch (SSL_get_error(ssl, result)) {
     case SSL_ERROR_WANT_READ:
@@ -199,4 +196,4 @@ TlsIoState TlsConnection::classify_result(SSL* ssl, int result) {
     }
 }
 
-}  // namespace realm::network
+}

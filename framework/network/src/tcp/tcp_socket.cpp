@@ -39,4 +39,4 @@ TcpPeerEndpoint TcpSocket::peer_endpoint() const noexcept {
     return endpoint;
 }
 
-}  // namespace realm::network
+}

@@ -66,4 +66,4 @@ using SceneUnavailable = ::realmmesh::protocol::scene::v1::SceneUnavailable;
     const SceneUnavailable& message, std::uint64_t request_id = 0);
 [[nodiscard]] std::optional<SceneUnavailable> decode_scene_unavailable(
     std::span<const std::byte> payload);
-}  // namespace realm::game::common
+}

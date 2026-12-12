@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# 在 Ubuntu 24.04 x86_64 上部署共享临时开发库。以 sudo 运行，旁边需有
-# install-mongodb.sh；实际地址和随机凭据只保存在服务器与客户端私有目录。
 set -euo pipefail
 umask 077
 
@@ -16,7 +14,6 @@ install_root=/opt/realmmesh-mongodb
 secret_root=/etc/realmmesh-mongodb
 client_dir="${client_home}/.config/realmmesh/mongodb"
 
-# 仅为开发用户开放到数据库回环端口的本地转发，保留全局 SSH 策略。
 cat > /etc/ssh/sshd_config.d/60-realmmesh-mongodb.conf <<SSH
 Match User ${client_user}
     AllowTcpForwarding local
@@ -40,7 +37,6 @@ if [[ ! -x "${install_root}/.tools/mongodb-8.0.32/bin/mongod" ||
       ! -x "${install_root}/.tools/mongosh-2.12.0/bin/mongosh" ]]; then
     "${install_root}/scripts/install-mongodb.sh"
 fi
-# 解压后的可执行文件保留；已校验的压缩包不再占用小磁盘。
 rm -f "${install_root}/.tools/mongodb-linux-x86_64-ubuntu2404-8.0.32.tgz" \
     "${install_root}/.tools/mongosh-2.12.0-linux-x64.tgz"
 chmod -R a+rX "${install_root}/.tools"

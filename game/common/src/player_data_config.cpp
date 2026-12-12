@@ -9,7 +9,7 @@ void resolve(std::filesystem::path& path, const std::filesystem::path& root) {
     if (!path.empty() && path.is_relative()) path = root / path;
 }
 
-}  // namespace
+}
 
 CredentialHashCost parse_credential_hash_cost(std::string_view value) {
     if (value == "interactive") return CredentialHashCost::Interactive;
@@ -25,4 +25,4 @@ void resolve_player_data_paths(
     }
 }
 
-}  // namespace realm::game::common
+}

@@ -69,8 +69,6 @@ protected:
         std::ofstream output(path);
         output << text;
     }
-    /// 经分层装载后从合并根表解析共享 player_data 节段(与各服务模块
-    /// 装载入口同一路径),相对路径按 config_root 落为绝对路径。
     [[nodiscard]] game::common::PlayerDataConfig load_player_data() const {
         const auto layered = LayeredConfigLoader::load(root_, "realm");
         auto config = game::common::parse_player_data_config(lua_root(layered));
@@ -79,8 +77,6 @@ protected:
     }
 };
 
-/// 宿主层节段经 LayeredConfig::host() 读取;服务专属节段(此处借 realm 的
-/// max_events_per_frame)由模块装载入口从同一合并根表解析。
 TEST_F(LayeredConfigTest, ServiceLayerOverridesCommon) {
     write(
         root_ / "services" / "realm.lua",
@@ -90,10 +86,10 @@ TEST_F(LayeredConfigTest, ServiceLayerOverridesCommon) {
     EXPECT_EQ(layered.service_name(), "realm");
     EXPECT_EQ(
         layered.host().logging.min_severity,
-        observability::Severity::Debug);  // 服务层覆盖
+        observability::Severity::Debug);
     EXPECT_EQ(
         layered.host().service_discovery.lease_ttl,
-        std::chrono::seconds(9));  // 公共层保留
+        std::chrono::seconds(9));
     EXPECT_EQ(
         game::realm::load_realm_config(layered).max_events_per_frame,
         std::size_t{30});
@@ -196,7 +192,6 @@ TEST_F(LayeredConfigTest, CliOverridesInstanceIdentity) {
     const auto& config = layered.host();
     EXPECT_EQ(config.service_discovery.instance_id, "cli-id");
     EXPECT_EQ(config.service_discovery.node_id, "cli-node");
-    /// file_path 按实例生成:<root>/logs/realm/realm-cli-id.jsonl
     EXPECT_NE(
         config.logging.file_path.string().find("realm-cli-id.jsonl"),
         std::string::npos);
@@ -291,8 +286,6 @@ TEST_F(LayeredConfigTest, EmptyPrivatePlayerDataUriFailsInsteadOfConnectingLocal
 }
 
 TEST_F(LayeredConfigTest, RejectsRetiredSqlitePlayerDataKeys) {
-    // ADR-0010 的本地文件键在 ADR-0011 后失效；静默忽略会让旧配置误以为
-    // 仍指向本地库。
     write(
         root_ / "common" / "player_data.lua",
         "return { player_data = { database_file = \"data/players.sqlite\" } }");
@@ -319,5 +312,5 @@ TEST_F(LayeredConfigTest, MissingServiceFileThrows) {
                  std::runtime_error);
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

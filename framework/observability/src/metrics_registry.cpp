@@ -13,13 +13,10 @@
 namespace realm::observability {
 namespace {
 
-/// Prometheus 默认直方图桶(秒):覆盖 1ms~10s,延迟桩(~100ms)与
-/// 真 DB 拉取都落在档内。
 const std::vector<double> default_histogram_buckets = {
     0.005, 0.01, 0.025, 0.05,  0.075, 0.1,  0.25, 0.5,
     0.75,  1.0,  2.5,   5.0,   7.5,   10.0};
 
-/// 转义 Prometheus 标签值中的 \ " 与换行。
 [[nodiscard]] std::string escape_label(std::string_view value) {
     std::string escaped;
     escaped.reserve(value.size());
@@ -42,7 +39,6 @@ const std::vector<double> default_histogram_buckets = {
     return escaped;
 }
 
-/// 标签序列规范化:按键排序后拼成 "k=\"v\",..." 的系列区分串。
 [[nodiscard]] std::string canonical_labels(
     std::initializer_list<MetricLabel> labels) {
     std::vector<MetricLabel> ordered(labels);
@@ -63,15 +59,12 @@ const std::vector<double> default_histogram_buckets = {
     return canonical;
 }
 
-/// 系列键:(指标名, 规范化标签串)。
 [[nodiscard]] std::pair<std::string, std::string> series_key(
     std::string_view name,
     std::initializer_list<MetricLabel> labels) {
     return {std::string(name), canonical_labels(labels)};
 }
 
-/// 最短往返浮点文本(std::to_chars general 格式):42 → "42"、
-/// 0.38 → "0.38",避免固定小数位的噪声零。
 [[nodiscard]] std::string format_value(double value) {
     char buffer[32];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
@@ -86,7 +79,6 @@ const std::vector<double> default_histogram_buckets = {
     return std::string(buffer, result.ptr);
 }
 
-/// 样本行:<name>{<labels>} <value>;无标签省略花括号。
 void append_sample(
     std::string& output,
     std::string_view name,
@@ -110,12 +102,10 @@ struct Histogram final {
     std::uint64_t count{0};
 };
 
-}  // namespace
+}
 
 class MetricsRegistry::Impl final {
 public:
-    /// (指标名, 标签串) → 值;有序 map 使渲染按名排序、家族内按标签
-    /// 排序,输出确定。
     std::map<std::pair<std::string, std::string>, double> counters;
     std::map<std::pair<std::string, std::string>, double> gauges;
     std::map<std::pair<std::string, std::string>, Histogram> histograms;
@@ -211,21 +201,17 @@ void MetricsRegistry::histogram_observe(
 
 std::string MetricsRegistry::render() const {
     std::shared_lock lock(impl_->mutex);
-    // 拷贝出快照再渲染,锁内只做取值。
     const auto counters = impl_->counters;
     const auto gauges = impl_->gauges;
     const auto histograms = impl_->histograms;
     lock.unlock();
 
-    // 家族(同名系列)各拼好样本行,再按指标名统一排序输出:文本格式
-    // 没有分段概念,全部家族按名序是抓取端的惯例形态。
     struct Family {
         std::string name;
         std::string type;
         std::string samples;
     };
     std::vector<Family> families;
-    // (名, 标签) 有序 map 使同名系列相邻:名字切换处即家族边界。
     auto collect_scalar =
         [&](const auto& series, std::string_view type) {
             for (auto it = series.begin(); it != series.end();) {
@@ -289,4 +275,4 @@ std::string MetricsRegistry::render() const {
     return output;
 }
 
-}  // namespace realm::observability
+}

@@ -30,8 +30,6 @@ using test_modules::edge_runtime;
         std::istreambuf_iterator<char>());
 }
 
-/// TLS 证书/会话票据环境变量守护:指向 CMake 预生成的自签证书与固定
-/// 测试密钥,析构时还原。
 class ScopedTlsEnvironment final {
 public:
     ScopedTlsEnvironment() {
@@ -109,7 +107,6 @@ protected:
         std::filesystem::remove_all(root_, error);
     }
 
-    /// 单个 tls_tcp transport(listen_port = 0 随机,证书走环境变量)。
     static std::string transport_lua() {
         return "transports = { { name = \"client_tls_tcp\", protocol = "
                "\"tls_tcp\", enabled = true, listen_address = "
@@ -120,8 +117,6 @@ protected:
                "\"REALMMESH_TLS_PRIVATE_KEY_FILE\" } }";
     }
 
-    /// Realm 必需的 realm 段(#93):训练规则取源码树里的真实规则文件,
-    /// 尾随逗号,拼在其他字段前。
     static std::string realm_section_lua() {
         return "realm = { training_rule_file = \"" REALMMESH_SOURCE_DIR
                "/configs/services/realm/training.lua\" }, ";
@@ -138,7 +133,6 @@ TEST_F(ServiceHostTest, StartsRuntimeAndReadiesWithoutDiscovery) {
     const ScopedTlsEnvironment tls_environment;
     ServiceHost host(root_, "host_test", modules_);
 
-    // 启动前 ready gauge 为 0。
     EXPECT_NE(
         host.prometheus_metrics().find(
             "realmmesh_service_ready{service_name=\"host_test\","
@@ -149,7 +143,6 @@ TEST_F(ServiceHostTest, StartsRuntimeAndReadiesWithoutDiscovery) {
     EXPECT_TRUE(host.ready());
     EXPECT_NE(edge_runtime(host).local_port(), std::uint16_t{0});
 
-    // 指标为 logger 文本 + realmmesh_service_ready gauge 拼接。
     const auto metrics = host.prometheus_metrics();
     EXPECT_NE(
         metrics.find("realmmesh_log_events_accepted_total"), std::string::npos);
@@ -161,7 +154,7 @@ TEST_F(ServiceHostTest, StartsRuntimeAndReadiesWithoutDiscovery) {
 
     host.stop();
     EXPECT_FALSE(edge_runtime(host).running());
-    host.stop();  // 幂等:重复关停无害。
+    host.stop();
 }
 
 TEST_F(ServiceHostTest, RuntimeStopClearsReadinessOnNextTick) {
@@ -206,10 +199,6 @@ TEST_F(ServiceHostTest, PublishesFrameTimingAndOverrunMetrics) {
     host.stop();
 }
 
-/// 网关装配的环境契约:#79 起准入凭据是 Admission Grant,装配需要
-/// Admission 消费摘要键、验证键环里每个 kid 指名的公钥、身份 Token 种子
-/// 与会话票据键。本用例只抽掉身份种子,断言失败信息点到该变量——即前置
-/// 的 admission 材料已经就绪,失败点是确定的那一个。
 TEST_F(ServiceHostTest, GatewayIdentitySeedFailsModuleConstruction) {
     const ScopedTlsEnvironment tls_environment;
     write(
@@ -228,15 +217,11 @@ TEST_F(ServiceHostTest, GatewayIdentitySeedFailsModuleConstruction) {
     }
 }
 
-/// 未注册的服务名在装载配置前即失败:连服务层配置文件都不需要。
 TEST_F(ServiceHostTest, UnregisteredServiceNameThrows) {
     EXPECT_THROW(
         ServiceHost(root_, "mystery", modules_), std::invalid_argument);
 }
 
-/// 注册被声明为必需而 etcd 不可达 → 启动抛错,且不留下半启动的日志痕迹。
-/// 用 realm 承载:它的配置是扁平形态(transports + service_discovery),
-/// 与 fixture 里写出的服务配置同形。
 TEST_F(ServiceHostTest, RequiredRegistrationFailureThrows) {
     const ScopedTlsEnvironment tls_environment;
     const auto& mongod = test_support::MongodProcess::shared();
@@ -254,8 +239,7 @@ TEST_F(ServiceHostTest, RequiredRegistrationFailureThrows) {
     ServiceHost host(root_, "realm", modules_);
     EXPECT_THROW(static_cast<void>(host.start()), std::runtime_error);
     EXPECT_FALSE(host.ready());
-    host.stop();  // 抛出后仍可安全关停。
-    // 失败启动未写 service_started,关停不得补写无配对的 service_stopped。
+    host.stop();
     const auto log =
         read_file(root_ / "logs" / "realm" / "realm-realm-test-01.jsonl");
     EXPECT_EQ(
@@ -264,7 +248,6 @@ TEST_F(ServiceHostTest, RequiredRegistrationFailureThrows) {
         log.find("\"event_name\":\"service_started\""), std::string::npos);
 }
 
-/// Realm 的角色与训练都落在玩家数据上:缺 player_data.uri 即构造失败。
 TEST_F(ServiceHostTest, RealmWithoutPlayerDataThrows) {
     const ScopedTlsEnvironment tls_environment;
     write(
@@ -277,7 +260,6 @@ TEST_F(ServiceHostTest, RealmWithoutPlayerDataThrows) {
 
 TEST_F(ServiceHostTest, EscapesGaugeLabelSpecialCharacters) {
     const ScopedTlsEnvironment tls_environment;
-    // instance_id 含引号与反斜杠(Lua 转义后为 we"ird\name)。
     write(
         root_ / "services" / "host_test.lua",
         "return { " + transport_lua() +
@@ -286,7 +268,6 @@ TEST_F(ServiceHostTest, EscapesGaugeLabelSpecialCharacters) {
     ServiceHost host(root_, "host_test", modules_);
 
     EXPECT_TRUE(host.start());
-    // 标签值特殊字符转义为 \" 与 \\,保证 Prometheus 文本合法且值为 1。
     const auto metrics = host.prometheus_metrics();
     EXPECT_NE(metrics.find("\\\""), std::string::npos);
     EXPECT_NE(metrics.find("\\\\"), std::string::npos);
@@ -327,5 +308,5 @@ TEST_F(ServiceHostTest, HttpMetricsExposeServiceReadiness) {
     host.stop();
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

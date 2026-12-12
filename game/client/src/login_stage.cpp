@@ -54,4 +54,4 @@ std::string_view chain_failure_name(ChainFailure failure) noexcept {
     return "unknown";
 }
 
-}  // namespace realm::game::client
+}

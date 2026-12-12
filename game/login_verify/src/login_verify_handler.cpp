@@ -17,8 +17,6 @@
 namespace realm::game::login_verify {
 namespace {
 
-/// verify_reject_total 的 reason 标签(#34 定案 invalid|banned|
-/// whitelist):1000 请求性错误并入 invalid(请求未构成有效验签)。
 void count_reject(
     observability::MetricsRegistry* metrics, std::string_view reason) {
     if (metrics != nullptr) {
@@ -56,13 +54,11 @@ using common::JsonValue;
     return response;
 }
 
-/// origin-form 目标去掉 query 部分。
 [[nodiscard]] std::string_view request_path(std::string_view target) {
     const std::size_t query = target.find('?');
     return query == std::string_view::npos ? target : target.substr(0, query);
 }
 
-/// jti:libsodium 随机 16 字节的 32 字符小写 hex(codec 的签发前置条件)。
 [[nodiscard]] std::string random_jti() {
     if (sodium_init() < 0) {
         throw std::runtime_error("sodium_init failed");
@@ -79,7 +75,7 @@ using common::JsonValue;
     return hex;
 }
 
-}  // namespace
+}
 
 LoginVerifyHandler::LoginVerifyHandler(
     const common::AccountStore& store,
@@ -158,7 +154,6 @@ network::Http1Response LoginVerifyHandler::handle(
             .issued_at = now,
             .expires_at = now + ttl_,
         };
-        // 签发时延(#34):Ed25519 签名的耗时,成功路径观测。
         const auto issue_started = std::chrono::steady_clock::now();
         const auto token = codec_->issue(claims);
         if (metrics_ != nullptr) {
@@ -196,4 +191,4 @@ network::Http1Response LoginVerifyHandler::handle(
     return error_response(404, error_invalid_request, "not found");
 }
 
-}  // namespace realm::game::login_verify
+}

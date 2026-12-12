@@ -52,7 +52,7 @@ std::optional<Message> decode_message(
         payload, static_cast<std::uint32_t>(expected_message_id));
 }
 
-}  // namespace
+}
 
 std::optional<EdgeMessageId> edge_message_id(
     std::span<const std::byte> payload) {
@@ -161,4 +161,4 @@ std::optional<EdgeError> decode_edge_error(std::span<const std::byte> payload) {
     return decode_message<EdgeError>(payload, edge_v1::MESSAGE_ID_S2C_ERROR);
 }
 
-}  // namespace realm::game::common
+}

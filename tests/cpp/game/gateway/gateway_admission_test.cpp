@@ -268,5 +268,5 @@ TEST(GatewayAdmissionTest, AmbiguousCommitCanNeverReleaseReservation) {
     EXPECT_EQ(store.release_calls, 0);
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

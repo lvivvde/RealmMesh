@@ -1,6 +1,3 @@
-// 构建测量 launcher：作为 CMAKE_<LANG>_{COMPILER,LINKER}_LAUNCHER 包住每次真实编译/链接，
-// 原样执行 argv 并返回其退出码；设置 REALMMESH_BUILD_BENCH_EVENTS 时，向该目录写一条事件 JSON
-// （argv、cwd、墙钟、退出码、user/sys 时间、最大 RSS）。用法见同目录 README.md。
 #include <chrono>
 #include <cerrno>
 #include <climits>
@@ -39,9 +36,9 @@ int main(int argc, char** argv) {
     const int result = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (const char* directory = std::getenv("REALMMESH_BUILD_BENCH_EVENTS")) {
 #ifdef __APPLE__
-        const long maxrss_kib = static_cast<long>(usage.ru_maxrss / 1024);  // macOS 以字节计
+        const long maxrss_kib = static_cast<long>(usage.ru_maxrss / 1024);
 #else
-        const long maxrss_kib = static_cast<long>(usage.ru_maxrss);  // Linux 以 KiB 计
+        const long maxrss_kib = static_cast<long>(usage.ru_maxrss);
 #endif
         char cwd[PATH_MAX] = "";
         if (getcwd(cwd, sizeof(cwd)) == nullptr) cwd[0] = '\0';

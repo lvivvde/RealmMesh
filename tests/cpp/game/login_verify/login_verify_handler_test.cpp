@@ -23,14 +23,12 @@ namespace {
 using common::JsonCodec;
 using common::JsonObject;
 
-// 只测 LoginVerifyHandler 外显行为:路由、分档拒绝与签发结果。
 class LoginVerifyHandlerTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto path = directory_.path() / "accounts.lua";
         std::ofstream stream(path, std::ios::binary);
         stream << kAccounts;
-        // 显式关闭:load 在同一函数里读文件,不关会读到缓冲区前的空文件。
         stream.close();
         store_ = std::make_unique<common::ConfigAccountStore>(
             common::ConfigAccountStore::load(path));
@@ -78,7 +76,6 @@ return {
     std::unique_ptr<LoginVerifyHandler> handler_;
 };
 
-// player 的 FNV-1a 派生 id(与 account_store_test 钉死的同一摘要值)。
 constexpr std::uint64_t kPlayerDerivedId = 5008278420455340480ULL;
 
 class FailingAccountStore final : public common::AccountStore {
@@ -163,7 +160,6 @@ TEST_F(LoginVerifyHandlerTest, UnknownAccountAndWrongCredentialIndistinguishable
     const auto wrong = verify(R"({"account":"player","credential":"nope"})");
     EXPECT_EQ(unknown.status, 401);
     EXPECT_EQ(wrong.status, 401);
-    // 两种失败共用同一错误体,账号存在性不外泄。
     EXPECT_EQ(unknown.body, wrong.body);
     const auto payload = JsonCodec::decode(unknown.body);
     ASSERT_TRUE(payload.has_value());
@@ -202,8 +198,6 @@ TEST_F(LoginVerifyHandlerTest, MalformedRequestsReturn1000) {
 }
 
 TEST_F(LoginVerifyHandlerTest, OversizedJsonBodyIsRejectedAsInvalidRequest) {
-    // JsonCodec 上限 4KiB:超限请求不进凭据判定,归 400/1000(更大的
-    // body 在更早一层由 HttpServer 协议级按 413 空体回绝,见 #39)。
     std::string oversized =
         R"({"account":"pinned","credential":"dev","pad":")";
     oversized += std::string(5000, 'a');
@@ -233,7 +227,6 @@ TEST_F(LoginVerifyHandlerTest, ServesJwksMatchingCodec) {
     const auto response = handler_->handle("GET", "/.well-known/jwks.json", "");
     EXPECT_EQ(response.status, 200);
     EXPECT_EQ(response.body, codec_->jwks());
-    // JWKS 暴露的 kid 与自签 token 的 kid 同源(validate 内部按 kid 选键)。
     EXPECT_NE(response.body.find(std::string{kKid}), std::string::npos);
 }
 
@@ -270,8 +263,6 @@ TEST_F(LoginVerifyHandlerTest, JtiDiffersPerIssuance) {
     EXPECT_NE(first_claims->jti, second_claims->jti);
 }
 
-/// 验签判定点直写 verify_* 指标(#47):请求计数、分档拒绝、签发
-/// 时延直方图;1000 请求性错误并入 reason=invalid。
 TEST_F(LoginVerifyHandlerTest, MetricsCountRequestsRejectsAndIssueLatency) {
     verify(R"({"account":"player","credential":"dev"})");
     verify(R"({"account":"ghost","credential":"dev"})");
@@ -290,7 +281,6 @@ TEST_F(LoginVerifyHandlerTest, MetricsCountRequestsRejectsAndIssueLatency) {
     EXPECT_NE(
         text.find("verify_reject_total{reason=\"whitelist\"} 1\n"),
         std::string::npos);
-    // 成功签发恰好一次:直方图 count 1、sum 为非负有限值(文本可渲染)。
     EXPECT_NE(
         text.find("verify_issue_duration_seconds_count 1\n"),
         std::string::npos);
@@ -299,5 +289,5 @@ TEST_F(LoginVerifyHandlerTest, MetricsCountRequestsRejectsAndIssueLatency) {
         std::string::npos);
 }
 
-}  // namespace
-}  // namespace realm::game::login_verify
+}
+}

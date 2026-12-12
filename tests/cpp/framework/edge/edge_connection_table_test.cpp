@@ -102,7 +102,6 @@ TEST(EdgeConnectionTableTest, EstablishMovesPendingToEstablished) {
     EXPECT_TRUE(table.establish(session));
     ASSERT_TRUE(table.record(session).has_value());
     EXPECT_TRUE(table.record(session)->established);
-    // 重复迁移与未知句柄都不是 established 迁移。
     EXPECT_FALSE(table.establish(session));
     EXPECT_FALSE(table.establish(EdgeConnectionId{999}));
 }
@@ -172,5 +171,5 @@ TEST(EdgeConnectionTableTest, UnknownSessionCommandsNeverTouchTransports) {
     EXPECT_EQ(primary.sent_sessions, std::vector<network::SessionId>{});
 }
 
-}  // namespace
-}  // namespace realm::edge
+}
+}

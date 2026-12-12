@@ -1,8 +1,5 @@
 #pragma once
 
-// 凭据入口(ADR-0014 第 2 步):登录管线解码 EdgeAttach 前的有界检查、
-// 来源令牌桶与验签额度。输入是已归一化的来源字符串，来源地址归一化见
-// gateway_source_address.hpp。
 #include "realmmesh/game/common/edge_protocol.hpp"
 
 #include <atomic>
@@ -84,8 +81,6 @@ struct GatewayIngressCounters final {
     std::uint64_t verification_in_flight{0};
 };
 
-/// Pipeline 的内部入口守卫。成功返回已做 bounded protobuf/JWS 结构检查的
-/// Attach 和一个 RAII 验签额度；失败在任何 Ed25519 工作之前完成。
 class GatewayCredentialIngress final {
 public:
     explicit GatewayCredentialIngress(GatewayCredentialIngressConfig config);
@@ -109,4 +104,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace realm::game::gateway
+}

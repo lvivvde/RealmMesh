@@ -13,7 +13,7 @@
 namespace realm::observability {
 class Logger;
 class MetricsRegistry;
-}  // namespace realm::observability
+}
 
 namespace realm::game::gateway {
 
@@ -41,12 +41,8 @@ struct GatewayLoginAdvanceResult {
     GatewayAdmissionBudget local_budget;
 };
 
-/// Gateway 内部登录编排的唯一外部接口。所有阶段、凭据提交、拉取重试、
-/// Runtime 意图、Handoff、预算与指标状态均封装在一次 advance() 内。
 class GatewayLoginPipeline final {
 public:
-    /// Admission Grant 是 Gateway 唯一接受的准入凭据。Pipeline 内部吞掉
-    /// reserve/commit/release 的顺序，外部始终只有 advance()。
     [[nodiscard]] static GatewayLoginPipeline create(
         GatewayLoginConfig config,
         common::SessionTicketKey enter_realm_key,
@@ -71,4 +67,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace realm::game::gateway
+}

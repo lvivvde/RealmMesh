@@ -1,15 +1,5 @@
 #pragma once
 
-/// 真实单节点 MongoDB 副本集的测试夹具。Player Data 的权威来源是
-/// MongoDB(ADR-0011),majority 读写与事务只有在真实副本集上才有意义:
-/// 用内存替身证明外部系统的契约，缺陷无法归因，所以存储层与跨进程用例
-/// 自带一个真 mongod。
-///
-/// 二进制按 REALMMESH_MONGOD_BINARY / REALMMESH_MONGOSH_BINARY 覆盖、
-/// PATH(macOS 上即 Homebrew 安装的 mongodb-community 与 mongosh)、
-/// ./scripts/install-mongodb.sh 装到 .tools/ 的 Linux 固定版本依次查找;
-/// 缺失即抛错而不是静默跳过。初始化可交给独立辅助进程，回读仍经 mongosh 完成；
-/// 测试二进制不链接额外驱动，也就不会与被测代码争用进程唯一的驱动实例。
 
 #include "realmmesh/test_support/etcd_process.hpp"
 
@@ -38,7 +28,6 @@ namespace realm::test_support {
 
 class MongodProcess final {
 public:
-    /// 只供独占的故障注入用例；共享 CTest 副本集始终关闭服务端测试命令。
     enum class TestCommands { Disabled, Enabled };
 
 private:
@@ -122,8 +111,6 @@ public:
     MongodProcess(const MongodProcess&) = delete;
     MongodProcess& operator=(const MongodProcess&) = delete;
 
-    /// CTest 内借用同一次运行的真实副本集；独立运行时在本二进制内共享。
-    /// 每例使用 fresh_database() 保持数据隔离。
     [[nodiscard]] static MongodProcess& shared() {
         static MongodProcess process{Ownership::Ctest};
         return process;
@@ -132,8 +119,6 @@ public:
     void stop() noexcept {
         if (borrowed_) return;
         if (pid_ > 0) {
-            // A stopped server cannot handle TERM. Resume it for graceful
-            // shutdown, then bound cleanup even if it remains unresponsive.
             static_cast<void>(::kill(pid_, SIGCONT));
             static_cast<void>(::kill(pid_, SIGTERM));
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
@@ -174,7 +159,6 @@ public:
                "/?replicaSet=rs0";
     }
 
-    /// 跨进程的每例独立库名，用例之间互不可见。
     [[nodiscard]] static std::string fresh_database() {
         return "realmmesh_test_" +
                std::to_string(static_cast<long long>(::getpid())) + "_" +
@@ -219,8 +203,6 @@ public:
         }
     }
 
-    /// 在 database 上执行一段 mongosh 脚本并返回其标准输出(去掉末尾换行);
-    /// 用 print(...) 输出需要回读的值。脚本失败时抛错。
     [[nodiscard]] std::string eval(
         const std::string& database, const std::string& script) const {
         const auto [status, output] = run_mongosh(
@@ -273,7 +255,6 @@ private:
             ".tools" / tool_directory / "bin" / name;
         if (std::filesystem::is_regular_file(in_tree)) return in_tree.string();
 #endif
-        // 都找不到时 exec 失败，由调用方带安装提示报错。
         return name;
     }
 
@@ -444,10 +425,6 @@ private:
     std::filesystem::path data_dir_;
 };
 
-/// 把拷贝出的配置树里 common/player_data.lua 改指 mongod 上的 database:
-/// 拷贝真实 configs/ 并拉起 realm/gateway 的用例用它，免得连到开发机的
-/// 27017。同时删掉 uri_environment,免得 shell 里的私有 URI 把用例导向共享
-/// 开发库。找不到要替换的默认值即抛错，配置改名时不会静默连错库。
 ///
 /// 指向共享副本集时放宽超时：全量 CTest 下共享 mongod 偶发 2 秒以上的
 /// journal/majority 等待，生产的 2 秒快速失败会让服务回 3010。写关注等待
@@ -503,4 +480,4 @@ inline void point_player_data_at(
     }
 }
 
-}  // namespace realm::test_support
+}

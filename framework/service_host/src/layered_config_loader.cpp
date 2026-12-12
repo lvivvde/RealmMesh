@@ -15,8 +15,6 @@
 namespace realm::service_host {
 namespace {
 
-/// 深合并脚本:merge(base, overlay) 将 overlay 递归并入 base(同名键 overlay
-/// 值胜); ensure_table(root, key) 保证 root[key] 为表并返回,供补默认配置节。
 constexpr std::string_view merge_script = R"lua(
 local function merge(base, overlay)
     for key, value in pairs(overlay) do
@@ -37,7 +35,6 @@ end
 return { merge = merge, ensure_table = ensure_table }
 )lua";
 
-/// 收集目录下全部 .lua 文件并按文件名排序,保证公共层合并次序确定。
 [[nodiscard]] std::vector<std::filesystem::path> lua_files(
     const std::filesystem::path& directory) {
     std::error_code error;
@@ -53,21 +50,18 @@ return { merge = merge, ensure_table = ensure_table }
     return files;
 }
 
-/// 读表内字符串字段,缺失或非字符串时返回空串。
 [[nodiscard]] std::string string_field(
     const sol::table& table, std::string_view field) {
     const sol::object value = table.raw_get<sol::object>(std::string(field));
     return value.is<std::string>() ? value.as<std::string>() : std::string{};
 }
 
-/// 取合并脚本的导出函数(脚本为内部常量,加载成功即必然存在)。
 [[nodiscard]] sol::protected_function merger_function(
     const scripting::LuaRuntime& runtime, std::string_view function_name) {
     return runtime.module("config_merger")
         .raw_get<sol::protected_function>(std::string(function_name));
 }
 
-/// 调用合并脚本导出函数,Lua 出错时抛 runtime_error。
 template <typename Return, typename... Arguments>
 Return call_merger(
     const scripting::LuaRuntime& runtime,
@@ -85,15 +79,11 @@ Return call_merger(
     return result.get<Return>();
 }
 
-/// 合并后的分层根表:runtime 必须与 root 同生命周期(root 引用其 Lua 态)。
 struct MergedLayers {
     scripting::LuaRuntime runtime;
     sol::table root;
 };
 
-/// 公共装载管线(出参形式,避免移动持 Lua 态的对象):服务层 + 公共层
-/// 深合并(公共层先互并,服务层最后并入,服务层值胜)、CLI 覆盖、实例
-/// 身份与日志身份注入。parse 前置工作全在这里。
 void merged_layers(
     MergedLayers& layers,
     const std::filesystem::path& config_root,
@@ -105,7 +95,6 @@ void merged_layers(
         throw std::runtime_error("failed to load merge script: " + error);
     }
 
-    // 服务层表:services/<name>.lua 缺失或语法错误 → runtime_error。
     const std::filesystem::path service_file =
         config_root / "services" / (std::string(service_name) + ".lua");
     if (!layers.runtime.load_module("service_config", service_file, &error)) {
@@ -114,7 +103,6 @@ void merged_layers(
     }
     layers.root = layers.runtime.module("service_config");
 
-    // 公共层按文件名序相互深合并(后文件胜),服务层最后并入(服务层值胜)。
     sol::table common_root;
     bool has_common = false;
     for (const auto& file : lua_files(config_root / "common")) {
@@ -136,7 +124,6 @@ void merged_layers(
             layers.runtime, "merge", common_root, layers.root);
     }
 
-    // CLI 覆盖:非空项写入 service_discovery,优先级最高。
     sol::table discovery = call_merger<sol::table>(
         layers.runtime, "ensure_table", layers.root, "service_discovery");
     if (overrides.instance_id.has_value()) {
@@ -149,7 +136,6 @@ void merged_layers(
         discovery["zone"] = *overrides.zone;
     }
 
-    // 实例身份默认值与日志身份:file_path 按实例生成,service_name 固定。
     std::string instance = string_field(discovery, "instance_id");
     if (instance.empty()) {
         instance = std::string(service_name) + "-01";
@@ -163,7 +149,7 @@ void merged_layers(
             .string();
 }
 
-}  // namespace
+}
 
 struct LayeredConfig::State {
     std::filesystem::path config_root;
@@ -217,7 +203,6 @@ LayeredConfig LayeredConfigLoader::load(
     state->service_name = std::string(service_name);
     merged_layers(state->layers, config_root, service_name, overrides);
 
-    // 接入面解析要求 transports 为表(可为空):未配置时补空表。
     call_merger<sol::table>(
         state->layers.runtime, "ensure_table", state->layers.root, "transports");
 
@@ -226,4 +211,4 @@ LayeredConfig LayeredConfigLoader::load(
     return LayeredConfig(std::move(state));
 }
 
-}  // namespace realm::service_host
+}

@@ -321,8 +321,6 @@ TEST_F(
     auto rejected = common::decode_edge_error(
         last_command(PrimaryTransportCommandKind::Decline).payload);
     ASSERT_TRUE(rejected.has_value());
-    // 同一 identity_jti 的并发准入是「别人正在处理」:对外可重试(1005),
-    // 既不消耗凭据也不计入重放拒绝——凭据此刻仍然有效(ADR-0009)。
     EXPECT_EQ(rejected->code(), common::edge_error_admission_in_progress);
     EXPECT_EQ(
         metrics_.render().find("edge_jti_replay_rejected_total 1\n"),
@@ -334,8 +332,6 @@ TEST_F(
     attach(edge::EdgeConnectionId{3}, jti_a, 3);
     static_cast<void>(advance(3ms, 3ms));
     EXPECT_EQ(command_count(PrimaryTransportCommandKind::Decline), 2U);
-    // 已提交消费之后的重放是终态:对外统一收敛为凭据无效,内部留下重放
-    // 拒绝计数以便与跨身份拼接区分。
     const auto replayed = common::decode_edge_error(
         last_command(PrimaryTransportCommandKind::Decline).payload);
     ASSERT_TRUE(replayed.has_value());
@@ -821,7 +817,6 @@ TEST_F(
         {fetch_.submitted_requests()[1].attempt_id, false, 1ms});
 
     const auto result = advance(103ms, 103ms);
-    // 重试耗尽不再静默断开:客户端须能把数据源故障与封禁区分开(#98)。
     EXPECT_EQ(command_count(PrimaryTransportCommandKind::Close), 0U);
     ASSERT_EQ(command_count(PrimaryTransportCommandKind::Decline), 1U);
     const auto declined = common::decode_edge_error(
@@ -860,7 +855,6 @@ TEST_F(
     EXPECT_EQ(declined->code(), common::edge_error_not_eligible);
     EXPECT_EQ(result.local_budget.fetch_free, 1U);
 
-    // 封禁/白名单/无角色是确定性结果:退避时间过去也不再重拉。
     result = advance(10s, 10s);
     EXPECT_EQ(fetch_.submitted_requests().size(), 1U);
     EXPECT_NE(
@@ -896,7 +890,6 @@ TEST_F(
             "edge_fetch_result_total{result=\"timeout\"} 1\n"),
         std::string::npos);
 
-    // 迟到的完成不得复活已超时的尝试。
     fetch_.push_completion({stuck, true, 600ms});
     static_cast<void>(advance(502ms, 502ms));
     EXPECT_EQ(command_count(PrimaryTransportCommandKind::SendHandoff), 0U);
@@ -937,5 +930,5 @@ TEST_F(
     EXPECT_FALSE(result.local_budget.available);
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

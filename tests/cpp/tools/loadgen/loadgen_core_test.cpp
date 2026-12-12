@@ -20,7 +20,6 @@ TEST(LatencyRecorderTest, PercentilesFollowNearestRank) {
     for (const double sample : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
         recorder.record(sample);
     }
-    // 就近秩:p50 = 第 ceil(0.5*10)=5 个,p99 = 第 ceil(9.9)=10 个。
     EXPECT_EQ(recorder.percentile(0.5), 5);
     EXPECT_EQ(recorder.percentile(0.99), 10);
     EXPECT_EQ(recorder.max(), 10);
@@ -48,7 +47,6 @@ TEST(PhaseCountersTest, FailuresBreakDownByKindAndMerge) {
     EXPECT_EQ(left.failures, 3U);
     EXPECT_EQ(left.by_kind.at(FailureKind::ConnectionError), 2U);
     EXPECT_EQ(left.by_kind.at(FailureKind::AttachRejected), 1U);
-    // 成功与失败都各占一次 attempt 和一次时延样本。
     EXPECT_EQ(left.latency.samples(), 4U);
     EXPECT_EQ(left.latency.summary().max_ms, 4);
 }
@@ -87,7 +85,6 @@ TEST(LoadgenReportTest, RenderLocksPhaseFieldsAndFailureNames) {
         rendered.find("realm: attempts=1 failures=0 p50_ms=50.000000 "
                       "p99_ms=50.000000 max_ms=50.000000\n"),
         std::string::npos);
-    // 零 attempt 的相位不占报告行。
     EXPECT_EQ(rendered.find("poll:"), std::string::npos);
     EXPECT_EQ(rendered.find("handoff:"), std::string::npos);
 }
@@ -134,5 +131,5 @@ TEST(ParseLoadgenLoginTargetTest, AcceptsExplicitTargetsAndAllAlias) {
     EXPECT_EQ(parse_loadgen_login_target(""), std::nullopt);
 }
 
-}  // namespace
-}  // namespace realm::loadgen
+}
+}

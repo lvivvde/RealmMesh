@@ -1,4 +1,3 @@
-# 服务清单单列为库:realm_mesh 与集成测试共用同一份服务名 → 模块注册表。
 add_library(realm_mesh_modules service_modules.cpp)
 
 target_include_directories(realm_mesh_modules

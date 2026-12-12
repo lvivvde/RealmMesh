@@ -32,9 +32,6 @@ constexpr std::string_view ticket_key_hex =
     "0102030405060708090a0b0c0d0e0f10"
     "1112131415161718191a1b1c1d1e1f20";
 
-/// 一枚结构合法(三段式、签名段 86 字符 base64url)但毫无价值的 attach 帧:
-/// 限流发生在 protobuf/JWS 结构检查**之前**,而结构检查在限流之后——两者
-/// 的先后正是本用例的观测点,所以凭据必须能过结构关。
 [[nodiscard]] std::vector<std::byte> attach_payload(std::uint64_t request_id) {
     common::EdgeAttach attach;
     attach.set_identity_token(
@@ -44,9 +41,6 @@ constexpr std::string_view ticket_key_hex =
     return common::encode(attach, request_id);
 }
 
-/// 单来源令牌桶:突发额度耗尽后返回可重试的限流,连续超限升级为
-/// sustained abuse(连接关闭),且桶按来源隔离——这正是 #88 里 100 个
-/// 机器人同源 attach 撞上的那条真实护栏。
 TEST(GatewayIngressThrottleTest, SingleSourceBucketThrottlesThenFlagsAbuse) {
     GatewayCredentialIngress ingress(GatewayCredentialIngressConfig{
         .source_rate_per_second = 1,
@@ -66,7 +60,6 @@ TEST(GatewayIngressThrottleTest, SingleSourceBucketThrottlesThenFlagsAbuse) {
 
     const auto throttled = ingress.inspect_attach("127.0.0.1", 3, payload, now);
     EXPECT_EQ(throttled.status, GatewayIngressStatus::SourceThrottled);
-    // 额度桶见底时给出 ≥1s 的重试窗口(不是 0:客户端不得忙等重试)。
     EXPECT_GE(throttled.retry_after, 1s);
 
     EXPECT_EQ(
@@ -76,7 +69,6 @@ TEST(GatewayIngressThrottleTest, SingleSourceBucketThrottlesThenFlagsAbuse) {
         ingress.inspect_attach("127.0.0.1", 5, payload, now).status,
         GatewayIngressStatus::SustainedAbuse);
 
-    // 桶按来源隔离:另一个来源不受同一 IP 的消耗影响。
     EXPECT_EQ(
         ingress.inspect_attach("127.0.0.2", 1, payload, now).status,
         GatewayIngressStatus::Allowed);
@@ -86,7 +78,6 @@ TEST(GatewayIngressThrottleTest, SingleSourceBucketThrottlesThenFlagsAbuse) {
     EXPECT_EQ(counters.sustained_abuse, 1U);
 }
 
-/// 最简拉取桩:本用例的 attach 在凭据校验前就被守卫拦下,拉取永不发生。
 class UnusedFetchPort final : public AccountFetchPort {
 public:
     [[nodiscard]] AccountFetchSubmitResult submit(
@@ -133,7 +124,6 @@ protected:
             .fetch_retry_max = 2,
             .handoff_grace = 5s,
         };
-        // 收紧入口守卫:突发 1 枚、连续 2 次超限即判 sustained abuse。
         config.credential_ingress.source_rate_per_second = 1;
         config.credential_ingress.source_burst = 1;
         config.credential_ingress.source_throttle_close_after = 2;
@@ -165,7 +155,6 @@ protected:
         });
     }
 
-    /// 同一 steady/system 时刻推进:桶不随时间补充,断言才是确定性的。
     void advance() {
         static_cast<void>(pipeline_->advance({
             .now = std::chrono::steady_clock::time_point{
@@ -201,13 +190,9 @@ protected:
     std::optional<GatewayLoginPipeline> pipeline_;
 };
 
-/// 线契约:正常限流回 429 + retry_after_seconds(客户端可带窗口重试同一
-/// 凭据链),连续滥用则直接关闭连接、不给任何错误细节。
 TEST_F(
     GatewayIngressThrottlePipelineTest,
     ThrottleIsRetryableErrorAndAbuseClosesConnection) {
-    // 会话 1 用掉桶里唯一一枚令牌:凭据是垃圾,后续按凭据无效拒——但入口
-    // 守卫这一关是放行的(限量已被消耗)。
     open(edge::EdgeConnectionId{1});
     attach(edge::EdgeConnectionId{1}, 11);
     advance();
@@ -215,7 +200,6 @@ TEST_F(
     EXPECT_FALSE(
         has_command(PrimaryTransportCommandKind::Close, edge::EdgeConnectionId{1}));
 
-    // 会话 2:桶已空 → 429 + Retry-After ≥ 1s。
     open(edge::EdgeConnectionId{2});
     attach(edge::EdgeConnectionId{2}, 12);
     advance();
@@ -231,7 +215,6 @@ TEST_F(
     EXPECT_FALSE(
         has_command(PrimaryTransportCommandKind::Close, edge::EdgeConnectionId{2}));
 
-    // 会话 3:同来源再次超限 → sustained abuse → 关闭,没有 429 回包。
     open(edge::EdgeConnectionId{3});
     attach(edge::EdgeConnectionId{3}, 13);
     advance();
@@ -240,5 +223,5 @@ TEST_F(
         has_command(PrimaryTransportCommandKind::Decline, edge::EdgeConnectionId{3}));
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

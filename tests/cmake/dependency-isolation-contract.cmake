@@ -1,6 +1,3 @@
-# 第三方依赖隔离的配置期契约(#121):OpenSSL 来源校验、protoc 外部入口与共享缓存键
-# 隔离都在无依赖的 CMake 模块里，这里逐个分支断言;缓存隔离要真实的 CMakeCache,
-# 用例会拉起子 cmake 配置小工程。
 add_test(
     NAME DependencyIsolationTest
     COMMAND "${CMAKE_COMMAND}"

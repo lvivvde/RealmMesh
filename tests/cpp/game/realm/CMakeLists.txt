@@ -34,8 +34,6 @@ realm_add_gtest(realm_journey_test
     DISCOVER_PROPERTIES RUN_SERIAL TRUE TIMEOUT 120
 )
 
-# Realm 业务帧(RealmFrame)直连入场对撞真实 TLS loopback:占临时端口、
-# 依赖 setenv,属集成测试，串行跑。
 realm_add_gtest(realm_frame_test
     SOURCES
         realm_frame_test.cpp

@@ -22,8 +22,6 @@ target_link_libraries(realm_login_verify_service PUBLIC
     realm_observability
     realm_service_host
 )
-# Lua 只用在配置解析与服务模块实现;包含 login_verify_config_lua.hpp 的目标自行链接
-# realm_scripting(#126)。
 target_link_libraries(realm_login_verify_service PRIVATE realm_scripting)
 
 target_compile_features(realm_login_verify_service PUBLIC cxx_std_20)

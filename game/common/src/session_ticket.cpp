@@ -15,8 +15,6 @@ namespace {
 
 constexpr std::byte ticket_version_v1{1};
 constexpr std::byte ticket_version_v2{2};
-// 明文布局:版本 | 用途 | ticket_id | [correlation_id] | account(8) |
-// realm(4) | expiry_ms(8),其后为 HMAC 标签。ADR-0013 起不再含 character。
 constexpr std::size_t signed_size_v1 =
     1 + 1 + session_ticket_id_size + 8 + 4 + 8;
 constexpr std::size_t signed_size_v2 =
@@ -89,7 +87,7 @@ std::vector<std::byte> issue_ticket(
     return ticket;
 }
 
-}  // namespace
+}
 
 SessionTicketCodec::SessionTicketCodec(SessionTicketKey key)
     : key_(key) {
@@ -182,10 +180,6 @@ std::optional<SessionTicketClaims> SessionTicketCodec::validate(
     }
     claims.expires_at = std::chrono::system_clock::time_point(
         std::chrono::milliseconds(static_cast<std::int64_t>(expiry_ms)));
-    // 跨机部署的服务间时钟偏差:与身份 Token、号牌同一容差取值,否则几秒
-    // 漂移就会让一张刚签发的票据在对方机器上被判过期。容差只放宽「可接受
-    // 的过期余量」,不放宽「可兑换次数」——回放守卫的持有期与这条判定严格
-    // 对齐,见 TicketReplayGuard::consume。
     if (claims.account_id == 0 ||
         claims.expires_at + jws_clock_leeway < now) {
         return std::nullopt;
@@ -205,9 +199,6 @@ std::size_t TicketReplayGuard::TicketIdHash::operator()(
 bool TicketReplayGuard::consume(
     const SessionTicketClaims& claims,
     std::chrono::system_clock::time_point now) {
-    // 条目寿命必须覆盖校验侧的完整接受窗口(到期 + 容差):只要一张票据
-    // 还可能通过 validate,它的 ticket_id 就必须还在册,否则容差会变成
-    // 「票据过期后守卫先释放、票据仍可再兑换」的重放窗口。
     std::erase_if(consumed_, [now](const auto& entry) {
         return entry.second + jws_clock_leeway < now;
     });
@@ -289,4 +280,4 @@ std::string correlation_id_hex(const CorrelationId& value) {
     return result;
 }
 
-}  // namespace realm::game::common
+}

@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 
-# 用途：下载并校验固定版本的 etcd，将其安装到项目本地 .tools/ 目录。
-# 用法：./scripts/install-etcd.sh
-# 支持 Linux 与 macOS(arm64/amd64)。版本、下载地址与校验和都固定在
-# 下方，与上游 releases 页的 SHA256SUMS 一致。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +24,6 @@ case "${host_arch}" in
         ;;
 esac
 
-# Linux 使用 tar.gz,macOS 使用 zip,校验和逐平台固定。
 platform="${etcd_os}-${etcd_arch}"
 case "${platform}" in
     linux-amd64)
@@ -64,7 +58,6 @@ if [[ ! -f "${archive}" ]]; then
     curl --fail --location --silent --show-error "${download_url}" --output "${archive}"
 fi
 
-# macOS 自带 shasum 而没有 sha256sum,两者取其一。
 if command -v sha256sum >/dev/null 2>&1; then
     actual_sha256="$(sha256sum "${archive}" | awk '{print $1}')"
 else

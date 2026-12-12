@@ -2,7 +2,6 @@ syntax = "proto3";
 package realmmesh.protocol.scene.v1;
 option optimize_for = LITE_RUNTIME;
 
-// S1–S3 已接线进入、移动、查询与静态双实例转场。
 enum MessageId {
     MESSAGE_ID_UNSPECIFIED = 0;
     MESSAGE_ID_C2S_ENTER_SCENE = 1501;
@@ -69,7 +68,6 @@ message SceneCommandResult {
 message SceneState {
     Phase phase = 1;
     uint64 last_scene_seq = 2;
-    // 未曾确认指令时无 last_result / confirmed_location。
     SceneCommandResult last_result = 3;
     Location confirmed_location = 4;
     uint64 binding_epoch = 5;

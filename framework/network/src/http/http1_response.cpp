@@ -8,7 +8,6 @@
 namespace realm::network {
 namespace {
 
-// 词法助手收敛在 http1_lexing.hpp(请求侧/响应侧共用)。
 using lexing::equals_ignore_case;
 
 std::string_view reason_phrase(int status) {
@@ -31,7 +30,7 @@ std::string_view reason_phrase(int status) {
     }
 }
 
-}  // namespace
+}
 
 const std::string* Http1Response::header(std::string_view name) const {
     for (const auto& [key, value] : headers) {
@@ -71,4 +70,4 @@ std::string serialize_http1_response(
     return serialized;
 }
 
-}  // namespace realm::network
+}

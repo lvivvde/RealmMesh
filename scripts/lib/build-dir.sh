@@ -1,16 +1,8 @@
 #!/usr/bin/env bash
 
-# 构建目录信息的读取端(#122)。cmake/RealmMeshBuildDirInfo.cmake 在配置期写出
-# build/.build-dirs/<preset>.txt 与 <binaryDir>/realmmesh-build-dir.txt;这里只读
-# 这两份结果，不解析 CMakePresets.json —— 预设继承、宏展开与用户预设的规则只有
-# CMake 自己算得对。
-#
-# 只依赖 POSIX 工具与 bash 3.2 语法(macOS 自带 bash)。
-
 realmmesh_default_preset="dev"
 
 realmmesh_is_valid_preset_name() {
-    # 与 cmake/RealmMeshBuildDirInfo.cmake 的 REALMMESH_PRESET_NAME_REGEX 一致。
     [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]]
 }
 
@@ -27,7 +19,6 @@ realmmesh_configure_hint() {
         "$1" "$1" >&2
 }
 
-# 读键值文本中某个键的值(取首个匹配)。
 realmmesh_build_dir_info_value() {
     sed -n "s/^$2=//p" "$1" | head -n 1
 }
@@ -36,8 +27,6 @@ realmmesh_physical_dir() {
     (cd "$1" 2>/dev/null && pwd -P)
 }
 
-# 输出 <root> 下预设 <preset> 已配置的构建目录。登记缺失、目录未配置、身份
-# 不符或来自另一棵源码树时返回非零，并在 stderr 说明如何配置。
 realmmesh_resolve_build_dir() {
     local realmmesh_root_dir="$1"
     local realmmesh_preset="$2"
@@ -77,7 +66,6 @@ realmmesh_resolve_build_dir() {
         return 1
     fi
 
-    # 物理路径比较:macOS 的 /var 是 /private/var 的符号链接。
     local realmmesh_identity_source realmmesh_identity_binary
     realmmesh_identity_source="$(realmmesh_build_dir_info_value \
         "${realmmesh_identity}" source_dir)"
@@ -101,8 +89,6 @@ realmmesh_resolve_build_dir() {
     printf '%s\n' "${realmmesh_binary_dir}"
 }
 
-# 输出 <root> 下预设 <preset> 构建出的 bin/<name>;构建目录不可用或可执行文件
-# 缺失时返回非零并提示构建命令。
 realmmesh_resolve_built_binary() {
     local realmmesh_build_dir
     realmmesh_build_dir="$(realmmesh_resolve_build_dir "$1" "$2")" || return 1
@@ -115,8 +101,6 @@ realmmesh_resolve_built_binary() {
     printf '%s\n' "${realmmesh_binary}"
 }
 
-# 输出本次使用的 cmake:系统 PATH 优先,.tools/cmake 兜底;ctest 取同一目录下的
-# 那份(同一分发)。都没有时返回非零并说明。
 realmmesh_find_cmake() {
     if command -v cmake >/dev/null 2>&1; then
         command -v cmake
@@ -129,9 +113,6 @@ realmmesh_find_cmake() {
     fi
 }
 
-# 根目录的 compile_commands.json 是指向所选预设编译数据库的符号链接;切换
-# 预设时跟着改指向。用户自己放的普通文件不动。
-# 用法:realmmesh_link_compile_commands <root> <构建目录> <preset>
 realmmesh_link_compile_commands() {
     local realmmesh_root_dir="$1"
     local realmmesh_database="$2/compile_commands.json"

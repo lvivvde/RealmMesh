@@ -120,8 +120,6 @@ client_connection_callback(HQUIC, void* context, QUIC_CONNECTION_EVENT* event) {
     auto* state = static_cast<ClientState*>(context);
     switch (event->Type) {
     case QUIC_CONNECTION_EVENT_CONNECTED: {
-        // 流就绪之后才唤醒主线程:StreamSend 依赖 StreamOpen 写入的句柄,
-        // 若先置位,主线程可能抢在 StreamOpen 之前发送,拿到空句柄。
         if (QUIC_FAILED(state->api->StreamOpen(
                 state->connection,
                 QUIC_STREAM_OPEN_FLAG_NONE,
@@ -264,8 +262,6 @@ TEST(QuicTransportTest, ExchangesAFramedMessageOverOneVerifiedStream) {
         &configuration)));
     QUIC_CREDENTIAL_CONFIG credential{};
     credential.Type = QUIC_CREDENTIAL_TYPE_NONE;
-    // CaCertificateFile 只进 OpenSSL 内置校验;MsQuic 仅在 Linux 上默认走内置
-    // 校验,macOS 默认交给系统 SecTrust,不认测试自签 CA,故显式指定。
     credential.Flags = static_cast<QUIC_CREDENTIAL_FLAGS>(
         QUIC_CREDENTIAL_FLAG_CLIENT |
         QUIC_CREDENTIAL_FLAG_SET_CA_CERTIFICATE_FILE |
@@ -360,5 +356,5 @@ TEST(QuicTransportTest, ExchangesAFramedMessageOverOneVerifiedStream) {
     MsQuicClose(api);
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

@@ -42,7 +42,6 @@ QueueAdmissionSecurityConfig valid_config() {
 TEST(AdmissionSecurityConfigTest, AcceptsSeparatedRolesAndRotationRings) {
     auto config = valid_config();
     const auto old_queue_seed = parse_identity_seed_hex(old_queue_seed_hex);
-    // Overlap is legal inside one role when kid and key remain unique.
     config.queue_number_verification_keys.push_back(
         {.kid = "queue-v1",
          .public_key = ed25519_public_key_from_seed(old_queue_seed)});
@@ -117,5 +116,5 @@ TEST(AdmissionSecurityConfigTest, ParsesPublicKeysStrictly) {
         CompactJwsVerifier(Ed25519PublicKey{}), std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

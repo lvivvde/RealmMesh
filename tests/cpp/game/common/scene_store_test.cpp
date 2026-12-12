@@ -579,8 +579,6 @@ TEST_F(SceneStoreTest, EpochExhaustionDoesNotWrapOrChangeBinding) {
 }
 
 #ifdef __linux__
-// Linux 安装器把工具放在仓库 .tools，不保证加入 PATH；macOS 使用 Homebrew。
-// 真实启动和 mongosh 回读覆盖同一个调用缝，不能只检查 CMake 字符串。
 class ScopedToolEnvironment final {
 public:
     ScopedToolEnvironment(const char* name, const char* value)
@@ -615,7 +613,6 @@ TEST(SceneToolDiscoveryTest, StartsAndReadsRepositoryToolsOutsidePath) {
 }
 #endif
 
-// 独占的真实副本集启用测试命令，故障点绝不作用于共享 CTest 后端。
 TEST(SceneCommitRecoveryTest, FailedDurabilityAcknowledgementRequiresReadback) {
     test_support::MongodProcess mongod(
         test_support::MongodProcess::TestCommands::Enabled);
@@ -643,8 +640,6 @@ const r = db.runCommand({configureFailPoint: 'failCommand', mode: {times: 1}, da
         failure = error.what();
     }
     SCOPED_TRACE(failure);
-    // 注入的 writeConcernError 不等待多数提交；一次旧值不能证明未提交。
-    // 在截止内继续 majority 回读，直到精确结果可见，不能重置序号。
     auto observed = store.scene_state(key);
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds{3};
@@ -666,5 +661,5 @@ const r = db.runCommand({configureFailPoint: 'failCommand', mode: {times: 1}, da
         "2");
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

@@ -32,7 +32,7 @@ bool within_npc_reach(const common::SceneLocation& location, const common::Scene
     return location.shard_id == npc.shard_id && std::abs(dx) + std::abs(dy) <= 2;
 }
 
-}  // namespace
+}
 
 void EdgeRuntimeRealmOutbox::send(
     edge::EdgeConnectionId session, std::vector<std::byte> payload) {
@@ -264,7 +264,6 @@ void RealmSessions::complete(std::size_t max_completions) {
         const auto data = std::move(pending->second);
         pending_.erase(pending);
 
-        // 会话已关闭或被顶替:写已落库,回包丢弃。
         const auto found = sessions_.find(data.session);
         if (found == sessions_.end() ||
             found->second.account_id != data.account_id) {
@@ -303,8 +302,6 @@ void RealmSessions::process_next(edge::EdgeConnectionId id, Session& session) {
 template <typename Step>
 bool RealmSessions::guarded(
     edge::EdgeConnectionId id, const Request& request, Step&& step) {
-    // 训练规则在帧线程执行,Lua 报错或返回值形状不对时抛异常;
-    // 收敛为该请求的 3010,会话与进程都保持。
     try {
         return step();
     } catch (const std::exception& error) {
@@ -499,7 +496,6 @@ bool RealmSessions::submit(
     if (pool_.in_flight() >= pool_.capacity()) return throttle();
 
     const auto data_id = next_data_id_++;
-    // 任务不得抛异常:数据源故障收敛为 ok=false,帧线程回 3010。
     auto guarded = [job = std::move(job)]() noexcept {
         try {
             return job();
@@ -708,8 +704,6 @@ void RealmSessions::finish_train(
             "character not owned");
         return;
     }
-    // 条件写未命中说明库里的序号已被别处推进(如被顶替会话的在途写):
-    // 以库为准刷新缓存,恰好等于本 seq 视为重放。
     session.character = write->character;
     if (write->committed || write->character.last_training_seq == seq) {
         send_train_result(
@@ -766,4 +760,4 @@ common::CharacterSummary RealmSessions::summary(
     return summary;
 }
 
-}  // namespace realm::game::realm
+}

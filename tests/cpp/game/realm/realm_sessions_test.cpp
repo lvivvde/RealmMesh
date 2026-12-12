@@ -85,7 +85,6 @@ protected:
         ASSERT_TRUE(sessions_->handle(session, common::encode(message, request_id)));
     }
 
-    /// 推进帧尾,直到 session 收到第 count 条回包。
     [[nodiscard]] const std::vector<std::byte>& reply(
         EdgeConnectionId session, std::size_t count = 1) {
         const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -115,7 +114,6 @@ protected:
         return error.has_value() ? static_cast<int>(error->code()) : -1;
     }
 
-    /// 入场、创建一个角色并选中,回包计数推进到 2。
     [[nodiscard]] std::uint64_t enter_game(EdgeConnectionId session) {
         sessions_->enter(session, account);
         common::CreateCharacter create;
@@ -520,7 +518,6 @@ TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     EXPECT_FALSE(result->replayed());
     EXPECT_EQ(store_.stored(id)->exp, 10U);
 
-    // 重放上一个 seq:不再计算,回当前状态并标 replayed。
     request(first, train, 4);
     result = common::decode_train_result(reply(first, 4));
     ASSERT_TRUE(result.has_value());
@@ -588,7 +585,6 @@ TEST_F(RealmSessionsTest, PipelinedRequestsRunInArrivalOrder) {
     select.set_character_id(5);
     common::Train train;
     train.set_seq(1);
-    // 同一帧内连发:训练须等选择完成后才按游戏中阶段处理。
     request(first, select, 1);
     request(first, train, 2);
     EXPECT_TRUE(common::decode_character_selected(reply(first, 1)));
@@ -601,7 +597,6 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);
 
-    // 旧会话的训练写停在工作线程里时,新会话入场。
     store_.close_gate();
     common::Train train;
     train.set_seq(1);
@@ -615,7 +610,6 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     EXPECT_EQ(common::realm_request_id(*replies[2]), 0U);
     EXPECT_EQ(sessions_->phase(second), RealmSessionPhase::Selecting);
 
-    // 在途写照常落库,旧会话的回包被丢弃。
     store_.open_gate();
     request(second, common::ListCharacters{}, 1);
     const auto list = common::decode_character_list(reply(second, 1));
@@ -763,13 +757,13 @@ TEST_F(RealmSessionsTest, FullDataPoolThrottlesWithRetryAfter) {
 
 TEST_F(RealmSessionsTest, OverlongPerSessionBacklogIsThrottled) {
     RealmConfig config;
-    config.max_pending_per_session = 2;  // 在途 + 排队
+    config.max_pending_per_session = 2;
     auto& realm = sessions(config);
     realm.enter(first, account);
     store_.close_gate();
-    request(first, common::ListCharacters{}, 1);  // 在途
-    request(first, common::ListCharacters{}, 2);  // 排队
-    request(first, common::ListCharacters{}, 3);  // 超出
+    request(first, common::ListCharacters{}, 1);
+    request(first, common::ListCharacters{}, 2);
+    request(first, common::ListCharacters{}, 3);
     EXPECT_EQ(error_code(reply(first, 1)), common::edge_error_throttled);
     EXPECT_EQ(common::edge_request_id(reply(first, 1)), 3U);
     store_.open_gate();
@@ -777,8 +771,6 @@ TEST_F(RealmSessionsTest, OverlongPerSessionBacklogIsThrottled) {
     EXPECT_EQ(common::realm_request_id(reply(first, 3)), 2U);
 }
 
-/// 规则在部分经验区间报错(启动试调发现不了):该请求回 3010,会话与
-/// 阶段保持,其他请求照常。
 TEST_F(RealmSessionsTest, RuleErrorsAnswerUnavailableAndKeepSession) {
     const auto path = std::filesystem::temp_directory_path() /
                       "realm_sessions_faulty_rule.lua";
@@ -800,8 +792,6 @@ return {
     store_.add(account, {.character_id = 5, .name = "Broken", .exp = 500});
     const auto id = enter_game(first);
 
-    // enter_game 已进入游戏中;换新会话从选角开始。选择一个等级算不出来
-    // 的角色:3010,仍在选角阶段。
     realm.enter(second, account);
     common::SelectCharacter select;
     select.set_character_id(5);
@@ -835,4 +825,4 @@ TEST_F(RealmSessionsTest, NonRealmOrServerMessagesAreNotHandled) {
     EXPECT_FALSE(realm.handle(first, garbage));
 }
 
-}  // namespace
+}

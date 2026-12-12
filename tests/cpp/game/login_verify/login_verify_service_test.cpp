@@ -1,7 +1,3 @@
-/// 健全服集成测试(唯一动 socket 的缝):真实 TLS loopback,服务绑内核
-/// 临时端口、std::jthread 驱动 tick;主线程自建 OpenSSL 客户端(先例:
-/// http_server_test)走完整 HTTPS 请求,断言签发/JWKS/健康与拒绝档位。
-
 #include "realmmesh/game/login_verify/login_verify_service.hpp"
 
 #include "realmmesh/game/common/player_data_store.hpp"
@@ -70,7 +66,6 @@ void write_all(SSL* ssl, std::string_view bytes) {
     }
 }
 
-/// 读完响应头后按 Content-Length 读取(keep-alive 服务端不会主动关连接)。
 [[nodiscard]] std::string read_response(SSL* ssl) {
     std::string response;
     char buffer[4096];
@@ -101,13 +96,11 @@ void write_all(SSL* ssl, std::string_view bytes) {
     return response;
 }
 
-/// 一条 TLS 连接上完成一次请求-响应;失败返回空(用例侧断言有值)。
 [[nodiscard]] std::optional<std::string> https_exchange(
     std::uint16_t port, std::string_view request) {
     SslContextPtr context(SSL_CTX_new(TLS_client_method()));
     SSL_CTX_set_verify(context.get(), SSL_VERIFY_NONE, nullptr);
     SslPtr ssl(SSL_new(context.get()));
-    // 服务端握手要求协商出 ALPN(http/1.1),不带即被回绝关闭。
     static constexpr std::array<unsigned char, 9> alpn{
         8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
     EXPECT_EQ(SSL_set_alpn_protos(ssl.get(), alpn.data(), alpn.size()), 0);
@@ -303,7 +296,6 @@ TEST_F(LoginVerifyServiceTest, ServesJwksOverTls) {
     const std::string& response = *exchanged;
     EXPECT_EQ(status_of(response), 200);
     EXPECT_EQ(body_of(response), local_codec().jwks());
-    // JWKS 的 kid 与服务配置一致(即自签 token 使用的 kid)。
     EXPECT_NE(body_of(response).find(std::string{kKid}), std::string_view::npos);
 }
 
@@ -315,5 +307,5 @@ TEST_F(LoginVerifyServiceTest, ServesHealthzOverTls) {
     EXPECT_EQ(body_of(response), "ok");
 }
 
-}  // namespace
-}  // namespace realm::game::login_verify
+}
+}

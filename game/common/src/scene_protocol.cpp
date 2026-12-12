@@ -55,7 +55,7 @@ bool valid(const SceneState& m, std::uint64_t id) {
     return m.phase() != scene_v1::PHASE_ACTIVE ||
            (m.has_snapshot() && m.last_scene_seq() != 0);
 }
-}  // namespace
+}
 
 bool valid_transfer_snapshot(
     const SceneCommandResult& result,
@@ -216,4 +216,4 @@ std::optional<SceneUnavailable> decode_scene_unavailable(
             return valid(m, id);
         });
 }
-}  // namespace realm::game::common
+}

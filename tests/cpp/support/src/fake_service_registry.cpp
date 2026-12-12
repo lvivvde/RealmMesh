@@ -22,7 +22,7 @@ void publish_event(
     }
 }
 
-}  // namespace
+}
 
 cluster::RegistrationResult FakeServiceRegistry::register_instance(
     const cluster::ServiceInstance& instance, std::chrono::seconds lease_ttl) {
@@ -173,4 +173,4 @@ FakeServiceRegistry::handlers_for_locked(
     return handlers;
 }
 
-}  // namespace realm::test_support
+}

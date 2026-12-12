@@ -46,7 +46,7 @@ parse_realm_envelope(std::span<const std::byte> payload) {
     return envelope;
 }
 
-}  // namespace
+}
 
 std::optional<RealmMessageId> realm_message_id(
     std::span<const std::byte> payload) {
@@ -282,4 +282,4 @@ std::optional<PartyState> decode_party_changed(std::span<const std::byte> payloa
     return detail::decode_message<PartyState>(payload, realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED);
 }
 
-}  // namespace realm::game::common
+}

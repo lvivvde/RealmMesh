@@ -1,8 +1,3 @@
-/// 服务边集成测试(规格缝 2,唯一动 socket 的缝):真实 TLS loopback,
-/// HttpServer 起在临时端口、std::jthread 驱动 poll_once;主线程自建
-/// OpenSSL 客户端(先例:tls_tcp_transport_test)断言 TLS 1.3 + ALPN
-/// 协商、keep-alive 复用、协议错误回绝后关闭。
-
 #include "realmmesh/network/http/http_server.hpp"
 
 #include <gtest/gtest.h>
@@ -61,7 +56,6 @@ void write_all(SSL* ssl, std::string_view bytes) {
     }
 }
 
-/// 服务端每个响应都带 Content-Length(规格):读到响应体齐整为止。
 [[nodiscard]] std::string read_response(SSL* ssl) {
     std::string wire;
     std::array<char, 2048> buffer{};
@@ -101,8 +95,6 @@ void write_all(SSL* ssl, std::string_view bytes) {
     return wire;
 }
 
-/// 服务端回绝后关闭连接;服务端析构 TLS 对象不发送 close_notify,
-/// 客户端按 OpenSSL 报零返回/系统层 EOF 处理皆可。
 void expect_connection_closed(SSL* ssl) {
     std::array<char, 64> buffer{};
     std::size_t received = 0;
@@ -178,8 +170,6 @@ public:
 
     void expect_closed() { expect_connection_closed(ssl_.get()); }
 
-    /// 发送 close_notify 并对 TCP 写方向发 FIN,读方向仍可收响应
-    /// (TLS 1.3 半关闭);服务端此后看到的 EOF 在水平触发下恒可读。
     void half_close() {
         ASSERT_GE(SSL_shutdown(ssl_.get()), 0);
         ASSERT_EQ(::shutdown(socket_->get(), SHUT_WR), 0);
@@ -253,7 +243,6 @@ TEST(HttpServerTest, ServesKeepAliveRequestsOverTls13WithAlpn) {
     EXPECT_NE(first.find("Connection: keep-alive"), std::string::npos);
     EXPECT_NE(first.rfind("queue-progress"), std::string::npos);
 
-    // 同一连接上第二个请求:keep-alive 复用(规格 §3 keep-alive)。
     client.send("POST /v1/login/verify HTTP/1.1\r\n"
                 "Host: login.realmmesh.example\r\n"
                 "Content-Length: 19\r\n"
@@ -276,8 +265,6 @@ TEST(HttpServerTest, ServesKeepAliveRequestsOverTls13WithAlpn) {
     EXPECT_EQ(requests[1].body, "{\"account\":\"edwin\"}");
 }
 
-/// HTTP/1.0 请求 → 505 响应 + 连接关闭(规格:协议层错误由服务边回绝,
-/// 不进 handler,响应后必须关闭)。
 TEST(HttpServerTest, RejectsUnsupportedVersionThenCloses) {
     HttpServerConfig config;
     config.tls_identity = {
@@ -309,8 +296,6 @@ TEST(HttpServerTest, RejectsUnsupportedVersionThenCloses) {
     server_thread.join();
 }
 
-/// Connection: close 请求 → 响应携带 Connection: close,服务端响应后
-/// 主动关闭(规格 §3 响应序列化)。
 TEST(HttpServerTest, HonorsClientRequestedClose) {
     HttpServerConfig config;
     config.tls_identity = {
@@ -353,9 +338,6 @@ TEST(HttpServerTest, HonorsClientRequestedClose) {
     return config;
 }
 
-/// 挂起响应(#98,ADR-0007 补记):handler 挂起后 poll_once 不回写,
-/// 同连接上流水线到达的下一个请求在补发前不进 handler;属主线程
-/// complete 后按序回写,keep-alive 连接继续服务。
 TEST(HttpServerTest, DeferredResponseHoldsPipelinedRequestsUntilCompleted) {
     std::vector<std::string> dispatched;
     std::vector<std::pair<HttpResponseToken, std::string>> pending;
@@ -418,8 +400,6 @@ TEST(HttpServerTest, DeferredResponseHoldsPipelinedRequestsUntilCompleted) {
     server_thread.join();
 }
 
-/// 挂起中的连接仍受截止约束:超时关闭后 complete 返回 false,迟到的
-/// 结果被丢弃而不是写进复用了同一句柄的新连接。
 TEST(HttpServerTest, CompletingAfterConnectionClosedReturnsFalse) {
     auto config = test_config();
     config.idle_timeout = std::chrono::milliseconds(100);
@@ -449,8 +429,6 @@ TEST(HttpServerTest, CompletingAfterConnectionClosedReturnsFalse) {
         token.load(), {.status = 200, .headers = {}, .body = "late"}));
 }
 
-/// 客户端发完请求即半关闭(close_notify):挂起中的响应照常补发,
-/// 写完后服务端再关闭连接,而不是在对端 EOF 时丢弃响应。
 TEST(HttpServerTest, DeferredResponseSurvivesClientHalfClose) {
     std::atomic<HttpResponseToken> token{0};
     std::atomic<bool> deferred{false};
@@ -481,7 +459,6 @@ TEST(HttpServerTest, DeferredResponseSurvivesClientHalfClose) {
     TlsClient client;
     ASSERT_NO_FATAL_FAILURE(client.connect(server.local_port()));
     client.send("GET /slow HTTP/1.1\r\nHost: x\r\n\r\n");
-    // 先确认已挂起,close_notify 再单独到达(与请求同批到达是另一条路径)。
     const auto deferred_by =
         std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!deferred.load() && std::chrono::steady_clock::now() < deferred_by) {
@@ -489,7 +466,6 @@ TEST(HttpServerTest, DeferredResponseSurvivesClientHalfClose) {
     }
     ASSERT_TRUE(deferred.load());
     ASSERT_NO_FATAL_FAILURE(client.half_close());
-    // 留出几轮 poll,让服务端先读到 close_notify 再补发。
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
     release = true;
@@ -500,12 +476,9 @@ TEST(HttpServerTest, DeferredResponseSurvivesClientHalfClose) {
 
     stop = true;
     server_thread.join();
-    // complete() 返回前就已回写并关连接,客户端可能先于 completed 的写入看到
-    // 关闭;join 之后再读。
     EXPECT_TRUE(completed.load());
 }
 
-/// 同步 handler 与挂起 handler 共存:立即返回 Http1Response 的分支照旧回写。
 TEST(HttpServerTest, DeferringHandlerMayAnswerImmediately) {
     HttpServer server(
         "127.0.0.1",
@@ -528,5 +501,5 @@ TEST(HttpServerTest, DeferringHandlerMayAnswerImmediately) {
     server_thread.join();
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

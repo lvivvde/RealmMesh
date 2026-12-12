@@ -40,4 +40,4 @@ public:
         return get_scene_state(deadline);
     }
 };
-}  // namespace realm::game::client
+}

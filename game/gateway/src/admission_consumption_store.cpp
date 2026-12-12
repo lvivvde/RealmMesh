@@ -258,8 +258,6 @@ std::optional<std::chrono::seconds> retention_ttl(
     if (count < 0 || count == std::numeric_limits<std::int64_t>::max()) {
         return std::nullopt;
     }
-    // consume_until 是含端点；多保留一秒，避免 lease 在仍可验证的最后
-    // 一秒提前删除 Consumed。
     return std::chrono::seconds{count + 1};
 }
 
@@ -321,7 +319,7 @@ std::optional<StoredRecord> decode_record(std::string_view text) {
     };
 }
 
-}  // namespace
+}
 
 AdmissionConsumptionDigestKey parse_admission_consumption_digest_key(
     std::string_view value) {
@@ -808,4 +806,4 @@ bool EtcdAdmissionConsumptionStore::available() const noexcept {
 
 bool EtcdAdmissionConsumptionStore::probe() { return impl_->probe(); }
 
-}  // namespace realm::game::gateway
+}

@@ -16,9 +16,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-/// 解析一段 Lua 根表:走与生产同一入口 parse_gateway_config,不复制字段名;
-/// 其余字段吃生产默认值。conn_capacity 生产上来自接入面配置,这里给一个
-/// 合法值,好让解析结果直接过 validate。
 [[nodiscard]] GatewayConfig parse_lua(
     std::string_view admission_block, std::string_view root_fields = "") {
     const std::string source =
@@ -34,8 +31,6 @@ using namespace std::chrono_literals;
     return config;
 }
 
-/// 一份能通过校验的完整登录配置:负例只在它之上改一个字段,免得断言
-/// 被"另一个字段本来就不合法"掩盖。
 [[nodiscard]] GatewayLoginConfig valid_config() {
     GatewayLoginConfig config;
     config.conn_capacity = 20;
@@ -72,8 +67,6 @@ TEST(GatewayLoginConfigTest, RejectsInvalidCapacityRetryAndEndpoint) {
     EXPECT_THROW(config.validate(), std::invalid_argument);
 }
 
-/// 单次拉取必须有超时、工作线程至少一个(#98):否则一次卡住的存储查询会
-/// 无限占住会话与拉取槽位。
 TEST(GatewayLoginConfigTest, RejectsZeroFetchWorkersOrTimeout) {
     GatewayLoginConfig config = valid_config();
     config.fetch_workers = 0;
@@ -109,8 +102,6 @@ TEST(GatewayLoginConfigTest, RejectsIncompleteAdmissionConfiguration) {
     EXPECT_THROW(config.validate(), std::invalid_argument);
 }
 
-/// 验证键环:kid 必须唯一且每条都指名公钥所在的环境变量。空环意味着
-/// 没有任何 Grant 能被验证——静默放行等于关掉准入,必须启动即拒。
 TEST(GatewayLoginConfigTest, RejectsMalformedAdmissionKeyRing) {
     GatewayLoginConfig config = valid_config();
     ASSERT_EQ(config.admission_grant_keys.size(), 1U);
@@ -126,7 +117,6 @@ TEST(GatewayLoginConfigTest, RejectsMalformedAdmissionKeyRing) {
         {.kid = "", .public_key_environment = "REALMMESH_ADMISSION_GRANT_PUBLIC_KEY"}};
     EXPECT_THROW(config.validate(), std::invalid_argument);
 
-    // 轮换重叠期允许活动键 + 退休键并存,但 kid 不得重复。
     config.admission_grant_keys = {
         {.kid = "admission-grant-v1",
          .public_key_environment = "REALMMESH_ADMISSION_GRANT_PUBLIC_KEY"},
@@ -142,8 +132,6 @@ TEST(GatewayLoginConfigTest, RejectsMalformedAdmissionKeyRing) {
     EXPECT_NO_THROW(config.validate());
 }
 
-/// 配置可以收紧但不能抬高协议硬上限(admission_grant_max_window):窗口
-/// 大于上限会让 Queue 的合法签发在网关侧被误判为过期。
 TEST(GatewayLoginConfigTest, RejectsGrantWindowOutsideProtocolLimits) {
     GatewayLoginConfig config = valid_config();
     config.admission_grant_window = 0s;
@@ -156,8 +144,6 @@ TEST(GatewayLoginConfigTest, RejectsGrantWindowOutsideProtocolLimits) {
     EXPECT_NO_THROW(config.validate());
 }
 
-/// 退役的单 kid 键名一律拒绝:静默忽略会让运维以为改生效了,而网关仍在
-/// 用别的 kid 验签(见 #79 的 cutover 要求)。
 TEST(GatewayLoginConfigTest, LoaderRejectsRetiredSingleKidKeyName) {
     EXPECT_THROW(
         static_cast<void>(parse_lua(
@@ -165,7 +151,6 @@ TEST(GatewayLoginConfigTest, LoaderRejectsRetiredSingleKidKeyName) {
         std::invalid_argument);
 }
 
-/// 键环从 Lua 装载:轮换重叠期两条都要进环,窗口按秒解析。
 TEST(GatewayLoginConfigTest, LoaderParsesKeyRingForRotationOverlap) {
     const auto config = parse_lua(
         "grant_keys = { { kid = \"admission-grant-v2\", "
@@ -183,5 +168,5 @@ TEST(GatewayLoginConfigTest, LoaderParsesKeyRingForRotationOverlap) {
     EXPECT_NO_THROW(config.login.validate());
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

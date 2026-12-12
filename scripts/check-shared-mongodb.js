@@ -1,4 +1,3 @@
-// URI 来自环境，不出现在 argv 或输出；仅清理本次探针自己的文档。
 try {
     const conn = new Mongo(process.env.REALMMESH_MONGODB_URI);
     const database = conn.getDB('realmmesh');

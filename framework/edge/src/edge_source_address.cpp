@@ -145,7 +145,7 @@ std::optional<std::string> forwarded_for_value(std::string_view element) {
     return std::nullopt;
 }
 
-}  // namespace
+}
 
 EdgeSourceMode parse_edge_source_mode(std::string_view value) {
     if (value == "direct_peer") return EdgeSourceMode::DirectPeer;
@@ -262,4 +262,4 @@ std::optional<std::string> EdgeSourceNormalizer::normalize(
     return impl_->normalize(source);
 }
 
-}  // namespace realm::edge
+}

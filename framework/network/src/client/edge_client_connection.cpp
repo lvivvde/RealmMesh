@@ -14,7 +14,7 @@ namespace {
 
 constexpr std::size_t kReadChunk = 4096;
 
-}  // namespace
+}
 
 ClientDialResult EdgeClientConnection::dial(std::string_view host,
                                             std::uint16_t port,
@@ -74,4 +74,4 @@ std::optional<std::vector<std::byte>> EdgeClientConnection::receive_frame(
     }
 }
 
-}  // namespace realm::network::client
+}

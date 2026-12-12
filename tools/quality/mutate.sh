@@ -19,9 +19,7 @@ include_regex="$2"
 shift 2
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-# shellcheck source=../../scripts/lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
-# shellcheck source=../../scripts/lib/build-jobs.sh
 source "${project_root}/scripts/lib/build-jobs.sh"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -56,7 +54,6 @@ if [[ -z "${binary}" ]]; then
     exit 64
 fi
 
-# 变异范围在编译期由 Mull 插件读取；范围变化时重建目标，避免沿用旧范围的目标文件。
 config="${build_dir}/mull.yml"
 include_json="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "${include_regex}")"
 new_config="$(cat <<EOF

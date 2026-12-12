@@ -21,7 +21,6 @@ TEST(ParseMetricsLineTest, ParsesPlainAndLabeledSeries) {
     EXPECT_EQ(snapshot.total("edge_sessions"), 3.5);
     EXPECT_TRUE(snapshot.has("edge_sessions"));
     EXPECT_FALSE(snapshot.has("missing_metric"));
-    // 前缀同名不算命中(name 边界)。
     parse_metrics_line("verify_requests_total_extra 9", snapshot);
     EXPECT_EQ(snapshot.total("verify_requests_total"), 5);
 }
@@ -44,5 +43,5 @@ TEST(ScrapeMetricsTest, ParsesPrometheusBody) {
     EXPECT_EQ(snapshot.total("edge_sessions"), 42);
 }
 
-}  // namespace
-}  // namespace realm::loadgen
+}
+}

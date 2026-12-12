@@ -20,7 +20,6 @@ public:
         return !closed_;
     }
     void close() noexcept override { closed_ = true; }
-    // 压测止于入场受理,不跑 Realm 业务。
     [[nodiscard]] client::RealmReply<client::RealmRoster> list_characters(
         client::TimePoint) override {
         return {};
@@ -376,5 +375,5 @@ TEST(LoginChainMetricsTest, PreservesGatewayDialAttachBucketing) {
     }
 }
 
-}  // namespace
-}  // namespace realm::loadgen
+}
+}

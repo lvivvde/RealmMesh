@@ -8,9 +8,6 @@
 #include "realmmesh/game/common/base64url.hpp"
 #include "realmmesh/game/common/json.hpp"
 
-// 本用例锁定的是**测试夹具**的保真度,不是生产契约:v1 admitted 排队号牌
-// 已随 #82 从生产库删除(见 docs/adr/0009),夹具保留只为让负例测试能铸出
-// 旧世界的凭据并断言生产系统拒绝它。
 namespace realm::game::common {
 namespace {
 
@@ -63,10 +60,6 @@ TEST(LegacyQueueNumberCodecTest, RoundTripsAdmittedTicket) {
     EXPECT_EQ(decoded->number, 42U);
 }
 
-// #79 replacement point: the v1 credential proves only a queue number and
-// release bit. It has no subject, identity-token binding, audience, purpose,
-// or explicit wire version — which is exactly why the production library no
-// longer ships it, and why the fixture must reproduce that shape verbatim.
 TEST(LegacyQueueNumberCodecTest, V1PayloadHasNoIdentityBindingOrContext) {
     const auto token = test_codec().issue(test_claims());
     const auto first = token.find('.');
@@ -95,7 +88,6 @@ TEST(LegacyQueueNumberCodecTest, V1PayloadHasNoIdentityBindingOrContext) {
 TEST(LegacyQueueNumberCodecTest, AcceptsWithinLeewayAfterExpiry) {
     const LegacyQueueNumberCodec codec = test_codec();
     const auto token = codec.issue(test_claims());
-    // 容差边界内(60s)仍有效,超出即拒绝。
     const auto claims = test_claims();
     EXPECT_TRUE(
         codec.validate(token, claims.expires_at + common::jws_clock_leeway)
@@ -137,5 +129,5 @@ TEST(LegacyQueueNumberCodecTest, RejectsGarbage) {
     EXPECT_FALSE(codec.validate("a.b.c", at_time(1'700'000'100)).has_value());
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

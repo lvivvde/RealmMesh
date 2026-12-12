@@ -164,4 +164,4 @@ void EdgeConnectionTable::erase(Table::iterator session) {
     }
 }
 
-}  // namespace realm::edge
+}

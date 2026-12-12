@@ -289,5 +289,5 @@ TEST(LoggerTest, DevelopmentCanFallBackToStderrButProductionFailsClosed) {
         std::filesystem::filesystem_error);
 }
 
-}  // namespace
-}  // namespace realm::observability
+}
+}

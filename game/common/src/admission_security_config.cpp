@@ -11,8 +11,6 @@ void QueueAdmissionSecurityConfig::validate() const {
             "Queue Scheduler requires one active signing key per credential role");
     }
 
-    // 构造模块即执行各自的 kid、key ring、TTL/window/issuer/deployment
-    // 校验；对象只活到本函数返回，不启动或切换任何线上协议。
     static_cast<void>(QueueNumberV2Codec(
         *active_queue_number_key,
         queue_number_verification_keys,
@@ -61,4 +59,4 @@ void QueueAdmissionSecurityConfig::validate() const {
     }
 }
 
-}  // namespace realm::game::common
+}

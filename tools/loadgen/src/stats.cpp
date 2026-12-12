@@ -44,7 +44,6 @@ double LatencyRecorder::percentile(double p) const {
     if (samples_.empty()) {
         return 0;
     }
-    // 就近秩:第 ceil(p*n) 个样本(1 起),与 prometheus 分位语义同向。
     auto sorted = samples_;
     std::sort(sorted.begin(), sorted.end());
     const auto rank = static_cast<std::size_t>(
@@ -99,4 +98,4 @@ void PhaseCounters::merge(const PhaseCounters& other) {
     }
 }
 
-}  // namespace realm::loadgen
+}

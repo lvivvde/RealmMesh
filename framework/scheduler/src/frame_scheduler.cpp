@@ -23,7 +23,7 @@ std::chrono::nanoseconds calculate_frame_duration(std::uint32_t tick_rate) {
     return duration;
 }
 
-}  // namespace
+}
 
 IFrameClock::TimePoint SteadyFrameClock::now() const noexcept {
     return std::chrono::steady_clock::now();
@@ -48,4 +48,4 @@ void FrameScheduler::set_frame_observer(FrameObserver observer) {
     observer_ = std::move(observer);
 }
 
-}  // namespace realm::scheduler
+}

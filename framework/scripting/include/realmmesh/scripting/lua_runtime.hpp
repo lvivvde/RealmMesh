@@ -94,4 +94,4 @@ private:
     std::unordered_map<std::string, Module> modules_;
 };
 
-}  // namespace realm::scripting
+}

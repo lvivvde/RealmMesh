@@ -27,13 +27,8 @@ namespace edge_v1 = ::realmmesh::protocol::edge::v1;
 namespace realm_v1 = ::realmmesh::protocol::realm::v1;
 namespace net_client = ::realm::network::client;
 
-/// Queue Scheduler 的 HTTPS 错误模型与 Edge 错误码分属两个编号空间
-/// (见 game/queue/.../queue_handler.hpp 的错误模型注释):`tickets/me`
-/// 的 401 用 2001 表示号牌无效/过期,客户端据此重取号牌。Edge 侧的
-/// 2001 已随 #82 不再分配,不要把这个值当成 Edge 错误码。
 inline constexpr std::int64_t queue_http_error_invalid_number = 2001;
 
-/// 单次请求上限与链路总窗口取小:一个挂死的请求不得吃光整个登录窗口。
 [[nodiscard]] TimePoint request_deadline(TimePoint deadline,
                                         std::chrono::milliseconds budget) {
     return std::min(deadline, Clock::now() + budget);
@@ -64,7 +59,6 @@ inline constexpr std::int64_t queue_http_error_invalid_number = 2001;
     return "未知连接失败";
 }
 
-/// 1303 下发的业务服端点 → 竞速候选(协议与优先级原样带过)。
 [[nodiscard]] net_client::EndpointCandidate to_endpoint_candidate(
     const common::ServiceEndpoint& endpoint) {
     net_client::EndpointCandidate candidate;
@@ -94,16 +88,12 @@ struct EdgeErrorRecovery final {
     EdgeErrorRecovery result;
     switch (static_cast<int>(error.code())) {
     case common::edge_error_invalid_credentials:
-        // ADR-0009:签名/schema/绑定/部署/时效/已消费一律收敛为凭据无效,
-        // 客户端只此一条终止路径——重头走 Login Verifier。
         result.recovery = PortRecovery::Restart;
         break;
     case common::edge_error_not_eligible:
-        // 账号本身无准入资格(封禁/不在白名单),重试也不会变。
         result.recovery = PortRecovery::Fail;
         break;
     case common::edge_error_player_data_unavailable:
-        // 网关已消费 Admission Grant,原地重入只会拿到 1001。
         result.recovery = PortRecovery::Restart;
         result.retry_after = std::chrono::seconds{
             std::min<std::uint32_t>(error.retry_after_seconds(), 5U)};
@@ -164,7 +154,6 @@ private:
     };
 }
 
-/// 一次 Realm 业务往返的原始结局:Ok 时 payload 为期望的回包。
 struct RealmExchange final {
     RealmCallStatus status{RealmCallStatus::Disconnected};
     int error_code{0};
@@ -828,7 +817,6 @@ private:
     std::array<std::optional<common::ChatState>, 2> chat_states_{};
     std::array<std::uint64_t, 2> chat_watermarks_{};
     std::array<std::optional<common::SendChat>, 2> chat_unknown_{};
-    /// 会话内常驻的帧收发器:跨调用保留未成帧字节(一次读可能带出多帧)。
     net_client::EdgeClientConnection& edge() {
         if (!edge_.has_value()) edge_.emplace(*stream_);
         return *edge_;
@@ -841,8 +829,6 @@ private:
         return reply;
     }
 
-    /// 发一个请求并等到同 request_id 的期望回包或 EdgeError。其余帧
-    /// (超时后迟到的旧回包等)丢弃;1409 随时可能到达,收到即关闭本会话。
     template <typename Encode>
     [[nodiscard]] RealmExchange call(
         Encode encode, std::uint32_t expected, TimePoint deadline) {
@@ -928,17 +914,15 @@ private:
     std::uint64_t next_request_id_{1};
 };
 
-}  // namespace
+}
 
 PortStatus WireEnterRealmRedeemer::redeem(
     net_client::ISecureByteStream& stream,
     std::string_view enter_realm_ticket,
     TimePoint deadline) {
-    // 借用竞速胜出的 Realm 流:兑换口不接管所有权,流由链路持有到窗口结束。
     net_client::EdgeClientConnection edge(stream);
     common::EnterRealm request;
     request.set_enter_realm_ticket(std::string{enter_realm_ticket});
-    // request_id 取 0:Realm 流上只跑这一个请求,服务端按 0 回执。
     if (!edge.send_frame(common::encode(request, 0), deadline)) {
         return PortStatus::error(ChainFailure::EnterRealmRejected,
                                  "EnterRealm 帧发送失败", false,
@@ -964,12 +948,10 @@ PortStatus WireEnterRealmRedeemer::redeem(
         }
         if (*message_id == edge_v1::MESSAGE_ID_S2C_ERROR) {
             const auto error = common::decode_edge_error(*payload);
-            // 不按错误码分支:Realm 段没有「按码重取」的回退语义,码只进 detail。
             return PortStatus::error(
                 ChainFailure::EnterRealmRejected,
                 error.has_value() ? edge_error_detail(*error) : "入场被拒");
         }
-        // 其余帧(不应出现):忽略继续等入场回执。
     }
 }
 
@@ -1008,7 +990,6 @@ std::optional<WireLoginTransport::HttpResponse> WireLoginTransport::call(
     const std::uint16_t port =
         queue ? endpoints_.queue_port : endpoints_.login_verify_port;
 
-    // 一次正常路径 + 一次「连接作废后重拨」:保活连接被对端回收是常态。
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (connection == nullptr) {
             auto dial = net_client::Http1ClientConnection::dial(
@@ -1054,7 +1035,6 @@ PortValue<VerifyResult> WireLoginTransport::verify(
     const auto token =
         net_client::extract_json_string_field(response->body, "identity_token");
     if (response->status == 503) {
-        // 1005 健全服繁忙:带 retry_after_seconds,链路退避后重验。
         const auto retry_after = net_client::extract_json_int_field(
             response->body, "retry_after_seconds");
         result.status = PortStatus::error(
@@ -1148,9 +1128,6 @@ PortValue<TicketMeResult> WireLoginTransport::ticket_me(
     }
     const auto status =
         net_client::extract_json_string_field(response->body, "status");
-    // 401 不一律等于号牌过期:只有 Queue 错误码 2001(invalid number,
-    // spec §5.1 错误模型)才是「号牌无效/过期」→ 上层自动重取(spec §7)。
-    // 其余 401 按瞬时失败处理(可由下一次轮询重试),不能误触发重取号。
     if (response->status == 401) {
         const auto code =
             net_client::extract_json_int_field(response->body, "code");
@@ -1186,8 +1163,6 @@ PortValue<TicketMeResult> WireLoginTransport::ticket_me(
             return result;
         }
         result.value.admission_grant = *grant;
-        // 放行响应必须带上由 Grant 自身 exp 派生的剩余窗口:缺失或非正
-        // 视为畸形响应,宁可重启整条链也不拿一个猜出来的时长去重试。
         const auto grace =
             net_client::extract_json_int_field(response->body, "expires_in");
         if (!grace.has_value() || *grace <= 0) {
@@ -1239,7 +1214,6 @@ PortStatus WireLoginTransport::connect_racing(
         return PortStatus::error(failure, "候选传输不提供字节流面", false,
                                  PortFailureCategory::Transport);
     }
-    // 别名共享指针:字节面持有连接本身,防止连接被提前释放。
     stream_out =
         std::shared_ptr<net_client::ISecureByteStream>(connection, stream);
     connection_out = std::move(connection);
@@ -1303,8 +1277,6 @@ PortStatus WireLoginTransport::attach(GatewaySession& session,
                 recovery = classified.recovery;
                 retry_after = classified.retry_after;
             }
-            // 终止与否只由 classify_edge_error 的 recovery 表达:#79 起
-            // 准入失败一律是 1001(Restart),没有别的「凭据过期」副信道。
             return PortStatus::error(
                 ChainFailure::AttachRejected,
                 error.has_value() ? edge_error_detail(*error) : "attach 被拒",
@@ -1313,7 +1285,6 @@ PortStatus WireLoginTransport::attach(GatewaySession& session,
                 recovery,
                 retry_after);
         }
-        // 其余帧(不应出现):忽略继续等受理。
     }
 }
 
@@ -1409,4 +1380,4 @@ PortStatus WireLoginTransport::enter_realm(RealmSession& session,
                             deadline);
 }
 
-}  // namespace realm::game::client
+}

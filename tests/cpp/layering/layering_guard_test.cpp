@@ -1,8 +1,3 @@
-// 四层依赖方向守卫(ADR-0014):扫描源码树的 #include "realmmesh/…" 与各模块
-// CMakeLists.txt 引用的本仓目标，任何反向依赖都失败。ADR-0014 第 5 步后
-// 过渡期倒挂白名单已清空，不再保留。
-// 归属判定见 docs/agents/code-layout.md。
-
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -57,8 +52,6 @@ Layer layer_of(std::string_view module) {
     return Layer::Unknown;
 }
 
-// 依赖只能自上而下：装配层 → 服务层 → 共享领域层 → 框架层，服务之间互不
-// 依赖，服务也不依赖客户端库 game/client。
 bool allowed(std::string_view from, std::string_view to) {
     if (from == to) {
         return true;
@@ -82,8 +75,6 @@ bool allowed(std::string_view from, std::string_view to) {
     return false;
 }
 
-// include 前缀 → 模块。proto 生成头与 framework 模块共用 realmmesh/ 前缀
-// (例如 realmmesh/edge/v1/edge.pb.h),.pb.h 一律归 proto。
 using PrefixMap = std::map<std::string, std::string, std::less<>>;
 
 std::string module_of_include(const PrefixMap& prefixes, std::string_view path) {
@@ -106,7 +97,6 @@ using Edge = std::pair<std::string, std::string>;
 struct SourceTree {
     std::vector<std::string> modules;
     PrefixMap include_prefixes;
-    // 每条模块间依赖附一处证据(文件与引用),便于定位。
     std::map<Edge, std::string> edges;
 };
 
@@ -127,7 +117,6 @@ bool is_cpp_source(const fs::path& path) {
            extension == ".cc" || extension == ".ipp";
 }
 
-// `#include "x"` 的引号内容;不是该形式返回空。
 std::string quoted_include(std::string_view line) {
     auto position = line.find_first_not_of(" \t");
     if (position == std::string_view::npos || line[position] != '#') {
@@ -224,7 +213,6 @@ SourceTree scan(const fs::path& root) {
         }
     }
 
-    // 本仓目标名(含 RealmMesh:: 别名)→ 定义它的模块。
     std::map<std::string, std::string, std::less<>> targets;
     std::map<std::string, std::vector<fs::path>> cmake_files;
     for (const auto& module : tree.modules) {
@@ -335,7 +323,6 @@ TEST(LayeringRulesTest, CmakeCommentsAreIgnored) {
     EXPECT_EQ(std::ranges::find(tokens, "realm_gateway"), tokens.end());
 }
 
-// 扫描本身有效：找到了模块、include 前缀与跨模块依赖，避免路径错误时空转通过。
 TEST(LayeringGuardTest, ScanSeesTheSourceTree) {
     const auto& tree = source_tree();
     EXPECT_NE(std::ranges::find(tree.modules, "framework/network"),
@@ -358,4 +345,4 @@ TEST(LayeringGuardTest, NoInversions) {
     }
 }
 
-}  // namespace
+}

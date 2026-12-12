@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# 新开发机：通过已配置且指纹已验证的 SSH 别名获取私有连接材料。
-# 用法：./scripts/configure-shared-mongodb.sh [ssh-alias]（默认 vps）
 set -euo pipefail
 umask 077
 ssh_host="${1:-vps}"
