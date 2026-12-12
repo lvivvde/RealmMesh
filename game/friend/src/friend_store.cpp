@@ -326,8 +326,13 @@ FriendReply transact(
         auto other = load(db, session, target, now);
         status = change(
             request.operation(), actor, target, own, other, now, settings);
-        save(db, session, actor, own);
-        save(db, session, target, other);
+        if (actor < target) {
+            save(db, session, actor, own);
+            save(db, session, target, other);
+        } else {
+            save(db, session, target, other);
+            save(db, session, actor, own);
+        }
     }
     mutations.insert_one(
         session,

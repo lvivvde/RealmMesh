@@ -1823,6 +1823,35 @@ TEST_F(FriendJourneyTest, BlocklistRejectsImpersonationSelfAndMissingTargets) {
     rpc.expect_empty(LIST_BLOCKLIST, 2);
 }
 
+TEST_F(FriendJourneyTest, ConcurrentBlocksRequireBothOwnersToUnblock) {
+    RealmClients rpc(*this);
+    ASSERT_EQ(rpc(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    ASSERT_EQ(rpc(request(ACCEPT, 2, 1)).status(), FRIEND_ADDED);
+    const auto [forward, reverse] = concurrent_calls(
+        rpc.realm, request(BLOCK, 1, 2), rpc.realm2, request(BLOCK, 2, 1));
+    ASSERT_EQ(forward.reply.status(), OK);
+    ASSERT_EQ(reverse.reply.status(), OK);
+    for (int owner : {1, 2}) {
+        rpc.expect_empty(LIST_FRIENDS, owner);
+        const auto list = rpc(request(LIST_BLOCKLIST, owner));
+        ASSERT_EQ(list.status(), OK);
+        ASSERT_EQ(list.entries_size(), 1);
+        EXPECT_EQ(list.entries(0).character().character_id(), owner == 1 ? 12u : 11u);
+    }
+
+    ASSERT_EQ(rpc(request(UNBLOCK, 1, 2)).status(), OK);
+    rpc.expect_empty(LIST_BLOCKLIST, 1);
+    EXPECT_EQ(rpc(request(APPLY, 1, 2)).status(), BLOCKED);
+    EXPECT_EQ(rpc(request(APPLY, 2, 1)).status(), BLOCKED);
+    for (int owner : {1, 2}) {
+        rpc.expect_empty(LIST_REQUESTS, owner);
+        rpc.expect_empty(LIST_FRIENDS, owner);
+    }
+    ASSERT_EQ(rpc(request(UNBLOCK, 2, 1)).status(), OK);
+    ASSERT_EQ(rpc(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    EXPECT_EQ(rpc(request(ACCEPT, 2, 1)).status(), FRIEND_ADDED);
+}
+
 TEST_F(FriendJourneyTest, ConcurrentBlockSerializesWithEveryRelationshipChange) {
     RealmClients rpc(*this);
     const auto race = [&](Operation operation, Status before_block) {
