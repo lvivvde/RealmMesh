@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -49,6 +51,57 @@ TEST(PhaseCountersTest, FailuresBreakDownByKindAndMerge) {
     EXPECT_EQ(left.by_kind.at(FailureKind::AttachRejected), 1U);
     EXPECT_EQ(left.latency.samples(), 4U);
     EXPECT_EQ(left.latency.summary().max_ms, 4);
+}
+
+TEST(LoadgenConfigTest, ExplicitAccountRangeRejectsReuseAndWraparoundBeforeLogin) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Verify;
+    config.duration_seconds = 0;
+    config.robots = 2;
+    config.accounts = 1;
+    EXPECT_EQ(run_loadgen(config).skipped, 2U);
+
+    config.account_start = 0;
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.accounts = 0;
+    config.account_start = std::numeric_limits<std::uint64_t>::max();
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.robots = 1;
+    EXPECT_EQ(run_loadgen(config).skipped, 1U);
+}
+
+TEST(LoadgenConfigTest, FullHoldRejectsInvalidTimingsAndUnboundedShardInputs) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Verify;
+    config.duration_seconds = 0;
+    config.realm_hold = std::chrono::milliseconds{1};
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+
+    config.target = LoadgenLoginTarget::Full;
+    config.endpoints.gateway.port = 1;
+    config.accounts = 1;
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.accounts = 0;
+    config.heartbeat_interval = std::chrono::milliseconds{0};
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.heartbeat_interval = std::chrono::milliseconds{10001};
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.heartbeat_interval = std::chrono::milliseconds{10000};
+    config.realm_hold = std::chrono::milliseconds{-1};
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.realm_hold = std::chrono::hours{25};
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+
+    config.realm_hold = std::chrono::hours{24};
+    config.concurrency = 257;
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.concurrency = 1;
+    EXPECT_EQ(run_loadgen(config).skipped, 1U);
+    config.robots = 100001;
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
+    config.robots = 1;
+    config.ramp_seconds = 86401;
+    EXPECT_THROW((void)run_loadgen(config), std::invalid_argument);
 }
 
 TEST(LoadgenReportTest, RenderLocksPhaseFieldsAndFailureNames) {

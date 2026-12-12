@@ -425,15 +425,6 @@ private:
     std::filesystem::path data_dir_;
 };
 
-///
-/// 指向共享副本集时放宽超时：全量 CTest 下共享 mongod 偶发 2 秒以上的
-/// journal/majority 等待，生产的 2 秒快速失败会让服务回 3010。写关注等待
-/// 放到 4.5 秒，套接字超时 7 秒必须长于它，免得驱动先断开、写结果未知;
-/// 用例经 retry_unavailable 发的请求截止再长于二者(见 journey_fixture.hpp
-/// 的 data_call_deadline),服务先回可重试的 3010。层级：写关注 < 套接字
-/// < 请求截止。with_transaction 对提交的写关注超时会自动重试，单次请求
-/// 的服务端耗时没有严格上界，截止只覆盖一次重试的常见情形。独占
-/// mongod(含故障注入夹具)保持生产值，暂停后端时的时序不变。
 inline void point_player_data_at(
     const std::filesystem::path& config_root,
     const MongodProcess& mongod,

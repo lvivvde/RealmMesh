@@ -226,28 +226,43 @@ TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
     EXPECT_EQ(loaded.future_tolerance, std::chrono::seconds{30});
 }
 
-TEST_F(ConfigsLoadSmokeTest, RealmCreateDeadlineRejectsInvalidBudgets) {
-    test_support::TemporaryDirectory root("realmmesh-create-config-");
+TEST_F(ConfigsLoadSmokeTest, RealmDataDeadlineAppliesToTheWholeQueue) {
+    test_support::TemporaryDirectory root("realmmesh-data-config-");
     std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
     const auto file = root.path() / "services/realm.lua";
-    const auto original = read_file(file);
-    const auto valid = game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
-    EXPECT_EQ(valid.create_timeout, std::chrono::milliseconds(6000));
-    EXPECT_EQ(valid.create_cleanup_reserve, std::chrono::milliseconds(1000));
-    const std::vector<std::pair<std::string, std::string>> invalid{
-        {"create_timeout_ms = 6000", "create_timeout_ms = 0"},
-        {"create_timeout_ms = 6000", "create_timeout_ms = 60001"},
-        {"create_timeout_ms = 6000", "create_timeout_ms = 'invalid'"},
-        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = -1"},
-        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = 6000"}};
-    for (const auto& [from, to] : invalid) {
-        auto text = original;
-        const auto at = text.find(from);
-        ASSERT_NE(at, std::string::npos);
-        text.replace(at, from.size(), to);
-        { std::ofstream output(file); output << text; }
-        EXPECT_THROW(static_cast<void>(game::realm::load_realm_config(
-            LayeredConfigLoader::load(root.path(), "realm"))), std::invalid_argument);
+    const auto load = [&](const std::string& budgets) {
+        {
+            std::ofstream output(file);
+            output << "return {realm={training_rule_file='services/realm/training.lua',"
+                   << budgets << "}}";
+        }
+        return game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
+    };
+    const auto defaults = game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
+    EXPECT_EQ(defaults.data_request_timeout, std::chrono::milliseconds(6000));
+    EXPECT_EQ(defaults.data_cleanup_reserve, std::chrono::milliseconds(1000));
+    const auto custom = load("data_request_timeout_ms=850,data_cleanup_reserve_ms=75");
+    EXPECT_EQ(custom.data_request_timeout, std::chrono::milliseconds(850));
+    EXPECT_EQ(custom.data_cleanup_reserve, std::chrono::milliseconds(75));
+    const auto legacy = load("create_timeout_ms=900,create_cleanup_reserve_ms=125");
+    EXPECT_EQ(legacy.data_request_timeout, std::chrono::milliseconds(900));
+    EXPECT_EQ(legacy.data_cleanup_reserve, std::chrono::milliseconds(125));
+    for (const auto* invalid : {
+            "create_timeout_ms=0",
+            "create_timeout_ms=60001",
+            "create_timeout_ms='invalid'",
+            "create_cleanup_reserve_ms=-1",
+            "create_cleanup_reserve_ms=6000",
+            "data_request_timeout_ms=0",
+            "data_request_timeout_ms=60001",
+            "data_request_timeout_ms='6000'",
+            "data_request_timeout_ms=6000.5",
+            "data_cleanup_reserve_ms=0",
+            "data_cleanup_reserve_ms=-1",
+            "data_cleanup_reserve_ms=6000",
+            "data_request_timeout_ms=5000,create_timeout_ms=2000",
+            "data_cleanup_reserve_ms=100,create_cleanup_reserve_ms=200"}) {
+        EXPECT_THROW(static_cast<void>(load(invalid)), std::invalid_argument) << invalid;
     }
 }
 

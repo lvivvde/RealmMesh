@@ -109,9 +109,9 @@ Linux 上，长时间复用的测试 `mongod` 可能在创建和回收多批临�
 `realmmesh_test_*` 库，共享副本集的库与集合数量不随全量运行累积。
 
 `point_player_data_at` 指向共享副本集时把 `socket_timeout_ms` 放到 7 秒、
-`write_concern_timeout_ms` 放到 4.5 秒（生产仍为 2 秒快速失败），层级为写关注等待
-< 套接字超时 < 请求截止：驱动不会先于写关注超时断开，`retry_unavailable` 每次尝试
-的截止（`data_call_deadline()`，12 秒）也晚于二者，服务先回可重试的 3010。旅程用例
+`write_concern_timeout_ms` 放到 4.5 秒（生产两项均为 2 秒）。Realm 的角色数据总预算
+仍为 6 秒，前 5 秒可用于排队与执行。隔离进程按启动时剩余工作时间收紧各阶段上限。
+`retry_unavailable` 每次尝试的截止（`data_call_deadline()`，12 秒）晚于服务端预算。旅程用例
 的长训练循环与 Scene 期望成功的 Enter/Move 经 `retry_unavailable` 以同一 seq 重放
 3010；建角只在确实观察到 3010 后才按名字找回已落库的角色。独占 `mongod`（故障注入
 夹具）保持生产超时。
@@ -151,6 +151,16 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 重新配置不重复完整等待。夹具不改文件时间、不放宽 sloppiness，每例仍独立配置目录与
 缓存；冷/热及生成头重建另外断言两个编译请求的 direct hit。[#119 后续评估](../docs/research/build-fixture-waits-119.md)
 记录局部收益与完整入口门槛的区别。
+
+## 本地登录分片
+
+按[分片工具说明](../tools/loadgen/README.md)运行 `LoadgenConfigTest` 和
+`LoadgenIntegrationTest` 中的保持与 CLI 用例。单登录槽依次驱动两个连续账号，
+用比保持窗口更短的 Realm 空闲超时验证首个会话能跨越下一次登录。另一个用例故意使
+空闲超时短于心跳间隔，要求保留入场记录并将该会话记为非预期断开。CLI 用例在
+三个机器人上检查分片 JSON、分档轮询、环境变量凭据以及失败、跳过和脱敏行为。
+`M5PlanTest.FreezeAndReconcile` 检查离线计划和报告对账，复现命令见[本地准备](../docs/operations/m5-preparation.md)。
+这些回环用例不运行云端 M5，不能给出百万连接的容量结论。
 
 ## 四进程登录放行
 
@@ -217,16 +227,20 @@ S5 的 SceneFaultJourneyTest 使用独占的真实 MongoDB 副本集与生产服
 
 `PlayerDataTransactionTest` 与 `PlayerDataRetryFailureTest` 使用独占且启用测试命令的真实副本集，
 覆盖持续提交写关注失败、提交断网、事务体持续冲突，以及瞬态冲突后预算内成功。
+另用带主键冲突信息的 `DuplicateKey` 验证连续换编号不能重置事务预算。
+等到同一事务的提交确认连续丢失后再注入瞬态错误，核对仍然抛出 `PlayerDataError`，新角色可按名字找回。
 故障持续时必须在测试上界内抛 `PlayerDataError`；先解除故障再断言，保证旧实现失败时也可回收。
 确认丢失后核对已提交角色并按原名字重试，防止误把未知结果当作回滚。
 `RealmTransactionFailureTest` 走真实登录链与 Realm RPC，验证提交确认失败返回 `3010`、
-同一会话可查询已提交角色并继续选角。故障点不作用于共享 CTest 副本集，也不修改全局日志级别。
+同一会话可查询已提交角色并继续选角。独占测试库沿用生产连接超时，故障点不作用于共享 CTest 副本集。
+共享测试库的写关注和套接字超时分别放宽到 4.5 秒和 7 秒，客户端单次尝试预留 12 秒。
+Realm 角色数据工作进程还受绝对工作截止约束，阶段超时随剩余时间收紧。
 
 `PlayerDataPoolTest` 将池限制为一个客户端，通过 `waitForFailPoint` 确认真实读取已占用它，
 验证第二个读取在池等待上限内失败、连接归还后正常恢复。仅独占副本集启用有限时长故障点，
 旧实现失败也会收尾，不使用固定睡眠猜测客户端已占用连接。
 
-定向入口：`ctest --preset dev -R 'PlayerDataPoolTest|PlayerDataTransactionTest|PlayerDataRetryFailureTest|RealmTransactionFailureTest' --output-on-failure`。
+定向入口：`ctest --preset dev -R 'PlayerDataPoolTest|PlayerDataTransactionTest|PlayerDataRetryFailureTest|Realm(TransactionFailure|DefaultDeadline)Test' --output-on-failure`。
 事务预算在操作之间检查；同步驱动调用和 abort 清理不能被预算中途取消，详见架构文档。
 
 ## Chat C4 双承载验收
@@ -292,19 +306,30 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 
 `BackgroundWatchKeepsLastSnapshotAndFindsReplacement` 使用真实的后台订阅。etcd 暂停后，调用方仍能利用上一份完整快照访问已授权的实例。etcd 恢复后，后台订阅会自动观察旧实例注销和同名新实例加入。
 
+`DelayedRenewalCannotReplaceOrRemoveTheNewFriendInstance` 通过真实 etcd 手动控制旧地址的续约时机。先验证正常续约和租约过期后无人接管时的恢复，再等该租约过期并启动同名新进程。重复登记和迟到的续约都不能覆盖新地址。旧注册注销后，调用端仍能在新实例确认原申请，另一实例只读到一条记录。
+
 运行 `./scripts/test-fast.sh --target service_registry_test --test-regex 'RemovalCannotOvertakeInitialSnapshot|OlderRefreshCannotRestoreARemovedInstance'` 可复查订阅顺序。两个用例分别在初始快照交付期间和一次查询返回之前触发另一轮刷新，要求同一个实例只加入、移除各一次，且加入在前。
 
 `FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。
 
-## 建角进程隔离（#186）
+## 角色数据进程隔离（#186）
 
-`RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline` 在独占副本集阻塞真实
-数据库命令，断言 500ms 建角预算加 250ms 调度余量内返回 3010，并用本例 Realm 的直接
-子进程列表确认没有存活/僵尸工作进程。缩短本例后端事务寿命后验证同名重试恢复；不把
-本地回收误当作远端回滚，也不改变生产事务寿命。原提交确认失败用例继续验证按名找回。
-`RealmWorkerTest` 黑盒执行真正的 worker CLI，验证过长帧、版本错误、截断帧拒绝，以及
-waitForFailPoint 确认数据库调用阻塞后关闭父通道，进程仍能及时退出并被回收。
-`RealmSessionsTest` 与 `BoundedWorkPoolTest` 在纯内存边界验证过期任务从两个队列撤回，
-不会错误释放正在运行的任务容量。配置冒烟验证无效预算与清理预留被拒绝。
+`RealmTransactionFailureTest` 在独占副本集上阻塞真实读写或事务 abort。客户端必须在
+500 毫秒总预算加 250 毫秒调度余量内收到 `3010`，同时检查 Realm 没有存活或僵尸工作进程。
+另用 `RealmDefaultDeadlineTest` 保留生产默认预算与 12 秒客户端截止，持续丢失提交确认时要求
+6 秒内收到 `3010`，并能按原名字找回已提交角色。选角与训练的确认丢失后分别重试，
+以原训练序号确认经验与徽记只增加一次。
+建角在途阻塞用例缩短测试副本集内孤立事务的寿命来验证恢复，生产 MongoDB 参数保持原值。
+`RealmColdConnectionTest` 使用本例创建的数据库用户，覆盖冷连接、无法选主和 SCRAM 认证阻塞。
 
-定向入口：`ctest --preset dev -R 'RealmWorkerTest|RealmTransactionFailureTest|RealmSessionsTest|BoundedWorkPoolTest|RealmCreateDeadline' --output-on-failure`。
+`RealmWorkerSaturationTest` 使用两个真实会话、两个工作线程和每进程一个客户端的池上限。
+两轮同时耗尽工作时间并回收全部工作进程，第三轮再次同时进入真实读取并成功。
+分别记录进程回收与客户端观测时间。`RealmSessionsTest` 在出站接口记录排队过期的结算时间，
+并验证新请求复用容量、旧写撤回后顶替会话继续选角，以及旧回包不能影响新会话。
+`RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止与父端断开。
+见[验收矩阵](../docs/specs/player-data-request-deadline.md#验收矩阵)。
+
+```sh
+cmake --build --preset dev --target realm_journey_test realm_worker_test realm_sessions_test player_data_store_test configs_load_smoke_test bounded_work_pool_test
+ctest --preset dev -j 1 -R 'Realm(Worker|WorkerSaturation|ColdConnection|TransactionFailure|DefaultDeadline|Sessions)Test|PlayerData(Pool|Transaction|RetryFailure)Test|BoundedWorkPoolTest|RealmDataDeadline' --output-on-failure
+```

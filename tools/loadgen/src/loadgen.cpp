@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -51,6 +55,13 @@ std::string LoadgenReport::render() const {
     render_phase("attach", attach);
     render_phase("handoff", handoff);
     render_phase("realm", realm);
+    render_phase("heartbeat", heartbeat);
+    if (realm_entered != 0) {
+        text += "realm_sessions: entered=" + std::to_string(realm_entered) +
+                " peak=" + std::to_string(peak_realm_sessions) +
+                " unexpected_disconnects=" + std::to_string(unexpected_disconnects) +
+                " last_entry_ms=" + std::to_string(last_realm_entry_ms) + "\n";
+    }
 
     const auto& dial = dial_diagnostics;
     const auto dial_total = dial.resolve.load() + dial.socket.load() +
@@ -107,6 +118,112 @@ std::string LoadgenReport::render() const {
     return text;
 }
 
+namespace {
+
+class RealmSessionHold final {
+public:
+    RealmSessionHold(const LoadgenConfig& config, LoadgenReport& report,
+                     client::TimePoint started, std::uint64_t workers)
+        : config_(config), report_(report), started_(started), workers_(workers) {}
+
+    void enter(std::unique_ptr<client::RealmSession> session,
+               client::TimePoint login_deadline) {
+        const auto now = client::Clock::now();
+        {
+            std::scoped_lock lock{mutex_};
+            ++report_.realm_entered;
+            report_.peak_realm_sessions =
+                std::max(report_.peak_realm_sessions, ++active_);
+            report_.last_realm_entry_ms = std::max(
+                report_.last_realm_entry_ms,
+                std::chrono::duration<double, std::milli>(now - started_).count());
+        }
+        const bool once = config_.realm_hold.count() == 0;
+        probe(std::move(session),
+              once ? login_deadline : std::min(login_deadline, now + probe_timeout),
+              once);
+    }
+
+    void worker_finished() {
+        if (config_.realm_hold.count() == 0) return;
+        std::scoped_lock lock{mutex_};
+        if (--workers_ == 0) {
+            until_ = client::Clock::now() + config_.realm_hold;
+            ready_.notify_one();
+        }
+    }
+
+    void maintain() {
+        if (config_.realm_hold.count() == 0) return;
+        std::unique_lock lock{mutex_};
+        while (workers_ != 0 || !sessions_.empty()) {
+            if (sessions_.empty()) {
+                ready_.wait(lock);
+                continue;
+            }
+            const auto next = std::min(until_, sessions_.front().due);
+            const auto now = client::Clock::now();
+            if (now < next) {
+                ready_.wait_until(lock, next);
+                continue;
+            }
+            auto session = std::move(sessions_.front().session);
+            sessions_.pop_front();
+            const bool final = now >= until_;
+            const auto deadline = std::min(now, until_) + probe_timeout;
+            lock.unlock();
+            probe(std::move(session), deadline, final);
+            lock.lock();
+        }
+    }
+
+private:
+    void probe(std::unique_ptr<client::RealmSession> session,
+               client::TimePoint deadline, bool final) {
+        const auto started = client::Clock::now();
+        const bool ok = started < deadline && session->heartbeat(deadline);
+        const auto ended = client::Clock::now();
+        const auto elapsed =
+            std::chrono::duration<double, std::milli>(ended - started).count();
+        if (final || !ok) session->close();
+
+        std::scoped_lock lock{mutex_};
+        if (ok) {
+            report_.heartbeat.record_success(elapsed);
+        } else {
+            report_.heartbeat.record_failure(
+                ended >= deadline ? FailureKind::RealmTimeout : FailureKind::ConnectionError,
+                elapsed);
+            ++report_.unexpected_disconnects;
+        }
+        if (final || !ok) {
+            --active_;
+            return;
+        }
+        sessions_.push_back({client::Clock::now() + config_.heartbeat_interval,
+                             std::move(session)});
+        ready_.notify_one();
+    }
+
+    struct Pending final {
+        client::TimePoint due;
+        std::unique_ptr<client::RealmSession> session;
+    };
+
+    static constexpr auto probe_timeout = std::chrono::seconds{3};
+    const LoadgenConfig& config_;
+    LoadgenReport& report_;
+    const client::TimePoint started_;
+    std::uint64_t workers_;
+    std::uint64_t active_{0};
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<Pending> sessions_;
+    client::TimePoint until_{client::TimePoint::max()};
+};
+
+}
+
 struct ThreadJoiner final {
     std::vector<std::thread>& threads;
 
@@ -140,6 +257,25 @@ struct ThreadJoiner final {
 }
 
 void validate_login_config(const LoadgenConfig& config) {
+    using namespace std::chrono_literals;
+    if (config.realm_hold < 0ms || config.realm_hold > 24h ||
+        (config.realm_hold > 0ms && config.target != LoadgenLoginTarget::Full) ||
+        config.heartbeat_interval <= 0ms || config.heartbeat_interval > 10s) {
+        throw std::invalid_argument("invalid loadgen Realm Session timing");
+    }
+    if (config.account_start || config.realm_hold > 0ms) {
+        if (config.accounts != 0 || config.robots == 0 ||
+            config.robots > 100000 || config.concurrency == 0 ||
+            config.concurrency > 256 ||
+            config.robots - 1 > std::numeric_limits<std::uint64_t>::max() -
+                                    config.account_start.value_or(0)) {
+            throw std::invalid_argument("invalid loadgen shard size or account range");
+        }
+        if (!(config.duration_seconds >= 0 && config.duration_seconds <= 86400 &&
+              config.ramp_seconds >= 0 && config.ramp_seconds <= 86400)) {
+            throw std::invalid_argument("invalid loadgen shard duration or ramp");
+        }
+    }
     const auto horizon = client::TimePoint::max();
     auto validation = adapt_login_run(
         login_options_for(config, config.account_prefix + "-0", horizon));
@@ -162,6 +298,7 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
     const auto slot_count = static_cast<std::uint64_t>(
         config.concurrency == 0 ? 1 : config.concurrency);
     const auto worker_count = std::min(slot_count, config.robots);
+    RealmSessionHold sessions(config, report, started, worker_count);
     std::atomic<std::uint64_t> next_robot{0};
     std::vector<std::thread> workers;
     workers.reserve(static_cast<std::size_t>(worker_count));
@@ -173,6 +310,7 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                 const std::uint64_t index =
                     next_robot.fetch_add(1, std::memory_order_relaxed);
                 if (index >= config.robots) {
+                    sessions.worker_finished();
                     return;
                 }
                 if (config.ramp_seconds > 0 && config.robots > 1) {
@@ -202,12 +340,11 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                 PhaseCounters handoff;
                 PhaseCounters realm;
 
+                const auto suffix = config.accounts == 0
+                    ? config.account_start.value_or(0) + index
+                    : index % config.accounts;
                 auto options = login_options_for(
-                    config,
-                    config.account_prefix + "-" +
-                        std::to_string(config.accounts == 0
-                                           ? index
-                                           : index % config.accounts),
+                    config, config.account_prefix + "-" + std::to_string(suffix),
                     deadline);
                 auto adaptation = adapt_login_run(options);
                 auto* adapted = std::get_if<AdaptedLoginRun>(&adaptation);
@@ -224,15 +361,11 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                     wire, {verify, tickets, poll, attach, handoff, realm});
                 client::LoginChain chain(measured, std::move(adapted->chain));
                 auto result = chain.run(std::move(adapted->run));
-                bool completed = result.succeeded();
-                if (completed && config.target == LoadgenLoginTarget::Full) {
+                if (result.succeeded() && config.target == LoadgenLoginTarget::Full) {
                     auto* success = std::get_if<client::FullSuccess>(
                         result.success());
-                    completed = success != nullptr &&
-                        success->session != nullptr &&
-                        success->session->heartbeat(deadline);
                     if (success != nullptr && success->session != nullptr) {
-                        success->session->close();
+                        sessions.enter(std::move(success->session), deadline);
                     }
                 }
 
@@ -253,7 +386,7 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                 report.attach.merge(attach);
                 report.handoff.merge(handoff);
                 report.realm.merge(realm);
-                if (completed) {
+                if (result.succeeded() && config.target != LoadgenLoginTarget::Full) {
                     ++report.completed;
                 }
                 if (config.collect_number_tokens &&
@@ -263,7 +396,11 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
             }
         });
     }
+    sessions.maintain();
     joiner.join();
+    if (config.target == LoadgenLoginTarget::Full) {
+        report.completed = report.realm_entered - report.unexpected_disconnects;
+    }
 
     if (config.metrics_endpoint.has_value()) {
         report.service_metrics = scrape_metrics(
