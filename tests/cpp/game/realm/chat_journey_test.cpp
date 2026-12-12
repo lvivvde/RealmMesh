@@ -1,9 +1,9 @@
 #include <httplib.h>
-#include <algorithm>
 #include "journey_fixture.hpp"
 #include "realmmesh/game/client/chat_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/test_support/chat_acceptance_artifacts.hpp"
+#include "realmmesh/test_support/registration_wait.hpp"
 namespace realm::game::realm {
 namespace {
 namespace wire = ::realmmesh::protocol::chat::v1;
@@ -180,24 +180,11 @@ protected:
         return response->body;
     }
     void wait_instance_expired(
-        std::string_view service, std::string_view instance) {
-        cluster::EtcdRegistryOptions options;
-        options.endpoint = etcd_.endpoint();
-        options.background_maintenance = false;
-        cluster::EtcdServiceRegistry registry(options);
-        const auto deadline = client::Clock::now() + 10s;
-        while (client::Clock::now() < deadline) {
-            const auto discovered = registry.discover(std::string(service));
-            if (std::none_of(
-                    discovered.begin(),
-                    discovered.end(),
-                    [&](const auto& value) {
-                        return value.instance_id == instance;
-                    }))
-                return;
-            std::this_thread::sleep_for(20ms);
-        }
-        FAIL() << service << '/' << instance << " registration did not expire";
+        const cluster::ServiceType& service, std::string_view instance = {}) {
+        cluster::EtcdServiceRegistry registry(
+            {.endpoint = etcd_.endpoint(), .background_maintenance = false});
+        test_support::wait_for_registration_expiry(
+            registry, service, instance, 10s, 20ms);
     }
     test_support::TemporaryDirectory chat_root_{"chat-journey-chat-"},
         scene_root_{"chat-journey-scene-"};
@@ -302,14 +289,7 @@ TEST_F(
     const auto failed = session->chat()->send_chat(send(before, 1), soon());
     ASSERT_TRUE(failed.ok());
     EXPECT_NE(failed.value.outcome(), wire::OUTCOME_ACCEPTED);
-    cluster::EtcdRegistryOptions options;
-    options.endpoint = etcd_.endpoint();
-    options.background_maintenance = false;
-    cluster::EtcdServiceRegistry registry(options);
-    const auto expires = client::Clock::now() + 10s;
-    while (!registry.discover("chat").empty() && client::Clock::now() < expires)
-        std::this_thread::sleep_for(20ms);
-    ASSERT_TRUE(registry.discover("chat").empty());
+    wait_instance_expired("chat");
     chat_process_.emplace(chat_root_.path());
     wait_for_port(chat_port_, "restarted chat");
     const auto after = active(*session, wire::CHANNEL_KIND_REALM);

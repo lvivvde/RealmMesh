@@ -20,6 +20,7 @@
 #include "realmmesh/game/scene/scene_shard.hpp"
 #include "realmmesh/network/transport/transport_factory.hpp"
 #include "realmmesh/test_support/chat_acceptance_artifacts.hpp"
+#include "realmmesh/test_support/registration_wait.hpp"
 
 namespace realm::game::realm {
 namespace {
@@ -505,15 +506,8 @@ protected:
         const std::string& type, const std::string& instance) {
         cluster::EtcdServiceRegistry registry(
             {.endpoint = etcd_.endpoint(), .background_maintenance = false});
-        const auto deadline = client::Clock::now() + 12s;
-        while (client::Clock::now() < deadline) {
-            bool found = false;
-            for (const auto& value : registry.discover(type))
-                if (value.instance_id == instance) found = true;
-            if (!found && registry.last_error().empty()) return;
-            std::this_thread::sleep_for(10ms);
-        }
-        throw std::runtime_error("old registration lease did not expire");
+        test_support::wait_for_registration_expiry(
+            registry, type, instance, 12s, 10ms);
     }
     void stale_write_rejected(
         const common::SceneStateRecord& old,
