@@ -305,33 +305,10 @@ public:
         if (!lease.has_value()) return {RegistryStatus::Unavailable};
 
         const auto key = instance_key(instance);
-        Json response;
-        const Json request = {
-            {"compare",
-             Json::array({{
-                 {"key", base64_encode(key)},
-                 {"target", "VERSION"},
-                 {"result", "EQUAL"},
-                 {"version", "0"},
-             }})},
-            {"success",
-             Json::array({{
-                 {"requestPut",
-                  {
-                      {"key", base64_encode(key)},
-                      {"value",
-                       base64_encode(encode_instance(instance).dump())},
-                      {"lease", std::to_string(*lease)},
-                  }},
-             }})},
-        };
-        if (!call("/v3/kv/txn", request, response)) {
+        const auto status = publish_instance(instance, key, *lease);
+        if (status != RegistryStatus::Success) {
             static_cast<void>(revoke_lease(*lease));
-            return {RegistryStatus::Unavailable};
-        }
-        if (!response.value("succeeded", false)) {
-            static_cast<void>(revoke_lease(*lease));
-            return {RegistryStatus::AlreadyExists};
+            return {status};
         }
 
         const std::scoped_lock lock(mutex_);
@@ -360,17 +337,17 @@ public:
 
         const auto new_lease = grant_lease(registration.lease_ttl);
         if (!new_lease.has_value()) return false;
-        Json response;
-        const Json request = {
-            {"key", base64_encode(registration.key)},
-            {"value",
-             base64_encode(encode_instance(registration.instance).dump())},
-            {"lease", std::to_string(*new_lease)},
-        };
-        if (!call("/v3/kv/put", request, response)) {
+        auto status = publish_instance(
+            registration.instance, registration.key, *new_lease,
+            registration.lease_id);
+        if (status == RegistryStatus::AlreadyExists)
+            status = publish_instance(
+                registration.instance, registration.key, *new_lease);
+        if (status != RegistryStatus::Success) {
             static_cast<void>(revoke_lease(*new_lease));
             return false;
         }
+        Json response;
         for (const auto& [leased_key, leased_value] :
              registration.leased_keys) {
             const Json leased_request = {
@@ -625,6 +602,37 @@ private:
                 "invalid etcd JSON response: " + std::string(exception.what()));
             return false;
         }
+    }
+
+    RegistryStatus publish_instance(
+        const ServiceInstance& instance,
+        std::string_view key,
+        std::int64_t lease,
+        std::optional<std::int64_t> previous_lease = std::nullopt) const {
+        const auto encoded_key = base64_encode(key);
+        Json condition = {{"key", encoded_key}, {"result", "EQUAL"}};
+        if (previous_lease) {
+            condition["target"] = "LEASE";
+            condition["lease"] = std::to_string(*previous_lease);
+        } else {
+            condition["target"] = "VERSION";
+            condition["version"] = "0";
+        }
+        const Json put = {
+            {"key", encoded_key},
+            {"value", base64_encode(encode_instance(instance).dump())},
+            {"lease", std::to_string(lease)},
+        };
+        const Json request = {
+            {"compare", Json::array({condition})},
+            {"success", Json::array({{{"requestPut", put}}})},
+        };
+        Json response;
+        if (!call("/v3/kv/txn", request, response))
+            return RegistryStatus::Unavailable;
+        return response.value("succeeded", false)
+                   ? RegistryStatus::Success
+                   : RegistryStatus::AlreadyExists;
     }
 
     std::optional<std::int64_t> grant_lease(std::chrono::seconds ttl) const {

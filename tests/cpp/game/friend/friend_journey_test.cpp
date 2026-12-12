@@ -330,6 +330,55 @@ TEST_F(FriendJourneyTest, ClientSwitchesOnCrashAndRejoinsAfterLeaseExpiry) {
     EXPECT_EQ(recovered.reply.SerializeAsString(), before.SerializeAsString());
 }
 
+TEST_F(
+    FriendJourneyTest, DelayedRenewalCannotReplaceOrRemoveTheNewFriendInstance) {
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(), .background_maintenance = false});
+    auto options = caller();
+    options.server_identities.erase("friend-b");
+    common::FriendClient sender(registry, options);
+    const auto before = registry.discover("friend");
+    ASSERT_EQ(before.size(), 2u);
+    ASSERT_EQ(before.front().instance_id, "friend-a");
+    a.reset();
+    const auto old = registry.register_instance(before.front(), 1s);
+    ASSERT_EQ(old.status, cluster::RegistryStatus::Success);
+    ASSERT_TRUE(registry.refresh_registration(old.id));
+    const auto wait_for_expiry = [&] {
+        test_support::wait_for_registration_expiry(
+            registry, "friend", "friend-a", 6s, 20ms);
+    };
+    wait_for_expiry();
+    ASSERT_TRUE(registry.refresh_registration(old.id));
+    EXPECT_EQ(test_support::registration_state(registry, "friend", "friend-a"),
+              test_support::RegistrationState::Present);
+    wait_for_expiry();
+    registry.poll_once();
+    const auto apply = request(APPLY, 1, 2);
+    EXPECT_EQ(sender.call(apply, steady_clock::now() + 2s).state,
+              common::FriendCallState::NoInstance);
+
+    a.emplace(first.path());
+    discover_instances();
+    EXPECT_EQ(registry.register_instance(before.front(), 5s).status,
+              cluster::RegistryStatus::AlreadyExists);
+    EXPECT_FALSE(registry.refresh_registration(old.id));
+    registry.poll_once();
+    const auto sent = sender.call(apply, steady_clock::now() + 2s);
+    EXPECT_EQ(sent.reply.status(), REQUEST_PENDING);
+    EXPECT_EQ(sent.instance_id, "friend-a");
+
+    static_cast<void>(registry.unregister_instance(old.id));
+    registry.poll_once();
+    const auto confirmed = sender.call(apply, steady_clock::now() + 2s);
+    ASSERT_EQ(confirmed.reply.status(), REQUEST_PENDING);
+    EXPECT_EQ(confirmed.attempts, 1u);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(inbox.status(), OK);
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).character().character_id(), 11u);
+}
+
 TEST_F(FriendJourneyTest, ClientStopsAtIdentityAndBusinessRejections) {
     cluster::EtcdServiceRegistry registry(
         {.endpoint = etcd.endpoint(), .background_maintenance = false});
