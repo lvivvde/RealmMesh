@@ -1,5 +1,6 @@
 #include "realmmesh/game/common/friend_rpc.hpp"
 #include "realmmesh/game/friend/friend_config.hpp"
+#include "realmmesh/network/codec/length_field_codec.hpp"
 #include "realmmesh/service_host/layered_config_lua.hpp"
 
 #include <cmath>
@@ -60,14 +61,19 @@ FriendConfig load_friend_config(const service_host::LayeredConfig& config) {
     for (const auto& listener : config.edge().transports) {
         if (!listener.enabled) continue;
         ++enabled;
+        constexpr auto min_output =
+            common::friend_frame_max + network::LengthFieldCodec::header_size;
+        if (listener.max_pending_output_bytes < min_output ||
+            listener.max_pending_output_bytes > 1024 * 1024)
+            throw std::invalid_argument(
+                "friend_internal.max_pending_output_bytes requires " +
+                std::to_string(min_output) + "..1048576 bytes");
         if (listener.name != "friend_internal" ||
             listener.protocol != network::TransportProtocol::TlsTcp ||
             !listener.tls || listener.tls->client_ca_file.empty() ||
             listener.tls->allowed_client_identities.empty() ||
             listener.tls->alpn != common::friend_alpn ||
             listener.max_sessions == 0 || listener.max_sessions > 64 ||
-            listener.max_pending_output_bytes == 0 ||
-            listener.max_pending_output_bytes > 1024 * 1024 ||
             listener.max_payload_size != common::friend_frame_max)
             throw std::invalid_argument(
                 "friend requires bounded internal mTLS");

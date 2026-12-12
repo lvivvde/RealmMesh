@@ -505,7 +505,7 @@ Chat重启后新Epoch不恢复旧回执的线语义。
 
 ## 好友服务内部 RPC
 
-Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。`realm::game::common::call_friend` 向指定地址尝试一次。`FriendClient::call` 在同一个单调时钟截止时间内完成发现快照读取、连接、收发和切换，最长 5 秒。每次尝试使用一条新连接。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
+Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。监听的 `max_pending_output_bytes` 须在 32772 至 1048576 字节之间，低于一整帧或高于上限时拒绝启动。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。`realm::game::common::call_friend` 向指定地址尝试一次。`FriendClient::call` 在同一个单调时钟截止时间内完成发现快照读取、连接、收发和切换，最长 5 秒。每次尝试使用一条新连接。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
 
 服务只开放一个名为 `friend_internal` 的监听端点，最多 64 条会话，每连接待发送上限为 1 MiB。`friend.requests_per_round` 控制每轮可提交的请求数，默认 64，允许 1 至 64。上述设置及申请与修改的时间设置位于 [friend.lua](../configs/services/friend.lua)。
 

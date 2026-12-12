@@ -542,7 +542,7 @@ UDP 与 TCP 端口空间）。
 
 `deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。每个允许的身份必须填写完整的 `.realm.service` 域下的 DNS SAN，映射到一个非零 Realm 编号。以点开头、包含通配符或空字符的身份会使启动失败。
 
-在 [friend.lua](configs/services/friend.lua) 的 `friend` 表中，`max_friends` 控制好友名单，`max_requests` 控制收到的有效申请，`max_blocklist` 控制自己的好友黑名单。省略时分别取 200、100、200。每项只接受 1 至 256 的整数，越界时进程拒绝启动并报告配置键和范围。保留默认 `max_pending_output_bytes = 131072` 可容纳带 4 字节长度头的[完整名单](docs/protocol.md#好友服务内部-rpc)。若历史导入的角色名超过 64 个 UTF-8 字节，包含它的名单会返回 `UNAVAILABLE`，修复角色资料后可重新查询。
+在 [friend.lua](configs/services/friend.lua) 的 `friend` 表中，`max_friends` 控制好友名单，`max_requests` 控制收到的有效申请，`max_blocklist` 控制自己的好友黑名单。省略时分别取 200、100、200。每项只接受 1 至 256 的整数，越界时进程拒绝启动并报告配置键和范围。监听的 `max_pending_output_bytes` 默认为 131072 字节，须在 32772 至 1048576 字节之间。即使缩小名单容量，出站缓冲仍要装得下带 4 字节长度头的[完整名单](docs/protocol.md#好友服务内部-rpc)。若历史导入的角色名超过 64 个 UTF-8 字节，包含它的名单会返回 `UNAVAILABLE`，修复角色资料后可重新查询。
 
 容量在启动时读取。调整时先排空并停止原有好友实例，再用相同的新配置启动全部实例。新旧配置混用时，每个实例按自己的上限接收写入。降低容量保留已有关系、有效申请和屏蔽记录，仍可完整查询、删除好友、拒绝申请和解除拉黑。某类名单达到或超过新上限时，新增返回 `LIST_FULL`，降到上限以下后可用新编号再试。
 

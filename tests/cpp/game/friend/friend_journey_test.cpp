@@ -7,6 +7,7 @@
 #include "realmmesh/game/realm/training_rule.hpp"
 #include "realmmesh/network/client/edge_client_connection.hpp"
 #include "realmmesh/network/client/tls_client_stream.hpp"
+#include "realmmesh/network/tls/tls_tcp_transport.hpp"
 #include "realmmesh/test_support/mesh_process.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 #include "realmmesh/test_support/registration_wait.hpp"
@@ -21,6 +22,7 @@
 #include <map>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace realm::game::friends {
@@ -222,6 +224,83 @@ protected:
             {instance, options.server_identities.at(instance)}};
         return options;
     }
+
+    class LostReplies {
+    public:
+        LostReplies(const FriendJourneyTest& journey,
+                    cluster::EtcdServiceRegistry& registry)
+            : journey_(journey),
+              listener_({
+                  .name = "friend_internal",
+                  .listen_address = "127.0.0.1",
+                  .max_payload_size = common::friend_frame_max,
+                  .tls = network::TransportConfig::TlsServerIdentity{
+                      .certificate_chain_file = (journey.tls / "friend.pem").string(),
+                      .private_key_file = (journey.tls / "friend.key").string(),
+                      .alpn = common::friend_alpn,
+                      .client_ca_file = (journey.tls / "ca.pem").string(),
+                      .allowed_client_identities = {
+                          "realm-dev-01.realm.service", "realm-dev-02.realm.service"}}}) {
+            const auto registration = registry.register_instance(
+                {.type = "friend", .instance_id = "friend-a-loss",
+                 .node_id = "proxy", .zone = "test",
+                 .endpoints = {listener_.local_endpoint()}, .version = "test"},
+                30s);
+            EXPECT_EQ(registration.status, cluster::RegistryStatus::Success);
+            worker_ = std::jthread([this](std::stop_token stop) {
+                while (!stop.stop_requested()) {
+                    for (const auto& event : listener_.poll_once(2ms)) {
+                        if (event.kind != network::TransportEventKind::MessageReceived)
+                            continue;
+                        receive_upstream_reply(event);
+                        EXPECT_TRUE(listener_.close(event.session_id));
+                    }
+                }
+            });
+        }
+
+        common::FriendClientOptions caller(std::string role = "realm") const {
+            auto options = journey_.caller(std::move(role));
+            auto first = options.server_identities.extract("friend-a");
+            first.key() = "friend-a-loss";
+            options.server_identities.insert(std::move(first));
+            return options;
+        }
+
+        std::vector<Status> finish() {
+            worker_.request_stop();
+            worker_.join();
+            return std::move(dropped_);
+        }
+
+    private:
+        void receive_upstream_reply(const network::TransportEvent& event) {
+            const auto role = event.verified_client_identity ==
+                "realm-dev-02.realm.service" ? "realm2" : "realm";
+            const auto deadline = steady_clock::now() + 2s;
+            auto dial = network::client::TlsClientStream::dial(
+                "127.0.0.1", journey_.ports.at("friend-a"),
+                journey_.credentials("friend-a", role), deadline);
+            ASSERT_TRUE(dial.ok());
+            network::client::EdgeClientConnection upstream(
+                dial.stream, common::friend_frame_max);
+            ASSERT_TRUE(upstream.send_frame(event.payload, deadline));
+            const auto bytes = upstream.receive_frame(deadline);
+            ASSERT_TRUE(bytes);
+            ::realmmesh::protocol::common::v1::Envelope envelope;
+            ASSERT_TRUE(envelope.ParseFromArray(
+                bytes->data(), static_cast<int>(bytes->size())));
+            ASSERT_EQ(envelope.message_id(), FRIEND_REPLY);
+            FriendReply reply;
+            ASSERT_TRUE(reply.ParseFromString(envelope.payload()));
+            dropped_.push_back(reply.status());
+        }
+
+        const FriendJourneyTest& journey_;
+        network::TlsTcpTransport listener_;
+        std::vector<Status> dropped_;
+        std::jthread worker_;
+    };
 
     struct RealmClients {
         explicit RealmClients(const FriendJourneyTest& journey)
@@ -556,16 +635,10 @@ TEST_F(FriendJourneyTest, ClientStopsAtIdentityAndBusinessRejections) {
 
 TEST_F(
     FriendJourneyTest, LostCommittedReplyKeepsOriginalIdentityAcrossInstances) {
-    a.reset();
-    rewrite(
-        first.path() / "services/friend.lua",
-        "max_pending_output_bytes = 131072",
-        "max_pending_output_bytes = 1");
-    a.emplace(first.path());
-    discover_instances();
     cluster::EtcdServiceRegistry registry(
         {.endpoint = etcd.endpoint(), .background_maintenance = false});
-    auto only_a = caller();
+    LostReplies proxy(*this, registry);
+    auto only_a = proxy.caller();
     only_a.server_identities.erase("friend-b");
     common::FriendClient isolated(registry, only_a);
     const auto apply = request(APPLY, 1, 2);
@@ -578,7 +651,7 @@ TEST_F(
     ASSERT_EQ(inbox.entries_size(), 1);
     EXPECT_EQ(inbox.entries(0).character().character_id(), 11u);
 
-    auto wrong_b = caller();
+    auto wrong_b = proxy.caller();
     wrong_b.server_identities.at("friend-b") = "friend-dev-01.friend.service";
     common::FriendClient unresolved(registry, wrong_b);
     const auto mixed = unresolved.call(apply, steady_clock::now() + 3s);
@@ -586,13 +659,15 @@ TEST_F(
     EXPECT_TRUE(mixed.outcome_unknown);
     EXPECT_EQ(mixed.attempts, 2u);
 
-    common::FriendClient receiver(registry, caller("realm2"));
+    common::FriendClient receiver(registry, proxy.caller("realm2"));
     const auto accept = request(ACCEPT, 2, 1);
     const auto recovered = receiver.call(accept, steady_clock::now() + 4s);
     ASSERT_EQ(recovered.reply.status(), FRIEND_ADDED);
     EXPECT_FALSE(recovered.outcome_unknown);
     EXPECT_EQ(recovered.attempts, 2u);
     EXPECT_EQ(recovered.instance_id, "friend-b");
+    EXPECT_EQ(proxy.finish(), (std::vector<Status>{
+        REQUEST_PENDING, REQUEST_PENDING, FRIEND_ADDED}));
     ASSERT_EQ(call(request(REMOVE, 1, 2), "friend-b").status(), OK);
     EXPECT_EQ(call(accept, "friend-b").status(), FRIEND_ADDED);
     EXPECT_EQ(call(apply, "friend-b").status(), REQUEST_PENDING);
@@ -1449,6 +1524,8 @@ TEST_F(FriendJourneyTest, LowerCapacityPreservesEveryListUntilSlotsReopen) {
         rewrite(config, "max_friends = 2", "max_friends = 1");
         rewrite(config, "max_requests = 2", "max_requests = 1");
         rewrite(config, "max_blocklist = 2", "max_blocklist = 1");
+        rewrite(config, "max_pending_output_bytes = 131072",
+                "max_pending_output_bytes = 32772");
     });
     RealmClients rpc(*this);
     const auto expect_unchanged = [&] {
@@ -1494,6 +1571,8 @@ TEST_F(FriendJourneyTest, LowerCapacityPreservesEveryListUntilSlotsReopen) {
 
 TEST_F(FriendJourneyTest, MaximumCompleteListsRoundTripThroughFriendClient) {
     restart_instances([](const auto& config) {
+        rewrite(config, "max_pending_output_bytes = 131072",
+                "max_pending_output_bytes = 32772");
         rewrite(config, "max_friends = 1", "max_friends = 256");
         rewrite(config, "max_requests = 2", "max_requests = 256");
         rewrite(config, "max_blocklist = 200", "max_blocklist = 256");
@@ -1734,16 +1813,10 @@ TEST_F(FriendJourneyTest, EitherBlocklistPreventsApplicationsAndConsent) {
 }
 
 TEST_F(FriendJourneyTest, BlocklistDenialResolvesALostReplyOnAnotherInstance) {
-    a.reset();
-    rewrite(
-        first.path() / "services/friend.lua",
-        "max_pending_output_bytes = 131072",
-        "max_pending_output_bytes = 1");
-    a.emplace(first.path());
-    discover_instances();
     RealmClients rpc(*this);
     ASSERT_EQ(rpc(request(BLOCK, 2, 1)).status(), OK);
-    common::FriendClient applicant(rpc.registry, caller());
+    LostReplies proxy(*this, rpc.registry);
+    common::FriendClient applicant(rpc.registry, proxy.caller());
     const auto apply = request(APPLY, 1, 2);
     const auto result = applicant.call(apply, steady_clock::now() + 4s);
     ASSERT_EQ(result.state, common::FriendCallState::Replied);
@@ -1756,6 +1829,7 @@ TEST_F(FriendJourneyTest, BlocklistDenialResolvesALostReplyOnAnotherInstance) {
     const auto replay = applicant.call(apply, steady_clock::now() + 4s);
     EXPECT_EQ(replay.reply.status(), BLOCKED);
     EXPECT_FALSE(replay.outcome_unknown);
+    EXPECT_EQ(proxy.finish(), (std::vector<Status>{BLOCKED}));
     rpc.expect_empty(LIST_REQUESTS, 2);
 }
 
