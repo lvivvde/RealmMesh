@@ -57,6 +57,7 @@ constexpr std::string_view schema_marker = "schema";
 constexpr std::int64_t schema_version = 2;
 constexpr std::size_t character_id_attempts = 8;
 constexpr int duplicate_key_code = 11000;
+constexpr int max_time_ms_expired_code = 50;
 
 [[nodiscard]] std::int64_t database_id(
     std::uint64_t value, std::string_view field) {
@@ -679,12 +680,16 @@ void validate_shard_cas(
 
 class MongoPlayerDataStore::Impl final {
 public:
-    Impl(std::string uri, std::string database, MongoPlayerDataOptions options)
+    using Clock = std::chrono::steady_clock;
+
+    Impl(std::string uri, std::string database, MongoPlayerDataOptions options,
+         Clock::time_point realm_work_deadline = Clock::time_point::max())
         : database_name_(std::move(database)),
           write_timeout_(std::chrono::milliseconds{timeout_ms(
               options.write_concern_timeout, "write_concern_timeout")}),
           transaction_timeout_(std::chrono::milliseconds{timeout_ms(
               options.transaction_timeout, "transaction_timeout")}),
+          realm_work_deadline_(realm_work_deadline),
           credential_hash_cost_(options.credential_hash_cost) {
         if (database_name_.empty()) {
             throw PlayerDataError("player data database must not be empty");
@@ -704,9 +709,17 @@ public:
                 player_data_mongo_uri(std::move(uri), options)});
             auto client = pool_->acquire();
             require_replica_set(*client);
-            ensure_schema(*client);
+            if (realm_work_deadline_ == Clock::time_point::max()) {
+                ensure_schema(*client);
+            } else {
+                const auto schema = collection(*client, metadata_collection)
+                    .find_one(make_document(kvp("_id", text(schema_marker))));
+                if (!schema || domain_counter(schema->view()["version"]) != schema_version)
+                    throw PlayerDataError("player data schema is not ready");
+            }
         });
-        if (options.bootstrap_accounts_file.has_value()) {
+        if (options.bootstrap_accounts_file.has_value() &&
+            realm_work_deadline_ == Clock::time_point::max()) {
             static_cast<void>(
                 bootstrap_from_lua(*options.bootstrap_accounts_file));
         }
@@ -837,12 +850,14 @@ public:
             throw PlayerDataError("character name and limit must be non-empty");
         }
         const auto limit = static_cast<std::int64_t>(max_characters);
+        auto client = translate_driver_errors([&] { return pool_->acquire(); });
+        const auto deadline = transaction_deadline();
         for (std::size_t attempt = 0; attempt < character_id_attempts;
              ++attempt) {
+            check_deadline(deadline);
             const auto character_id = random_character_id();
             const auto outcome = translate_driver_errors(
                 [&]() -> std::optional<CreateCharacterResult> {
-                    auto client = pool_->acquire();
                     auto session = client->start_session();
                     std::optional<CreateCharacterResult> result;
                     bool missing_account = false;
@@ -919,9 +934,10 @@ public:
                                         .name = std::string(name),
                                     }};
                             },
-                            transaction_options());
+                            deadline);
                     } catch (const mongocxx::operation_exception& error) {
                         if (!is_duplicate_key(error)) throw;
+                        check_deadline(deadline);
                         if (collection(*client, characters_collection)
                                 .find_one(make_document(
                                     kvp("realm_id", realm),
@@ -1232,7 +1248,7 @@ public:
                                             make_document(
                                                 kvp("draining", true))))));
                 },
-                transaction_options());
+                transaction_deadline());
             return matched;
         } catch (const mongocxx::operation_exception& error) {
             if (!expected && error.code().value() == duplicate_key_code)
@@ -1318,7 +1334,7 @@ public:
                         make_document(kvp("$set", shard_fields(desired))));
                     matched = result && result->matched_count() == 1;
                 },
-                transaction_options());
+                transaction_deadline());
             return matched;
         } catch (const mongocxx::operation_exception& error) {
             if (!expected && error.code().value() == duplicate_key_code)
@@ -1436,7 +1452,7 @@ public:
                                          update.view(),
                                          after);
                     },
-                    transaction_options());
+                    transaction_deadline());
             } else {
                 stored = collection(*client, scenes_collection)
                              .find_one_and_update(
@@ -1715,7 +1731,7 @@ public:
                         }
                         imported = true;
                     },
-                    transaction_options());
+                    transaction_deadline());
             } catch (const mongocxx::operation_exception& error) {
                 if (!is_duplicate_key(error) ||
                     bootstrap_pending(*client, nullptr)) {
@@ -1728,28 +1744,26 @@ public:
     }
 
 private:
-    // 不使用驱动固定 120 秒的 with_transaction。事务体与提交共享预算；
-    // 未知提交结果只重试同一 session 的 commit，绝不重跑可能已提交的事务体。
-    // commit_transaction 自身保留驱动的一次网络重试、majority 与 unpin 语义。
+    [[nodiscard]] Clock::time_point transaction_deadline() const {
+        return std::min(realm_work_deadline_, Clock::now() + transaction_timeout_);
+    }
+
+    static void check_deadline(Clock::time_point deadline) {
+        if (Clock::now() >= deadline)
+            throw PlayerDataError("mongodb transaction deadline exceeded; outcome may be unknown");
+    }
+
     template <typename Callback>
     void run_transaction(
         mongocxx::client_session& session,
         Callback&& callback,
-        const mongocxx::options::transaction& options) const {
-        const auto deadline =
-            std::chrono::steady_clock::now() + transaction_timeout_;
-        const auto checkpoint = [&] {
-            if (std::chrono::steady_clock::now() >= deadline)
-                throw PlayerDataError(
-                    "mongodb transaction deadline exceeded; outcome may be unknown");
-        };
+        Clock::time_point deadline) const {
+        const auto checkpoint = [&] { check_deadline(deadline); };
         const auto retry = [&] {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (Clock::now() >= deadline) return false;
             std::this_thread::sleep_until(std::min(
-                deadline,
-                std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds{5}));
-            return std::chrono::steady_clock::now() < deadline;
+                deadline, Clock::now() + std::chrono::milliseconds{5}));
+            return Clock::now() < deadline;
         };
         const auto abort = [&] {
             // 清理失败不能替换原错误。驱动 abort 至多进行一次内部网络重试。
@@ -1760,7 +1774,7 @@ private:
         };
         for (;;) {
             checkpoint();
-            session.start_transaction(options);
+            session.start_transaction(transaction_options(deadline));
             try {
                 callback(&session, checkpoint);
                 checkpoint();
@@ -1773,19 +1787,20 @@ private:
                 abort();
                 throw;
             }
+            bool unconfirmed = false;
             for (;;) {
+                checkpoint();
                 try {
-                    // 首次提交前已有 checkpoint；每次重试均先检查同一预算。
                     session.commit_transaction();
                     return;
                 } catch (const mongocxx::operation_exception& error) {
-                    if (error.code().value() == 50) throw;  // MaxTimeMSExpired
                     if (error.has_error_label("UnknownTransactionCommitResult")) {
-                        if (retry()) continue;
-                        throw;
+                        unconfirmed = true;
+                        if (error.code().value() != max_time_ms_expired_code && retry()) continue;
                     }
-                    if (error.has_error_label("TransientTransactionError") &&
-                        retry()) break;
+                    if (unconfirmed) throw PlayerDataError("mongodb commit outcome remains unknown");
+                    if (error.code().value() != max_time_ms_expired_code &&
+                        error.has_error_label("TransientTransactionError") && retry()) break;
                     throw;
                 }
             }
@@ -1825,14 +1840,23 @@ private:
     [[nodiscard]] mongocxx::collection collection(
         mongocxx::client& client, std::string_view name) const {
         auto database = client[database_name_];
-        database.write_concern(durable_write_concern());
+        database.write_concern(durable_write_concern(write_timeout(realm_work_deadline_)));
         database.read_concern(majority_read_concern());
         return database[std::string(name)];
     }
 
-    [[nodiscard]] mongocxx::write_concern durable_write_concern() const {
+    [[nodiscard]] std::chrono::milliseconds write_timeout(Clock::time_point deadline) const {
+        if (deadline == Clock::time_point::max()) return write_timeout_;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - Clock::now());
+        if (remaining.count() <= 0) throw PlayerDataError("player data deadline exceeded");
+        return std::min(write_timeout_, remaining);
+    }
+
+    [[nodiscard]] static mongocxx::write_concern durable_write_concern(
+        std::chrono::milliseconds timeout) {
         mongocxx::write_concern concern;
-        concern.majority(write_timeout_);
+        concern.majority(timeout);
         concern.journal(true);
         return concern;
     }
@@ -1843,12 +1867,13 @@ private:
         return concern;
     }
 
-    [[nodiscard]] mongocxx::options::transaction transaction_options() const {
+    [[nodiscard]] mongocxx::options::transaction transaction_options(
+        Clock::time_point deadline) const {
+        const auto timeout = write_timeout(deadline);
         mongocxx::options::transaction options;
-        options.write_concern(durable_write_concern());
+        options.write_concern(durable_write_concern(timeout));
         options.read_concern(majority_read_concern());
-        // 服务端单次提交上限；总重试由 run_transaction 的独立预算控制。
-        options.max_commit_time_ms(write_timeout_);
+        options.max_commit_time_ms(timeout);
         return options;
     }
 
@@ -1947,6 +1972,7 @@ private:
     std::string database_name_;
     std::chrono::milliseconds write_timeout_;
     std::chrono::milliseconds transaction_timeout_;
+    Clock::time_point realm_work_deadline_;
     CredentialHashCost credential_hash_cost_{CredentialHashCost::Interactive};
     mutable std::optional<mongocxx::pool> pool_;
 };
@@ -1955,6 +1981,11 @@ MongoPlayerDataStore::MongoPlayerDataStore(
     std::string uri, std::string database, MongoPlayerDataOptions options)
     : impl_(std::make_unique<Impl>(
           std::move(uri), std::move(database), std::move(options))) {}
+
+MongoPlayerDataStore::MongoPlayerDataStore(
+    PlayerDataConfig config, std::chrono::steady_clock::time_point realm_work_deadline)
+    : impl_(std::make_unique<Impl>(std::move(config.uri), std::move(config.database),
+                                   std::move(config.options), realm_work_deadline)) {}
 
 MongoPlayerDataStore::~MongoPlayerDataStore() = default;
 

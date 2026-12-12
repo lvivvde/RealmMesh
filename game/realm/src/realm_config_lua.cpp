@@ -24,6 +24,27 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
+[[nodiscard]] std::chrono::milliseconds data_budget(
+    const sol::table& table, const char* field, const char* legacy,
+    std::chrono::milliseconds fallback) {
+    auto value = table.raw_get<sol::object>(field);
+    const auto old = table.raw_get<sol::object>(legacy);
+    if (old != sol::lua_nil) {
+        if (value != sol::lua_nil)
+            throw std::invalid_argument(std::string("realm cannot set both ") + field + " and " + legacy);
+        value = old;
+    }
+    if (value == sol::lua_nil) return fallback;
+    auto* lua = value.lua_state();
+    value.push();
+    const bool integer = lua_isinteger(lua, -1);
+    const auto amount = lua_tointeger(lua, -1);
+    lua_pop(lua, 1);
+    if (!integer || amount < 1 || amount > 60000)
+        throw std::invalid_argument(std::string("realm.") + field + " must be in 1..60000");
+    return std::chrono::milliseconds{amount};
+}
+
 [[nodiscard]] std::optional<sol::table> npc_options(
     const sol::table& realm, const char* feature, bool& enabled) {
     const auto section = realm.raw_get<sol::object>(feature);
@@ -82,12 +103,12 @@ RealmConfig parse_realm_config(const sol::table& root) {
 
     RealmConfig config;
     config.training_rule_file = rule.as<std::string>();
-    const auto create_timeout = optional_positive(table, "create_timeout_ms", 6000);
-    const auto cleanup_reserve = optional_positive(table, "create_cleanup_reserve_ms", 1000);
-    if (create_timeout > 60000 || cleanup_reserve >= create_timeout)
-        throw std::invalid_argument("invalid Realm create timeout or cleanup reserve");
-    config.create_timeout = std::chrono::milliseconds(create_timeout);
-    config.create_cleanup_reserve = std::chrono::milliseconds(cleanup_reserve);
+    config.data_request_timeout = data_budget(
+        table, "data_request_timeout_ms", "create_timeout_ms", config.data_request_timeout);
+    config.data_cleanup_reserve = data_budget(
+        table, "data_cleanup_reserve_ms", "create_cleanup_reserve_ms", config.data_cleanup_reserve);
+    if (config.data_cleanup_reserve >= config.data_request_timeout)
+        throw std::invalid_argument("Realm data cleanup reserve must be below its request timeout");
     config.data_workers =
         optional_positive(table, "data_workers", config.data_workers);
     config.data_capacity =

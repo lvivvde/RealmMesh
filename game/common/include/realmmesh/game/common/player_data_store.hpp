@@ -178,6 +178,9 @@ public:
         std::string uri,
         std::string database,
         MongoPlayerDataOptions options = {});
+    MongoPlayerDataStore(
+        PlayerDataConfig config,
+        std::chrono::steady_clock::time_point realm_work_deadline);
     ~MongoPlayerDataStore();
 
     MongoPlayerDataStore(const MongoPlayerDataStore&) = delete;
