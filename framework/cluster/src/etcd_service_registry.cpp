@@ -483,23 +483,9 @@ public:
         {
             const std::scoped_lock lock(mutex_);
             id = next_watch_id_++;
-            Watch watch_value{type, handler, {}, initial.has_value()};
-            if (initial.has_value()) {
-                for (const auto& instance : *initial) {
-                    watch_value.instances.emplace(
-                        instance.instance_id, instance);
-                }
-            }
-            watches_.emplace(id, std::move(watch_value));
+            watches_.emplace(id, Watch{type, std::move(handler), {}});
         }
-        if (initial.has_value()) {
-            for (const auto& instance : *initial) {
-                handler({ServiceEventKind::Added, instance});
-            }
-            const std::scoped_lock lock(mutex_);
-            const auto found = watches_.find(id);
-            if (found != watches_.end()) found->second.published = true;
-        }
+        publish(id, initial);
         wakeup_.notify_all();
         return id;
     }
@@ -530,53 +516,12 @@ public:
             {
                 const std::scoped_lock lock(mutex_);
                 const auto found = watches_.find(id);
-                if (found == watches_.end()) continue;
+                if (found == watches_.end() || found->second.refreshing)
+                    continue;
+                found->second.refreshing = true;
                 type = found->second.type;
             }
-            const auto discovered = try_discover(type);
-            if (!discovered.has_value()) continue;
-
-            std::map<std::string, ServiceInstance> next;
-            for (const auto& instance : *discovered) {
-                next.emplace(instance.instance_id, instance);
-            }
-            ServiceEventHandler handler;
-            std::vector<ServiceEvent> events;
-            {
-                const std::scoped_lock lock(mutex_);
-                const auto found = watches_.find(id);
-                if (found == watches_.end()) continue;
-                handler = found->second.handler;
-                found->second.published = false;
-                if (found->second.initialized) {
-                    for (const auto& [instance_id, instance] :
-                         found->second.instances) {
-                        const auto current = next.find(instance_id);
-                        if (current == next.end() ||
-                            current->second != instance) {
-                            events.push_back(
-                                {ServiceEventKind::Removed, instance});
-                        }
-                    }
-                }
-                for (const auto& [instance_id, instance] : next) {
-                    const auto previous =
-                        found->second.instances.find(instance_id);
-                    if (!found->second.initialized ||
-                        previous == found->second.instances.end() ||
-                        previous->second != instance) {
-                        events.push_back({ServiceEventKind::Added, instance});
-                    }
-                }
-                found->second.instances = std::move(next);
-                found->second.initialized = true;
-            }
-            for (const auto& event : events) handler(event);
-            {
-                const std::scoped_lock lock(mutex_);
-                const auto found = watches_.find(id);
-                if (found != watches_.end()) found->second.published = true;
-            }
+            publish(id, try_discover(type));
         }
     }
 
@@ -599,9 +544,58 @@ private:
         ServiceType type;
         ServiceEventHandler handler;
         std::map<std::string, ServiceInstance> instances;
-        bool initialized;
+        bool refreshing{true};
         bool published{false};
     };
+
+    void publish(
+        WatchId id,
+        const std::optional<std::vector<ServiceInstance>>& discovered) {
+        std::map<std::string, ServiceInstance> next;
+        if (discovered) {
+            for (const auto& instance : *discovered)
+                next.emplace(instance.instance_id, instance);
+        }
+
+        ServiceEventHandler handler;
+        std::vector<ServiceEvent> events;
+        {
+            const std::scoped_lock lock(mutex_);
+            const auto found = watches_.find(id);
+            if (found == watches_.end()) return;
+            auto& watch = found->second;
+            if (!discovered) {
+                watch.refreshing = false;
+                return;
+            }
+            if (watch.instances == next) {
+                watch.published = true;
+                watch.refreshing = false;
+                return;
+            }
+            const auto changes = [&](const auto& from,
+                                     const auto& to,
+                                     ServiceEventKind kind) {
+                for (const auto& [key, instance] : from) {
+                    const auto other = to.find(key);
+                    if (other == to.end() || other->second != instance)
+                        events.push_back({kind, instance});
+                }
+            };
+            changes(watch.instances, next, ServiceEventKind::Removed);
+            changes(next, watch.instances, ServiceEventKind::Added);
+            watch.instances = std::move(next);
+            watch.published = false;
+            handler = watch.handler;
+        }
+        for (const auto& event : events) handler(event);
+
+        const std::scoped_lock lock(mutex_);
+        const auto found = watches_.find(id);
+        if (found == watches_.end()) return;
+        found->second.published = true;
+        found->second.refreshing = false;
+    }
 
     static std::chrono::seconds refresh_delay(std::chrono::seconds ttl) {
         return std::max(std::chrono::seconds(1), ttl / 3);

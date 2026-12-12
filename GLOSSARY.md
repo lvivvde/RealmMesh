@@ -49,7 +49,7 @@ _Avoid_: load balancer(它只暴露端点,选择策略在连接层)
 _Avoid_: heartbeat、TTL(TTL 是租约的时长参数,不是租约本身)
 
 **Watch**:
-借用 etcd v3 的监视语义:某一身份的实例增删以事件形式到达 Resolver,消费方不感知获取机制——轮询差分、流式订阅都是后端实现细节。
+订阅某一服务身份的实例变化。Service Resolver 先接收初始快照，再按序接收实例的加入与移除事件。后端可以通过轮询差分或流式订阅取得这些变化。
 _Avoid_: polling(轮询可以是底层实现,但不是这个概念的名字)、notification(这里专指服务实例事件,不是通用通知)
 
 ### Gateway

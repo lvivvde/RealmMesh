@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -416,6 +417,65 @@ TEST(
     EXPECT_EQ(endpoints->at("gateway-01"), gateway_instance().endpoints[1]);
     EXPECT_TRUE(http->complete());
 }
+TEST(EtcdServiceRegistryTest, RemovalCannotOvertakeInitialSnapshot) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", gateway_snapshot(), {}},
+        {"/v3/kv/range", R"({"kvs":[]})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    std::vector<ServiceEventKind> events;
+    const auto watch = registry.watch("gateway", [&](const ServiceEvent& event) {
+        if (event.kind == ServiceEventKind::Added) {
+            std::jthread refresh([&] { registry.poll_once(); });
+        }
+        events.push_back(event.kind);
+    });
+
+    ASSERT_EQ(events.size(), 1u);
+    registry.poll_once();
+
+    EXPECT_TRUE(registry.watch_ready(watch));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events.front(), ServiceEventKind::Added);
+    EXPECT_EQ(events.back(), ServiceEventKind::Removed);
+    EXPECT_TRUE(registry.cancel_watch(watch));
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(EtcdServiceRegistryTest, OlderRefreshCannotRestoreARemovedInstance) {
+    struct DelayedRange final : IEtcdHttpClient {
+        EtcdServiceRegistry* registry{};
+        unsigned reads{};
+
+        std::optional<std::string> post(
+            std::string_view, std::string_view, std::string*) override {
+            const auto read = ++reads;
+            if (read == 2) {
+                std::jthread refresh([this] { registry->poll_once(); });
+            }
+            if (read <= 2) return gateway_snapshot();
+            return R"({"kvs":[]})";
+        }
+    };
+    auto http = std::make_shared<DelayedRange>();
+    EtcdServiceRegistry registry(test_options(), http);
+    http->registry = &registry;
+    std::vector<ServiceEventKind> events;
+    const auto watch = registry.watch("gateway", [&](const ServiceEvent& event) {
+        events.push_back(event.kind);
+    });
+
+    registry.poll_once();
+    registry.poll_once();
+
+    EXPECT_TRUE(registry.watch_ready(watch));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events.front(), ServiceEventKind::Added);
+    EXPECT_EQ(events.back(), ServiceEventKind::Removed);
+    EXPECT_TRUE(registry.cancel_watch(watch));
+}
+
 TEST(EtcdServiceRegistryTest, WatchIsNotReadyWhilePublishingChanges) {
     using Step = ScriptedEtcdHttpClient::Step;
     const auto populated = gateway_snapshot();
