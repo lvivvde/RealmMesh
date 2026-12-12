@@ -279,7 +279,8 @@ TLS参考客户端边界注入第257条通知，确认256条/256KiB缓存溢出�
 Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有Scene/训练事实。
 Scene、Realm、Chat 与 Friend 的同名重启都要先确认旧注册键已消失。用
 `./scripts/test-fast.sh --target service_registry_test --test-regex RegistrationWaitTest`
-检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
+检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。
+用 `EtcdServiceRegistryTest` 复查响应损坏时保留快照及续约与注销交错时的快照读取。重启等待超时时，日志区分最后一次
 查询失败与目标仍在注册表中两种情况。
 
 Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
