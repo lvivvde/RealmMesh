@@ -225,4 +225,4 @@ Mongo 故障只注入该例独占的测试副本集；不暂停或改写 CTest �
 
 S1–S5已合并，#160/#165已关闭。冻结源码d5497bf的双平台全量、各三轮Scene、Linux QUIC/M1–M4、
 CI与原始证据SHA256见[最终验收记录](../research/scene-s5-acceptance-2026-10-23.md)；后续文档变更
-不被冒充为该冻结版本的重新验收。下一业务阶段见[Chat规格提案](../specs/2026-10-23-chat-reference-loop.md)。
+不被冒充为该冻结版本的重新验收。阶段 5 的转场与聊天隔离见[Chat 规格](../specs/2026-10-23-chat-reference-loop.md#成员资格与转场)。
