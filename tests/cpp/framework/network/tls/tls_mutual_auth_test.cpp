@@ -134,7 +134,11 @@ TEST_F(MutualTlsTest, ClientCertificateFromDifferentCaCannotReachService) {
 TEST_F(MutualTlsTest, WrongAlpnCannotReachService) {
     auto value = options();
     value.alpn = "public-edge/1";
-    EXPECT_FALSE(roundtrip(value));
+    const auto result = client::TlsClientStream::dial(
+        "127.0.0.1", port_, value, std::chrono::steady_clock::now() + 1s);
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.failure, client::TlsDialFailure::Handshake);
+    EXPECT_TRUE(result.peer_rejected);
     EXPECT_EQ(opened_, 0);
     EXPECT_EQ(messages_, 0);
 }
