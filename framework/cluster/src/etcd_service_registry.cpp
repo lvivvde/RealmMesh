@@ -441,6 +441,32 @@ public:
         return revoke_lease(lease_id);
     }
 
+    std::optional<bool> registration_exists(
+        const ServiceType& type, std::string_view instance_id) const {
+        const auto prefix = type_prefix(type);
+        Json request{
+            {"key", base64_encode(prefix + std::string(instance_id))},
+            {"count_only", true},
+        };
+        if (instance_id.empty())
+            request["range_end"] = base64_encode(prefix_range_end(prefix));
+        Json response;
+        if (!call("/v3/kv/range", request, response)) return std::nullopt;
+        const auto revision = response.contains("header") &&
+                                      response.at("header").contains("revision")
+                                  ? json_integer(response.at("header").at("revision"))
+                                  : std::nullopt;
+        const auto count = response.contains("count")
+                               ? json_integer(response.at("count"))
+                               : std::optional<std::int64_t>{0};
+        if (!revision || *revision <= 0 || !count || *count < 0 ||
+            response.contains("error") || response.contains("kvs")) {
+            set_error("invalid etcd registration count response");
+            return std::nullopt;
+        }
+        return *count != 0;
+    }
+
     std::optional<std::vector<ServiceInstance>> try_discover(
         const ServiceType& type) const {
         const auto prefix = type_prefix(type);
@@ -734,6 +760,11 @@ std::vector<ServiceInstance> EtcdServiceRegistry::discover(
 std::optional<std::vector<ServiceInstance>> EtcdServiceRegistry::try_discover(
     const ServiceType& type) const {
     return impl_->try_discover(type);
+}
+
+std::optional<bool> EtcdServiceRegistry::registration_exists(
+    const ServiceType& type, std::string_view instance_id) const {
+    return impl_->registration_exists(type, instance_id);
 }
 
 WatchId EtcdServiceRegistry::watch(

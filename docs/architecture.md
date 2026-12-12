@@ -89,9 +89,11 @@ Realm 对 `scene` 声明可选发现依赖，不设置启动等待；发现只�
 转场先准备 B，再用 MongoDB CAS 提交新版本/落点/结果，B 激活并交付快照；A 的条件移除独立
 重试，不阻塞 B 的移动。目标提交后的恢复不回滚 A，Realm/Scene 重启后读取最后序号及落点，
 用下一 EnterScene 序号取得新版本；旧版本持久写与旧实例事件均被拒绝。
-SIGKILL 后同名进程需等旧注册租约失效再注册，不抢占仍有效的注册。Scene、Realm 和 Chat
-的重启验收通过 `EtcdServiceRegistry::try_discover` 区分本次查询失败和成功返回空快照。
-只有查询成功且目标实例已消失才继续。历史诊断 `last_error()` 不参与判断。
+SIGKILL 后同名进程需等旧注册租约失效再注册，不抢占仍有效的注册。Scene、Realm、Chat
+与 Friend 的重启验收通过 `EtcdServiceRegistry::registration_exists` 查询精确注册键的数量。
+等待整个服务退出时查询服务前缀。只有本次查询成功且目标键数为零才继续。
+未能解码的实例仍占用注册键，普通服务发现会过滤这些记录。查询失败或响应不完整时继续等待。
+历史诊断 `last_error()` 不参与判断。
 
 动态模式将逻辑分片与实例 IO 槽分开：Realm 仍只维护至多两个独立 Peer，分片 1/2 可以由
 同一个实例承载。发现完整快照、mTLS 精确身份与 `STATUS` 业务就绪共同决定候选；已活跃
