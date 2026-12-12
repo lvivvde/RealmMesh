@@ -565,8 +565,10 @@ ctest --preset dev -L '^lua$' # 只筛 Lua 用例（标签筛选是正则，要�
 压测工具 `realm_mesh_loadgen`（#48）以真实服务回环驱动机器人，按阶段
 （`--phase verify|tickets|poll|gateway|gateway_soak|full`，旧 `all` 是
 `gateway_soak` 的 CLI 别名）与内置档（`--profile soak|m2`）跑定向压测。
-所有目标与应用客户端共用 `game/client` 的 Login Chain；工具层只负责配置转换、
-既有五相位指标和报告汇总，不保留独立登录状态机，也不进入服务拓扑。测试证书和私钥
+所有目标与应用客户端共用 `game/client` 的 Login Chain。工具按验证、取号、轮询、
+网关准入、Handoff、Realm 入场和心跳分别汇总指标。`full` 可使用
+[连续账号区间、Realm Session 保持和分片 JSON 报告](tools/loadgen/README.md)
+做本地回环验证。测试证书和私钥
 只生成在 `build/` 中。push / PR 时 GitHub
 Actions 在 macOS 与 Linux 双平台跑全量 `ctest --preset dev`
 （`.github/workflows/ci.yml`；预设名集中在工作流的 `REALMMESH_CI_PRESET`，验收报告按
