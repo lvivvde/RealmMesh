@@ -40,8 +40,6 @@ enum class SceneCommandType : std::uint8_t {
     Transfer = 3
 };
 
-/// 业务参数的规范形状；Enter 的坐标/目标为 0，Move 无目标分片，Transfer
-/// 无坐标。
 struct SceneCommand {
     SceneCommandType type{SceneCommandType::Enter};
     std::uint64_t seq{0};
@@ -61,7 +59,6 @@ struct SceneStoredResult {
 
 struct SceneStateRecord {
     SceneCharacterKey character;
-    /// 未进入过为 0；撤销保留落点和最后结果、递增版本并清除 owner。
     std::uint64_t binding_epoch{0};
     std::optional<SceneOwner> owner;
     std::optional<SceneLocation> confirmed_location;
@@ -91,7 +88,6 @@ struct SceneWriteResult {
     std::optional<SceneStateRecord> state;
 };
 
-/// 任何发出写之后的驱动故障都必须作为结果不确定处理，不能宣称未提交。
 class SceneWriteUncertain final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -138,15 +134,12 @@ public:
         const SceneShardRecord& desired) = 0;
 };
 
-/// 回读只在精确匹配该次结果时证明已提交；旧值、缺记录或已覆盖历史均是 Unknown。
 enum class SceneWriteResolution { Committed, Unknown };
 [[nodiscard]] SceneWriteResolution resolve_scene_write(
     const SceneWrite& write, const std::optional<SceneStateRecord>& observed);
 
-/// 固定长度的 SHA-256 hex；只涵盖规范业务参数，不受 request_id/连接变化影响。
 [[nodiscard]] std::string scene_command_digest(const SceneCommand& command);
 
-/// 同步窄存储接口；只能在工作线程调用。非归属角色无记录也不能初始化。
 class RealmSceneStore {
 public:
     virtual ~RealmSceneStore() = default;
@@ -156,11 +149,10 @@ public:
         const SceneCharacterKey& character) const = 0;
     [[nodiscard]] virtual SceneWriteResult commit_scene(
         const SceneWrite& write) = 0;
-    /// 仅匹配 expected_epoch 和完整 owner 时递增版本撤销；不消耗场景指令序号。
     [[nodiscard]] virtual bool revoke_scene(
         const SceneCharacterKey& character,
         std::uint64_t expected_epoch,
         const SceneOwner& expected_owner) = 0;
 };
 
-}  // namespace realm::game::common
+}

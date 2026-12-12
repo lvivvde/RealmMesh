@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Own one real rs0 for a CTest process; reclaim it when that owner exits."""
 import argparse
 import json
 import os
@@ -147,7 +146,6 @@ def daemon(args):
                 reply = connection
                 break
     except Exception as error:
-        # Keep diagnostics outside the data/ready directory; never publish readiness on failure.
         Path(str(directory) + '.error').write_text(str(error) + '\n')
         raise
     finally:
@@ -198,7 +196,6 @@ def setup(args):
     try:
         directory.mkdir()
     except FileExistsError:
-        # CTest --repeat repeats setup too; reuse only this live, ready owner.
         require_ancestor(args.owner)
         value = state(args.root, args.owner)
         subprocess.run([str(args.initializer), f'127.0.0.1:{value["port"]}', '30000'],
@@ -226,7 +223,6 @@ def setup(args):
                 time.sleep(0.02)
             raise RuntimeError('MongoDB fixture preparation deadline exceeded')
         except BaseException:
-            # Guardian cleanup may need both leaf-process TERM/KILL budgets.
             stop(child, timeout=5)
             raise
 
@@ -243,7 +239,9 @@ def cleanup(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Own one real rs0 for a CTest process; reclaim it when that owner exits."
+    )
     parser.add_argument('action', choices=['setup', 'cleanup', 'member', 'status', 'daemon'])
     parser.add_argument('root', type=Path)
     parser.add_argument('source', nargs='?', type=Path)

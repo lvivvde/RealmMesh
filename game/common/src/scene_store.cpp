@@ -9,7 +9,6 @@
 namespace realm::game::common {
 
 std::string scene_command_digest(const SceneCommand& command) {
-    // 不哈希结构体填充或主机端序；序号用于标识指令，参数摘要不含序号。
     std::array<unsigned char, 17> bytes{};
     bytes[0] = static_cast<unsigned char>(command.type);
     const auto put =
@@ -50,4 +49,4 @@ SceneWriteResolution resolve_scene_write(
                : SceneWriteResolution::Unknown;
 }
 
-}  // namespace realm::game::common
+}

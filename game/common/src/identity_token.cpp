@@ -9,12 +9,11 @@
 namespace realm::game::common {
 namespace {
 
-// 受控常量:受众固定本服务族(RFC 8725 §3.9),用途固定访问链路。
 constexpr std::string_view audience = "realmmesh-access";
 constexpr std::string_view purpose = "access";
 constexpr std::size_t jti_size = 32;
 
-}  // namespace
+}
 
 IdentityTokenCodec::IdentityTokenCodec(Ed25519Seed seed, std::string kid)
     : jws_(seed),
@@ -72,7 +71,7 @@ std::optional<IdentityClaims> IdentityTokenCodec::validate(
 
     if (sub->empty() || sub->size() > 20 ||
         (sub->size() > 1 && (*sub)[0] == '0')) {
-        return std::nullopt;  // 只认规范十进制:无前导零、无符号。
+        return std::nullopt;
     }
     std::uint64_t account_id = 0;
     for (const char digit : *sub) {
@@ -112,8 +111,6 @@ std::optional<IdentityClaims> IdentityTokenCodec::validate(
 }
 
 std::string IdentityTokenCodec::jwks() const {
-    // JsonCodec 只编扁平对象,外层 keys 数组只能字符串拼装;
-    // 内层 JWK 对象仍走同一条受控编码路径。
     const JsonObject jwk{
         {"kty", std::string{"OKP"}},
         {"crv", std::string{"Ed25519"}},
@@ -126,14 +123,10 @@ std::string IdentityTokenCodec::jwks() const {
 bool IdentityReplayGuard::consume(
     const IdentityClaims& claims,
     std::chrono::system_clock::time_point now) {
-    // 条目存活到 exp+leeway:编解码器在 now <= exp+leeway 内仍会验讫 token
-    // (now > exp+leeway 才拒),擦除谓词因此必须取受理条件的补集——用 `<`
-    // 而非 `<=`。取闭界会在边界瞬时清掉记录,而凭据仍可验,同一 jti 得以
-    // 重复消费一次。
     std::erase_if(consumed_, [now](const auto& entry) {
         return entry.second + jws_clock_leeway < now;
     });
     return consumed_.emplace(claims.jti, claims.expires_at).second;
 }
 
-}  // namespace realm::game::common
+}

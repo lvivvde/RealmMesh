@@ -69,5 +69,5 @@ TEST(StartupTopologyTest, UnknownDependencyThrows) {
         std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

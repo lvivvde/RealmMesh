@@ -49,7 +49,6 @@ TEST(TrainingRuleTest, ShippedRuleTrainsAndCapsAtLevelTen) {
     EXPECT_EQ(rule.level(900), 10U);
 }
 
-/// 帧线程可以不是构造线程(MeshHost 在测试线程构造、驱动线程 tick)。
 TEST(TrainingRuleTest, CallableFromFrameThreadOtherThanConstructor) {
     TrainingRule rule(shipped_rule);
     std::optional<std::uint64_t> trained;
@@ -76,7 +75,6 @@ TEST_F(TrainingRuleFileTest, MissingFunctionsFailStartup) {
 }
 
 TEST_F(TrainingRuleFileTest, RuleWithoutIoAccess) {
-    // 沙箱不提供 io/os:规则里触碰它们即报错,启动试调时就暴露。
     EXPECT_THROW(
         TrainingRule(write(R"lua(
 return {
@@ -106,8 +104,6 @@ return {
         std::runtime_error);
 }
 
-/// 只在部分经验区间出错的规则能通过启动试调,调用时仍抛异常,由
-/// RealmSessions 收敛为 3010。
 TEST_F(TrainingRuleFileTest, LaterRuleErrorsThrowAtCallTime) {
     TrainingRule rule(write(R"lua(
 return {
@@ -122,4 +118,4 @@ return {
     EXPECT_THROW(static_cast<void>(rule.train(10)), std::runtime_error);
 }
 
-}  // namespace
+}

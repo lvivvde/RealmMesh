@@ -28,8 +28,6 @@ target_link_libraries(realm_gateway_service PUBLIC
     realm_observability
     realm_service_host
 )
-# Lua 只用在配置解析与服务模块实现;包含 gateway_config_lua.hpp 的目标自行链接
-# realm_scripting(#126)。
 target_link_libraries(realm_gateway_service PRIVATE
     nlohmann_json::nlohmann_json
     realm_scripting

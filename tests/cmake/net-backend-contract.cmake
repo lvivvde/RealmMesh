@@ -1,5 +1,3 @@
-# REALMMESH_NET_BACKEND 开关的配置期契约:映射逻辑在一个无依赖的 CMake 模块里,
-# 因此每个分支都在这里断言。
 add_test(
     NAME NetBackendSwitchTest
     COMMAND "${CMAKE_COMMAND}"

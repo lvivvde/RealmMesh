@@ -1,4 +1,3 @@
-"""Black-box CMake/compiler-cache contracts; registered as integration tests."""
 import argparse
 import os
 from pathlib import Path
@@ -67,8 +66,6 @@ class CacheContract(CacheFixture):
         self.assertIn('Invalid ccache executable', output)
 
     def test_modes_absence_and_user_launcher(self):
-        # Ignore all possible ccache search directories. Generator is explicit;
-        # LANGUAGES NONE keeps the absence check independent of compiler lookup.
         ignored = ';'.join(set(self.env.get('PATH', '').split(os.pathsep) +
                                ['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']))
         missing = ['-DREALMMESH_CCACHE_EXECUTABLE=REALMMESH_CCACHE_EXECUTABLE-NOTFOUND',
@@ -218,9 +215,6 @@ class NativeCacheContract(CacheFixture):
 
     def enable(self, *args):
         self.configure('-DREALMMESH_CCACHE=ON', f'-DREALMMESH_CCACHE_EXECUTABLE={self.tool}', *args)
-        # Keep the original safety margin for both mtime and ctime, measured
-        # from the actual compiler inputs. Configuration already ages them;
-        # reconfiguring unchanged inputs need not restart a full-second wait.
         inputs = [self.src / name for name in ('main.cpp', 'value.c', 'value.h')]
         generated = self.build / 'generated.h'
         if generated.exists():
@@ -269,8 +263,6 @@ class NativeCacheContract(CacheFixture):
     def test_corruption_eviction_and_compile_error(self):
         self.enable()
         self.build_probe('12')
-        # Cache filenames differ between ccache versions. Identify entries via
-        # the public diagnostic command instead of depending on their encoding.
         results = [p for p in self.cache.rglob('*') if p.is_file() and
                    subprocess.run([self.tool, '--inspect', str(p)], env=self.env,
                                   capture_output=True).returncode == 0]
@@ -331,8 +323,6 @@ class NativeCacheContract(CacheFixture):
         self.assertEqual(self.stats()['direct_cache_hit'] - before['direct_cache_hit'], 2)
 
     def test_measurement_stats_use_configured_directory_and_tool(self):
-        # Exercise the public measurement CLI with an unrelated personal cache
-        # and a bogus PATH ccache. Explicit tool/cache overrides must still work.
         project = self.src / 'CMakeLists.txt'
         project.write_text(project.read_text().replace('project(CacheContract', 'project(RealmMesh'))
         sodium = self.src / 'third_party/sodium'

@@ -17,8 +17,6 @@ SessionTicketKey test_key() {
     return key;
 }
 
-/// 旧链退役的用途数值(Login=1 / EnterGame=2):枚举里已不存在,只能用
-/// 整数构造。它们永久退役,不得被任何活着的调用点当作期望用途。
 TicketPurpose retired_purpose(std::uint8_t value) {
     return static_cast<TicketPurpose>(value);
 }
@@ -73,8 +71,6 @@ TEST(SessionTicketTest, V2CarriesASignedCorrelationIdAndStillAcceptsV1) {
     EXPECT_EQ(*v2_claims->correlation_id, correlation_id);
     EXPECT_EQ(v1.front(), std::byte{1});
     EXPECT_EQ(v2.front(), std::byte{2});
-    // ADR-0013:明文只绑定账号与 Realm——版本、用途、ticket_id、
-    // [correlation_id]、account(8)、realm(4)、expiry(8),再加 32 字节 HMAC。
     EXPECT_EQ(v1.size(), 1U + 1U + session_ticket_id_size + 8U + 4U + 8U + 32U);
     EXPECT_EQ(
         v2.size(),
@@ -105,8 +101,6 @@ TEST(SessionTicketTest, RedeemsATicketExactlyOnce) {
     EXPECT_EQ(second.status, RedeemStatus::Replayed);
 }
 
-/// 用途字节在签名内:拿退役数值签发的票据,活着的兑换点不认;活用途的
-/// 票据拿退役数值当期望用途也不认。删掉枚举取值不等于放弃用途校验。
 TEST(SessionTicketTest, PurposeMismatchDoesNotBurnTheTicket) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::system_clock::time_point(4'000s);
@@ -137,7 +131,6 @@ TEST(SessionTicketTest, RetiredPurposeTicketsAreNotRedeemable) {
     }
 }
 
-/// 活用途的数值本身就是线上标识:换号会让老包被新语义误读。
 TEST(SessionTicketTest, EnterRealmPurposeValueIsPinned) {
     EXPECT_EQ(static_cast<std::uint8_t>(TicketPurpose::EnterRealm), 3U);
 }
@@ -154,8 +147,6 @@ TEST(SessionTicketTest, ExpiredTicketsAreInvalidNotReplayed) {
     EXPECT_EQ(expired.status, RedeemStatus::InvalidTicket);
 }
 
-/// 跨机部署的服务间时钟偏差:过期后仍在容差内的票据照常受理,否则几秒
-/// 漂移就会让玩家白排一次队。
 TEST(SessionTicketTest, AcceptsTicketsWithinClockLeeway) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::system_clock::time_point(8'000s);
@@ -174,8 +165,6 @@ TEST(SessionTicketTest, AcceptsTicketsWithinClockLeeway) {
     EXPECT_EQ(at_leeway_edge.status, RedeemStatus::Accepted);
 }
 
-/// 容差放大的是「可接受的过期余量」,不是「可重放的次数」:守卫持有期
-/// 必须覆盖整个容差窗口,否则已消费的票据会在守卫释放后重新可兑换。
 TEST(SessionTicketTest, LeewayDoesNotOpenAReplayWindow) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::system_clock::time_point(9'000s);
@@ -290,5 +279,5 @@ TEST(EdgeProtocolTest, RoundTripsTheGatewayAndRealmMessages) {
     EXPECT_EQ(decoded_error->message(), "test error");
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

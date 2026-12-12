@@ -154,8 +154,6 @@ TEST(Http1ResponseParserTest, RejectsHeadBeyondLimit) {
 }
 
 TEST(Http1ResponseParserTest, HoldsBodyUntilContentLengthSatisfied) {
-    // Content-Length 截断专用用例:头 + 半截 body 只报 NeedMoreData 且
-    // 不产出响应;补齐剩余字节后整段 body 一次到位。
     constexpr std::string_view head =
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 17\r\n"
@@ -178,8 +176,6 @@ TEST(Http1ResponseParserTest, HoldsBodyUntilContentLengthSatisfied) {
 }
 
 TEST(Http1ResponseParserTest, SlowDripHeadStillHitsSizeLimit) {
-    // 慢速投喂不绕开头块上限:逐字节喂、终止符始终缺席,累计字节一超
-    // max_head_bytes 立即 HeadersTooLarge,而非无限 NeedMoreData。
     Http1ResponseParser parser{16, 1024};
     ByteBuffer buffer;
     std::optional<Http1ResponseParseResult> result;
@@ -220,5 +216,5 @@ TEST(Http1ResponseParserTest, HeaderLookupIsCaseInsensitiveOnStruct) {
     EXPECT_EQ(response.header("missing"), nullptr);
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

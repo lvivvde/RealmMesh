@@ -80,7 +80,6 @@ void LoginVerifyService::stop() {
 void LoginVerifyService::tick() {
     if (server_ != nullptr) {
         server_->poll_once(std::chrono::milliseconds(2));
-        // 连接已关闭(超时/对端断开)时 complete 返回 false,结果直接丢弃。
         for (auto& completion : dispatcher_->drain(config_.verify_capacity)) {
             static_cast<void>(server_->complete(
                 completion.token, std::move(completion.response)));
@@ -97,4 +96,4 @@ LoginVerifyService::local_endpoints() const noexcept {
     return endpoints_;
 }
 
-}  // namespace realm::game::login_verify
+}

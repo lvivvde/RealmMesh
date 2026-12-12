@@ -85,5 +85,5 @@ TEST(FrameSchedulerTest, ReportsWorkDurationAndOverrunPerFrame) {
     EXPECT_FALSE(timings[2].overrun());
 }
 
-}  // namespace
-}  // namespace realm::scheduler
+}
+}

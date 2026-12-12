@@ -1,7 +1,5 @@
 #pragma once
 
-// Edge 与 Realm 两组消息共用的 common.v1.Envelope 编解码(仅本库内部)。
-// message_id 白名单由各组自己的 *_message_id 判定,本层只查版本与编号相等。
 
 #include "realmmesh/common/v1/envelope.pb.h"
 #include "realmmesh/game/common/edge_protocol.hpp"
@@ -78,4 +76,4 @@ template <typename Message>
     return message;
 }
 
-}  // namespace realm::game::common::detail
+}

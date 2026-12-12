@@ -17,7 +17,7 @@ int alphabet_index(char value) {
     return -1;
 }
 
-}  // namespace
+}
 
 std::string base64url_encode(std::span<const std::byte> bytes) {
     std::string encoded;
@@ -37,7 +37,6 @@ std::string base64url_encode(std::span<const std::byte> bytes) {
     const auto remainder = bytes.size() - index;
     if (remainder == 1) {
         const auto value = std::to_integer<std::uint32_t>(bytes[index]);
-        // 尾组低位补零,与解码侧的余位校验互为镜像。
         encoded.push_back(alphabet[(value >> 2U) & 0x3fU]);
         encoded.push_back(alphabet[(value << 4U) & 0x3fU]);
     } else if (remainder == 2) {
@@ -53,7 +52,7 @@ std::string base64url_encode(std::span<const std::byte> bytes) {
 
 std::optional<std::vector<std::byte>> base64url_decode(std::string_view text) {
     if (text.size() % 4 == 1) {
-        return std::nullopt;  // 6 bit 组无法落进整字节。
+        return std::nullopt;
     }
     std::vector<std::byte> decoded;
     decoded.reserve(text.size() / 4 * 3 + 2);
@@ -73,9 +72,9 @@ std::optional<std::vector<std::byte>> base64url_decode(std::string_view text) {
         }
     }
     if (pending_bits > 0 && (buffer & ((1U << pending_bits) - 1U)) != 0) {
-        return std::nullopt;  // 余位非零:不是任何输入的规范编码。
+        return std::nullopt;
     }
     return decoded;
 }
 
-}  // namespace realm::game::common
+}

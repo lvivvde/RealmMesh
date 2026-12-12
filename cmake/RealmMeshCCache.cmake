@@ -1,7 +1,5 @@
 include_guard(GLOBAL)
 
-# Native targets only; libsodium's independent Make build remains uncached.
-# A macro sets launcher variables in the caller before any targets are created.
 macro(realmmesh_configure_ccache)
     set(REALMMESH_CCACHE AUTO CACHE STRING "Native compiler cache: AUTO, ON or OFF")
     set_property(CACHE REALMMESH_CCACHE PROPERTY STRINGS AUTO ON OFF)
@@ -9,7 +7,6 @@ macro(realmmesh_configure_ccache)
         message(FATAL_ERROR "REALMMESH_CCACHE must be AUTO, ON or OFF")
     endif()
 
-    # Remove only launchers installed by this project, including on ON -> OFF.
     foreach(lang C CXX)
         if(DEFINED REALMMESH_MANAGED_${lang}_LAUNCHER AND
            "${CMAKE_${lang}_COMPILER_LAUNCHER}" STREQUAL "${REALMMESH_MANAGED_${lang}_LAUNCHER}")
@@ -23,10 +20,7 @@ macro(realmmesh_configure_ccache)
     set(REALMMESH_CCACHE_EXECUTABLE "" CACHE FILEPATH "Optional explicit ccache executable (empty: discover)")
     set(REALMMESH_CCACHE_RESOLVED_EXECUTABLE "" CACHE INTERNAL "Actual cache tool for observers" FORCE)
     if(NOT REALMMESH_CCACHE STREQUAL "OFF")
-        # Explicit invalid paths are errors even in AUTO; only absence falls back.
         if(NOT REALMMESH_CCACHE_EXECUTABLE)
-            # Do not retain an AUTO discovery across configure runs: a removed
-            # tool must fall back instead of executing a stale cached path.
             unset(REALMMESH_CCACHE_DISCOVERED CACHE)
             unset(REALMMESH_CCACHE_DISCOVERED)
             find_program(REALMMESH_CCACHE_DISCOVERED NAMES ccache)
@@ -55,8 +49,6 @@ macro(realmmesh_configure_ccache)
                 message(FATAL_ERROR "ccache conflicts with CMAKE_${lang}_COMPILER_LAUNCHER; use REALMMESH_CCACHE=OFF for a custom launcher")
             endif()
         endforeach()
-        # Outside every build tree, dedicated to this checkout. Clearing a build
-        # never deletes it. User presets can name another absolute directory.
         if(DEFINED REALMMESH_CCACHE_DIR AND NOT IS_ABSOLUTE "${REALMMESH_CCACHE_DIR}")
             message(FATAL_ERROR "REALMMESH_CCACHE_DIR must be an absolute path")
         endif()
@@ -72,11 +64,9 @@ macro(realmmesh_configure_ccache)
         if(NOT REALMMESH_CCACHE_MAX_SIZE MATCHES "^[1-9][0-9]*(\\.[0-9]+)?(KiB|MiB|GiB|TiB|kB|MB|GB|TB)$")
             message(FATAL_ERROR "REALMMESH_CCACHE_MAX_SIZE must be a positive size with units, e.g. 5GiB")
         endif()
-        # Isolate personal/system configuration. Command line settings take
-        # precedence over CCACHE_* variables too: no weakened correctness keys.
         set(realmmesh_cache_config "${CMAKE_BINARY_DIR}/realmmesh-ccache.conf")
         string(REPLACE "$" "$$" realmmesh_cache_config_dir "${REALMMESH_CCACHE_DIR}")
-        file(WRITE "${realmmesh_cache_config}.tmp" "# RealmMesh: native compiler cache.\ncache_dir = ${realmmesh_cache_config_dir}\nmax_size = ${REALMMESH_CCACHE_MAX_SIZE}\ncompiler_check = content\n")
+        file(WRITE "${realmmesh_cache_config}.tmp" "cache_dir = ${realmmesh_cache_config_dir}\nmax_size = ${REALMMESH_CCACHE_MAX_SIZE}\ncompiler_check = content\n")
         configure_file("${realmmesh_cache_config}.tmp" "${realmmesh_cache_config}" COPYONLY)
         file(REMOVE "${realmmesh_cache_config}.tmp")
         set(realmmesh_cache_launcher "${CMAKE_COMMAND};-E;env;CCACHE_CONFIGPATH=${realmmesh_cache_config};${REALMMESH_CCACHE_EXECUTABLE};cache_dir=${REALMMESH_CCACHE_DIR};max_size=${REALMMESH_CCACHE_MAX_SIZE};compiler_check=content;sloppiness=;hash_dir=true;hard_link=false;base_dir=;ignore_headers_in_manifest=;ignore_options=;compiler=;prefix_command=;prefix_command_cpp=;remote_storage=;compression=true;disable=false;depend_mode=false;direct_mode=true;read_only=false;read_only_direct=false;recache=false")

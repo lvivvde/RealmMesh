@@ -2,6 +2,7 @@
 #include <array>
 #include <deque>
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
@@ -26,13 +27,8 @@ namespace edge_v1 = ::realmmesh::protocol::edge::v1;
 namespace realm_v1 = ::realmmesh::protocol::realm::v1;
 namespace net_client = ::realm::network::client;
 
-/// Queue Scheduler 的 HTTPS 错误模型与 Edge 错误码分属两个编号空间
-/// (见 game/queue/.../queue_handler.hpp 的错误模型注释):`tickets/me`
-/// 的 401 用 2001 表示号牌无效/过期,客户端据此重取号牌。Edge 侧的
-/// 2001 已随 #82 不再分配,不要把这个值当成 Edge 错误码。
 inline constexpr std::int64_t queue_http_error_invalid_number = 2001;
 
-/// 单次请求上限与链路总窗口取小:一个挂死的请求不得吃光整个登录窗口。
 [[nodiscard]] TimePoint request_deadline(TimePoint deadline,
                                         std::chrono::milliseconds budget) {
     return std::min(deadline, Clock::now() + budget);
@@ -63,7 +59,6 @@ inline constexpr std::int64_t queue_http_error_invalid_number = 2001;
     return "未知连接失败";
 }
 
-/// 1303 下发的业务服端点 → 竞速候选(协议与优先级原样带过)。
 [[nodiscard]] net_client::EndpointCandidate to_endpoint_candidate(
     const common::ServiceEndpoint& endpoint) {
     net_client::EndpointCandidate candidate;
@@ -93,16 +88,12 @@ struct EdgeErrorRecovery final {
     EdgeErrorRecovery result;
     switch (static_cast<int>(error.code())) {
     case common::edge_error_invalid_credentials:
-        // ADR-0009:签名/schema/绑定/部署/时效/已消费一律收敛为凭据无效,
-        // 客户端只此一条终止路径——重头走 Login Verifier。
         result.recovery = PortRecovery::Restart;
         break;
     case common::edge_error_not_eligible:
-        // 账号本身无准入资格(封禁/不在白名单),重试也不会变。
         result.recovery = PortRecovery::Fail;
         break;
     case common::edge_error_player_data_unavailable:
-        // 网关已消费 Admission Grant,原地重入只会拿到 1001。
         result.recovery = PortRecovery::Restart;
         result.retry_after = std::chrono::seconds{
             std::min<std::uint32_t>(error.retry_after_seconds(), 5U)};
@@ -142,6 +133,12 @@ private:
     net_client::EdgeClientConnection edge_;
 };
 
+[[nodiscard]] bool valid_accessory(const common::CharacterSummary& character) {
+    if (character.star_chart_rubbing_equipped())
+        return character.expedition_letter_stage() == 2 && !character.training_token_equipped();
+    return !character.training_token_equipped() || character.training_tokens() > 0;
+}
+
 [[nodiscard]] RealmCharacterView to_character_view(
     const common::CharacterSummary& summary) {
     return RealmCharacterView{
@@ -149,10 +146,14 @@ private:
         .name = summary.name(),
         .exp = summary.exp(),
         .level = summary.level(),
+        .training_tokens = summary.training_tokens(),
+        .expedition_letter_stage = summary.expedition_letter_stage(),
+        .training_token_equipped = summary.training_token_equipped(),
+        .star_chart_rubbing_equipped = summary.star_chart_rubbing_equipped(),
+        .supply_packs = summary.supply_packs(),
     };
 }
 
-/// 一次 Realm 业务往返的原始结局:Ok 时 payload 为期望的回包。
 struct RealmExchange final {
     RealmCallStatus status{RealmCallStatus::Disconnected};
     int error_code{0};
@@ -171,7 +172,8 @@ template <typename T>
 
 class WireRealmSession final : public RealmSession,
                                public SceneSession,
-                               public ChatSession {
+                               public ChatSession,
+                               public PartySession {
 public:
     WireRealmSession(
         std::shared_ptr<net_client::ISecureConnection> connection,
@@ -197,6 +199,28 @@ public:
     }
     [[nodiscard]] SceneSession* scene() noexcept override { return this; }
     [[nodiscard]] ChatSession* chat() noexcept override { return this; }
+    [[nodiscard]] PartySession* party() noexcept override { return this; }
+
+    RealmReply<common::PartyState> party_command(
+        const common::PartyCommand& command, TimePoint deadline) override {
+        const auto exchange = call(
+            [&](std::uint64_t id) { return common::encode(command, id); },
+            realm_v1::MESSAGE_ID_S2C_PARTY_STATE, deadline);
+        auto reply = reply_from<common::PartyState>(exchange);
+        if (!reply.ok()) return reply;
+        auto state = common::decode_party_state(exchange.payload);
+        if (!state || !valid_party_state(*state)) return malformed<common::PartyState>();
+        // 同一有序连接上，至此读到的推送都早于这份完整应答。
+        party_change_.reset();
+        reply.value = std::move(*state);
+        return reply;
+    }
+    std::optional<common::PartyState> poll_party(TimePoint deadline) override {
+        while (!party_change_ && stream_ && Clock::now() < deadline) {
+            if (!receive_notice(deadline)) break;
+        }
+        return std::exchange(party_change_, std::nullopt);
+    }
     RealmReply<common::ChatState> get_chat_state(
         ::realmmesh::protocol::chat::v1::ChannelKind kind,
         TimePoint deadline) override {
@@ -272,13 +296,7 @@ public:
     }
     std::optional<ChatNotice> poll_chat(TimePoint deadline) override {
         while (chat_notices_.empty() && stream_) {
-            const auto payload = edge().receive_frame(deadline);
-            if (!payload) return {};
-            if (common::decode_realm_session_displaced(*payload)) {
-                close();
-                return {};
-            }
-            if (!notice(*payload)) return {};
+            if (!receive_notice(deadline)) return {};
         }
         if (chat_notices_.empty()) return {};
         auto value = std::move(chat_notices_.front());
@@ -322,15 +340,30 @@ public:
     }
     [[nodiscard]] RealmReply<common::SceneCommandResult> transfer_scene(
         std::uint64_t seq, std::uint64_t shard, TimePoint deadline) override {
-        return scene_result(call(
-            [=](std::uint64_t id) {
-                common::TransferScene request;
-                request.set_scene_seq(seq);
-                request.set_target_shard_id(shard);
-                return common::encode(request, id);
-            },
-            1502,
-            deadline));
+        return send_transfer(seq, shard, false, deadline);
+    }
+    [[nodiscard]] RealmReply<common::SceneState> transfer_scene_with_state(
+        std::uint64_t seq, std::uint64_t shard, std::uint64_t character_id,
+        TimePoint deadline) override {
+        auto reply = send_transfer(seq, shard, true, deadline);
+        if (!reply.ok())
+            return {.status = reply.status, .error_code = reply.error_code,
+                    .retry_after = reply.retry_after};
+        auto& result = reply.value;
+        if (!common::valid_transfer_snapshot(result, seq, shard, character_id))
+            return get_scene_state(deadline);
+        discard_superseded_notices(result);
+
+        common::SceneState state;
+        state.set_phase(::realmmesh::protocol::scene::v1::PHASE_ACTIVE);
+        state.set_last_scene_seq(seq);
+        state.set_binding_epoch(result.binding_epoch());
+        *state.mutable_confirmed_location() = result.location();
+        state.set_allocated_snapshot(result.release_snapshot());
+        // GetSceneState 将最近一次持久化回执标为 replayed。
+        result.set_replayed(true);
+        *state.mutable_last_result() = std::move(result);
+        return {.status = RealmCallStatus::Ok, .value = std::move(state)};
     }
     [[nodiscard]] RealmReply<common::SceneState> get_scene_state(
         TimePoint deadline) override {
@@ -350,26 +383,17 @@ public:
     [[nodiscard]] std::optional<SceneNotice> poll_scene(
         TimePoint deadline) override {
         while (notices_.empty() && stream_) {
-            const auto payload = edge().receive_frame(deadline);
-            if (!payload) return std::nullopt;
-            if (common::decode_realm_session_displaced(*payload)) {
-                close();
-                return std::nullopt;
-            }
-            if (!notice(*payload)) return std::nullopt;
+            if (!receive_notice(deadline)) return std::nullopt;
         }
         if (notices_.empty()) return std::nullopt;
         auto value = std::move(notices_.front());
         notices_.pop_front();
-        scene_bytes_ -= std::visit(
-            [](const auto& m) {
-                return common::encode(m).size();
-            },
-            value);
+        scene_bytes_ -= scene_notice_bytes(value);
         return value;
     }
 
     void close() noexcept override {
+        party_change_.reset();
         notices_.clear();
         scene_bytes_ = 0;
         chat_notices_.clear();
@@ -399,6 +423,7 @@ public:
         const auto list = common::decode_character_list(exchange.payload);
         if (!list.has_value()) return malformed<RealmRoster>();
         for (const auto& summary : list->characters()) {
+            if (!valid_accessory(summary)) return malformed<RealmRoster>();
             reply.value.characters.push_back(to_character_view(summary));
         }
         reply.value.last_selected_character_id =
@@ -420,7 +445,8 @@ public:
         if (!reply.ok()) return reply;
         const auto created =
             common::decode_character_created(exchange.payload);
-        if (!created.has_value()) return malformed<RealmCharacterView>();
+        if (!created || !valid_accessory(created->character()))
+            return malformed<RealmCharacterView>();
         reply.value = to_character_view(created->character());
         return reply;
     }
@@ -439,7 +465,8 @@ public:
         if (!reply.ok()) return reply;
         const auto selected =
             common::decode_character_selected(exchange.payload);
-        if (!selected.has_value()) return malformed<RealmSelection>();
+        if (!selected || !valid_accessory(selected->character()))
+            return malformed<RealmSelection>();
         reply.value.character = to_character_view(selected->character());
         reply.value.training_seq = selected->training_seq();
         return reply;
@@ -465,11 +492,124 @@ public:
             .level = result->level(),
             .seq = result->seq(),
             .replayed = result->replayed(),
+            .training_tokens = result->training_tokens(),
         };
         return reply;
     }
 
+    [[nodiscard]] RealmReply<RealmCharacterView> expedition_letter(
+        bool deliver, TimePoint deadline) override {
+        const auto exchange = call(
+            [deliver](std::uint64_t id) {
+                common::ExpeditionLetterRequest request;
+                request.set_action(deliver ? common::ExpeditionLetterRequest::DELIVER
+                                           : common::ExpeditionLetterRequest::ACCEPT);
+                return common::encode(request, id);
+            },
+            realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT,
+            deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = common::decode_expedition_letter_result(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id())
+            return malformed<RealmCharacterView>();
+        const auto stage = result->character().expedition_letter_stage();
+        if (!valid_accessory(result->character()) || (stage != 2 && (deliver || stage != 1)))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
+        return reply;
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> redeem_camp_supply(
+        std::uint64_t target_count, TimePoint deadline) override {
+        const auto exchange = call(
+            [target_count](std::uint64_t id) {
+                common::RedeemCampSupply request;
+                request.set_target_count(target_count);
+                return common::encode(request, id);
+            },
+            realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED,
+            deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = common::decode_camp_supply_redeemed(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id() ||
+            target_count == 0 || result->character().supply_packs() != target_count ||
+            !valid_accessory(result->character()))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
+        return reply;
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> set_training_token_equipped(
+        bool equipped, TimePoint deadline) override {
+        common::SetTrainingTokenEquipped request;
+        request.set_equipped(equipped);
+        return set_equipment(request, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT,
+                             common::decode_training_token_equipment_result,
+                             &RealmCharacterView::training_token_equipped, deadline);
+    }
+
+    [[nodiscard]] RealmReply<RealmCharacterView> set_star_chart_rubbing_equipped(
+        bool equipped, TimePoint deadline) override {
+        common::SetStarChartRubbingEquipped request;
+        request.set_equipped(equipped);
+        return set_equipment(request, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT,
+                             common::decode_star_chart_rubbing_equipment_result,
+                             &RealmCharacterView::star_chart_rubbing_equipped, deadline);
+    }
+
 private:
+    template <typename Request, typename Decode>
+    RealmReply<RealmCharacterView> set_equipment(
+        const Request& request, common::RealmMessageId response_id, Decode decode,
+        bool RealmCharacterView::*equipped_flag, TimePoint deadline) {
+        const auto exchange = call(
+            [&](std::uint64_t id) { return common::encode(request, id); }, response_id, deadline);
+        auto reply = reply_from<RealmCharacterView>(exchange);
+        if (!reply.ok()) return reply;
+        const auto result = decode(exchange.payload);
+        if (!result || !result->has_character() || !result->character().character_id() ||
+            !valid_accessory(result->character()))
+            return malformed<RealmCharacterView>();
+        reply.value = to_character_view(result->character());
+        if (reply.value.*equipped_flag != request.equipped()) return malformed<RealmCharacterView>();
+        return reply;
+    }
+
+    RealmReply<common::SceneCommandResult> send_transfer(
+        std::uint64_t seq, std::uint64_t shard, bool include_snapshot,
+        TimePoint deadline) {
+        return scene_result(call(
+            [=](std::uint64_t id) {
+                common::TransferScene request;
+                request.set_scene_seq(seq);
+                request.set_target_shard_id(shard);
+                request.set_include_snapshot(include_snapshot);
+                return common::encode(request, id);
+            },
+            1502, deadline));
+    }
+    static std::size_t scene_notice_bytes(const SceneNotice& notice) {
+        return std::visit([](const auto& m) { return common::encode(m).size(); }, notice);
+    }
+    // 此队列只含转场回执到达前的推送。保留目标的新事件、缺口与当前绑定告警。
+    void discard_superseded_notices(const common::SceneCommandResult& result) {
+        const auto& snapshot = result.snapshot();
+        std::erase_if(notices_, [&](const SceneNotice& notice) {
+            if (const auto* event = std::get_if<common::SceneEvent>(&notice)) {
+                if (event->shard_id() == snapshot.shard_id() &&
+                    (event->shard_incarnation() != snapshot.shard_incarnation() ||
+                     event->event_seq() > snapshot.event_seq()))
+                    return false;
+            } else if (std::get<common::SceneUnavailable>(notice).binding_epoch() >=
+                       result.binding_epoch()) {
+                return false;
+            }
+            scene_bytes_ -= scene_notice_bytes(notice);
+            return true;
+        });
+    }
     static RealmReply<common::SceneCommandResult> scene_result(
         const RealmExchange& exchange) {
         auto reply = reply_from<common::SceneCommandResult>(exchange);
@@ -479,6 +619,33 @@ private:
         if (!result) return malformed<common::SceneCommandResult>();
         reply.value = *result;
         return reply;
+    }
+    static bool valid_party_state(const common::PartyState& state) {
+        if (state.status() != common::PartyState::GROUPED &&
+            (state.peer_shard_id() != 0 || state.peer_accessory() != common::PartyState::ACCESSORY_UNSPECIFIED)) {
+            return false;
+        }
+        switch (state.status()) {
+            case common::PartyState::SOLO:
+                return state.relation_id() == 0 && state.peer_character_id() == 0 &&
+                       state.peer_name().empty();
+            case common::PartyState::INCOMING:
+            case common::PartyState::OUTGOING:
+            case common::PartyState::GROUPED:
+                return state.relation_id() != 0 && state.peer_character_id() != 0 &&
+                       !state.peer_name().empty();
+            default:
+                return false;
+        }
+    }
+    bool receive_notice(TimePoint deadline) {
+        const auto payload = edge().receive_frame(deadline);
+        if (!payload) return false;
+        if (common::decode_realm_session_displaced(*payload)) {
+            close();
+            return false;
+        }
+        return notice(*payload);
     }
     bool notice(std::span<const std::byte> payload) {
         if (const auto m = common::decode_chat_message(payload)) {
@@ -497,12 +664,17 @@ private:
         else if (
             const auto unavailable = common::decode_scene_unavailable(payload))
             value = *unavailable;
-        if (!value) return false;
-        const auto bytes = std::visit(
-            [](const auto& message) {
-                return common::encode(message).size();
-            },
-            *value);
+        if (!value) {
+            auto change = common::decode_party_changed(payload);
+            if (!change) return false;
+            if (common::realm_request_id(payload) != 0 || !valid_party_state(*change)) {
+                close();
+                return true;
+            }
+            party_change_ = std::move(*change);
+            return true;
+        }
+        const auto bytes = scene_notice_bytes(*value);
         if (notices_.size() >= 256 || bytes > 256 * 1024 - scene_bytes_) {
             close();
             return true;
@@ -636,6 +808,7 @@ private:
             chat_message(m);
         }
     }
+    std::optional<common::PartyState> party_change_;
     std::deque<SceneNotice> notices_;
     std::size_t scene_bytes_{0};
     std::deque<ChatNotice> chat_notices_;
@@ -644,7 +817,6 @@ private:
     std::array<std::optional<common::ChatState>, 2> chat_states_{};
     std::array<std::uint64_t, 2> chat_watermarks_{};
     std::array<std::optional<common::SendChat>, 2> chat_unknown_{};
-    /// 会话内常驻的帧收发器:跨调用保留未成帧字节(一次读可能带出多帧)。
     net_client::EdgeClientConnection& edge() {
         if (!edge_.has_value()) edge_.emplace(*stream_);
         return *edge_;
@@ -657,8 +829,6 @@ private:
         return reply;
     }
 
-    /// 发一个请求并等到同 request_id 的期望回包或 EdgeError。其余帧
-    /// (超时后迟到的旧回包等)丢弃;1409 随时可能到达,收到即关闭本会话。
     template <typename Encode>
     [[nodiscard]] RealmExchange call(
         Encode encode, std::uint32_t expected, TimePoint deadline) {
@@ -744,17 +914,15 @@ private:
     std::uint64_t next_request_id_{1};
 };
 
-}  // namespace
+}
 
 PortStatus WireEnterRealmRedeemer::redeem(
     net_client::ISecureByteStream& stream,
     std::string_view enter_realm_ticket,
     TimePoint deadline) {
-    // 借用竞速胜出的 Realm 流:兑换口不接管所有权,流由链路持有到窗口结束。
     net_client::EdgeClientConnection edge(stream);
     common::EnterRealm request;
     request.set_enter_realm_ticket(std::string{enter_realm_ticket});
-    // request_id 取 0:Realm 流上只跑这一个请求,服务端按 0 回执。
     if (!edge.send_frame(common::encode(request, 0), deadline)) {
         return PortStatus::error(ChainFailure::EnterRealmRejected,
                                  "EnterRealm 帧发送失败", false,
@@ -780,12 +948,10 @@ PortStatus WireEnterRealmRedeemer::redeem(
         }
         if (*message_id == edge_v1::MESSAGE_ID_S2C_ERROR) {
             const auto error = common::decode_edge_error(*payload);
-            // 不按错误码分支:Realm 段没有「按码重取」的回退语义,码只进 detail。
             return PortStatus::error(
                 ChainFailure::EnterRealmRejected,
                 error.has_value() ? edge_error_detail(*error) : "入场被拒");
         }
-        // 其余帧(不应出现):忽略继续等入场回执。
     }
 }
 
@@ -824,7 +990,6 @@ std::optional<WireLoginTransport::HttpResponse> WireLoginTransport::call(
     const std::uint16_t port =
         queue ? endpoints_.queue_port : endpoints_.login_verify_port;
 
-    // 一次正常路径 + 一次「连接作废后重拨」:保活连接被对端回收是常态。
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (connection == nullptr) {
             auto dial = net_client::Http1ClientConnection::dial(
@@ -870,7 +1035,6 @@ PortValue<VerifyResult> WireLoginTransport::verify(
     const auto token =
         net_client::extract_json_string_field(response->body, "identity_token");
     if (response->status == 503) {
-        // 1005 健全服繁忙:带 retry_after_seconds,链路退避后重验。
         const auto retry_after = net_client::extract_json_int_field(
             response->body, "retry_after_seconds");
         result.status = PortStatus::error(
@@ -964,9 +1128,6 @@ PortValue<TicketMeResult> WireLoginTransport::ticket_me(
     }
     const auto status =
         net_client::extract_json_string_field(response->body, "status");
-    // 401 不一律等于号牌过期:只有 Queue 错误码 2001(invalid number,
-    // spec §5.1 错误模型)才是「号牌无效/过期」→ 上层自动重取(spec §7)。
-    // 其余 401 按瞬时失败处理(可由下一次轮询重试),不能误触发重取号。
     if (response->status == 401) {
         const auto code =
             net_client::extract_json_int_field(response->body, "code");
@@ -1002,8 +1163,6 @@ PortValue<TicketMeResult> WireLoginTransport::ticket_me(
             return result;
         }
         result.value.admission_grant = *grant;
-        // 放行响应必须带上由 Grant 自身 exp 派生的剩余窗口:缺失或非正
-        // 视为畸形响应,宁可重启整条链也不拿一个猜出来的时长去重试。
         const auto grace =
             net_client::extract_json_int_field(response->body, "expires_in");
         if (!grace.has_value() || *grace <= 0) {
@@ -1055,7 +1214,6 @@ PortStatus WireLoginTransport::connect_racing(
         return PortStatus::error(failure, "候选传输不提供字节流面", false,
                                  PortFailureCategory::Transport);
     }
-    // 别名共享指针:字节面持有连接本身,防止连接被提前释放。
     stream_out =
         std::shared_ptr<net_client::ISecureByteStream>(connection, stream);
     connection_out = std::move(connection);
@@ -1119,8 +1277,6 @@ PortStatus WireLoginTransport::attach(GatewaySession& session,
                 recovery = classified.recovery;
                 retry_after = classified.retry_after;
             }
-            // 终止与否只由 classify_edge_error 的 recovery 表达:#79 起
-            // 准入失败一律是 1001(Restart),没有别的「凭据过期」副信道。
             return PortStatus::error(
                 ChainFailure::AttachRejected,
                 error.has_value() ? edge_error_detail(*error) : "attach 被拒",
@@ -1129,7 +1285,6 @@ PortStatus WireLoginTransport::attach(GatewaySession& session,
                 recovery,
                 retry_after);
         }
-        // 其余帧(不应出现):忽略继续等受理。
     }
 }
 
@@ -1225,4 +1380,4 @@ PortStatus WireLoginTransport::enter_realm(RealmSession& session,
                             deadline);
 }
 
-}  // namespace realm::game::client
+}

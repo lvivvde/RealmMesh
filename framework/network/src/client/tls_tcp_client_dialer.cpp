@@ -31,7 +31,7 @@ namespace {
     return ConnectFailure::ProtocolError;
 }
 
-}  // namespace
+}
 
 TlsTcpClientDialer::TlsTcpClientDialer(std::string alpn,
                                        bool verify_peer,
@@ -60,7 +60,6 @@ ConnectAttempt TlsTcpClientDialer::connect(
         }
         return classify(result, options_.verify_peer);
     }
-    // 服务端必须在我们的列表里选一个;没选或选了别的即为协商失败。
     const bool expects_alpn = !options_.alpn.empty();
     const std::string expected = options_.alpn;
     const std::string& negotiated = result.stream->negotiated_alpn();
@@ -71,4 +70,4 @@ ConnectAttempt TlsTcpClientDialer::connect(
         std::move(result.stream)}};
 }
 
-}  // namespace realm::network::client
+}

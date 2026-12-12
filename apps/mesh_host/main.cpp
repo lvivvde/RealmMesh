@@ -4,7 +4,9 @@
 #include "realmmesh/service_host/mesh_host.hpp"
 #include "realmmesh/service_host/startup_topology.hpp"
 
+#include <charconv>
 #include <csignal>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -19,14 +21,13 @@ namespace {
 volatile std::sig_atomic_t stop_requested = 0;
 void handle_stop_signal(int) { stop_requested = 1; }
 
-/// 命令行选项:--config 默认当前目录下的 configs/。
 struct Options {
     std::filesystem::path config_root{"configs/"};
-    std::string service;  ///< 非空 = 模式 2 单服务
+    std::uint32_t tick_rate{20};
+    std::string service;
     realm::service_host::CliOverrides overrides;
 };
 
-/// 解析命令行;非法参数(未知选项或缺失取值)返回 nullopt → exit 2。
 [[nodiscard]] std::optional<Options> parse_options(int argc, char* argv[]) {
     Options options;
     for (int index = 1; index < argc; ++index) {
@@ -36,6 +37,16 @@ struct Options {
             options.config_root = argv[++index];
         } else if (argument == "--service" && has_value) {
             options.service = argv[++index];
+        } else if (argument == "--tick-rate" && has_value) {
+            const std::string_view value = argv[++index];
+            const char* end = value.data() + value.size();
+            const auto [next, error] =
+                std::from_chars(value.data(), end, options.tick_rate);
+            if (error != std::errc{} || next != end ||
+                options.tick_rate < 1 || options.tick_rate > 1000) {
+                std::cerr << "realm_mesh: --tick-rate expects 1..1000 Hz\n";
+                return std::nullopt;
+            }
         } else if (argument == "--instance-id" && has_value) {
             options.overrides.instance_id = argv[++index];
         } else if (argument == "--node-id" && has_value) {
@@ -50,13 +61,14 @@ struct Options {
     return options;
 }
 
-}  // namespace
+}
 
 int main(int argc, char* argv[]) {
     const auto options = parse_options(argc, argv);
     if (!options.has_value()) {
         std::cerr << "usage: realm_mesh [--config <dir>] [--service <name>] "
-                     "[--instance-id <id>] [--node-id <id>] [--zone <zone>]\n";
+                     "[--instance-id <id>] [--node-id <id>] [--zone <zone>] "
+                     "[--tick-rate <Hz>]\n";
         return 2;
     }
 
@@ -83,11 +95,8 @@ int main(int argc, char* argv[]) {
         std::move(specs),
         realm::mesh_host::game_service_modules(),
         options->overrides);
-    // 信号处理先于 start_all 安装,消除启动窗口内的非优雅终止。
     std::signal(SIGINT, handle_stop_signal);
     std::signal(SIGTERM, handle_stop_signal);
-    // SIGHUP 忽略而非默认终止:前台手动启动时终端关闭不再杀进程;
-    // 旧 main 的凭据热加载语义留待后续任务恢复。
     std::signal(SIGHUP, SIG_IGN);
 
     if (!mesh.start_all()) {
@@ -96,13 +105,11 @@ int main(int argc, char* argv[]) {
     }
 
     realm::scheduler::SteadyFrameClock clock;
-    realm::scheduler::FrameScheduler scheduler(20, clock);
+    realm::scheduler::FrameScheduler scheduler(options->tick_rate, clock);
     scheduler.set_frame_observer(
         [&mesh](const realm::scheduler::FrameTiming& frame) {
             mesh.record_frame(frame.work, frame.budget);
         });
-    // 任一服务业务体死亡 → 记 runtime_io_failed 并以退出码 1 结束
-    // (对齐旧 main 的 runtime_failed 语义;优雅停止优先,退出码 0)。
     std::string failed_service;
     static_cast<void>(scheduler.run([&](realm::scheduler::FrameContext) {
         mesh.tick();

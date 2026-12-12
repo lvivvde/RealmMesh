@@ -34,7 +34,6 @@ namespace {
     return static_cast<std::uint16_t>(value.as<lua_Integer>());
 }
 
-/// 非负整数字段(时长秒数/步长/容量);显式负数或非整即抛。
 [[nodiscard]] std::uint64_t optional_positive(
     const sol::table& table, std::string_view field, std::uint64_t fallback) {
     const sol::object value = table.raw_get<sol::object>(std::string(field));
@@ -46,8 +45,6 @@ namespace {
     return static_cast<std::uint64_t>(value.as<lua_Integer>());
 }
 
-/// TLS 路径:配置直填优先,否则按环境变量名解析(先例同 login_verify);
-/// 两路皆空抛 std::invalid_argument。
 [[nodiscard]] std::string path_from_config_or_environment(
     const sol::table& table,
     std::string_view path_field,
@@ -69,7 +66,7 @@ namespace {
     return value;
 }
 
-}  // namespace
+}
 
 QueueConfig parse_queue_config(const sol::table& root) {
     const sol::object section = root.raw_get<sol::object>("queue");
@@ -135,4 +132,4 @@ QueueConfig parse_queue_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::queue
+}

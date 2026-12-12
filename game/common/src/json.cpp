@@ -7,7 +7,6 @@ namespace {
 
 constexpr char hex_digits[] = "0123456789abcdef";
 
-/// INT64_MIN 的绝对值,比 INT64_MAX 的绝对值大一。
 constexpr std::uint64_t int64_min_magnitude =
     static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1U;
 
@@ -24,7 +23,6 @@ unsigned hex_value(char c) {
                        : static_cast<unsigned>(c - 'a' + 10);
 }
 
-/// 转义集单点定义:编码产出与解码接受共用本表,镜像关系由结构保证。
 struct EscapePair {
     char control;
     const char* text;
@@ -73,7 +71,6 @@ void encode_value(const JsonValue& value, std::string& out) {
     }
 }
 
-/// 索引式游标;所有读取先查越界,失败即整体拒绝。
 class Parser final {
 public:
     explicit Parser(std::string_view input) : input_(input) {}
@@ -151,7 +148,6 @@ public:
     }
 
 private:
-    /// 本语法面拒绝浮点:这两个字符出现即说明是小数或指数。
     [[nodiscard]] bool is_rejected_number_char(char c) const {
         return c == '.' || c == 'e' || c == 'E';
     }
@@ -263,7 +259,7 @@ private:
     std::size_t position_{0};
 };
 
-}  // namespace
+}
 
 const std::string* json_string_member(
     const JsonObject& object, std::string_view key) {
@@ -353,4 +349,4 @@ std::optional<JsonObject> JsonCodec::decode(
     return object;
 }
 
-}  // namespace realm::game::common
+}

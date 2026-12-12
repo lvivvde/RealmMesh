@@ -9,7 +9,6 @@
 namespace realm::game::gateway {
 namespace {
 
-/// 键环内 kid 必须唯一:同一 kid 两把公钥会让验签结果取决于装载顺序。
 void validate_key_ring(const std::vector<AdmissionGrantKeySource>& ring) {
     if (ring.empty()) {
         throw std::invalid_argument(
@@ -32,7 +31,7 @@ void validate_key_ring(const std::vector<AdmissionGrantKeySource>& ring) {
     }
 }
 
-}  // namespace
+}
 
 void GatewayLoginConfig::validate() const {
     if (conn_capacity == 0 || fetch_capacity == 0 || fetch_workers == 0) {
@@ -62,8 +61,6 @@ void GatewayLoginConfig::validate() const {
         throw std::invalid_argument("gateway admission configuration is incomplete");
     }
     validate_key_ring(admission_grant_keys);
-    // 配置可以收紧但不能抬高协议硬上限:窗口大于上限会让 Queue 的合法
-    // 签发在网关侧被误判为过期。
     if (admission_grant_window <= std::chrono::seconds::zero() ||
         admission_grant_window > common::admission_grant_max_window) {
         throw std::invalid_argument(
@@ -73,4 +70,4 @@ void GatewayLoginConfig::validate() const {
     credential_ingress.validate();
 }
 
-}  // namespace realm::game::gateway
+}

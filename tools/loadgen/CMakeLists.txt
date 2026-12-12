@@ -1,5 +1,3 @@
-# 负载发生器(spec #48):核心库 + 同源 CLI。核心库可被 integration
-# 测试链接(机器人经真实服务 HTTPS 回环驱动);不入 ServiceType。
 add_library(realm_loadgen_core
     src/stats.cpp
     src/metrics_scrape.cpp

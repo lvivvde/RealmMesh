@@ -33,7 +33,7 @@ struct RaceState {
     return selected;
 }
 
-}  // namespace
+}
 
 PreferredTransportConnector::PreferredTransportConnector(
     ITransportDialer& dialer,
@@ -174,4 +174,4 @@ void PreferredTransportConnector::remember_quic_failure(
     };
 }
 
-}  // namespace realm::network::client
+}

@@ -17,6 +17,17 @@ bool is_realm_message_id(std::uint32_t value) {
     case realm_v1::MESSAGE_ID_S2C_CHARACTER_SELECTED:
     case realm_v1::MESSAGE_ID_C2S_TRAIN:
     case realm_v1::MESSAGE_ID_S2C_TRAIN_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER:
+    case realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED:
+    case realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED:
+    case realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT:
+    case realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY:
+    case realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED:
+    case realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND:
+    case realm_v1::MESSAGE_ID_S2C_PARTY_STATE:
+    case realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED:
     case realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED:
         return true;
     case realm_v1::MESSAGE_ID_UNSPECIFIED:
@@ -35,7 +46,7 @@ parse_realm_envelope(std::span<const std::byte> payload) {
     return envelope;
 }
 
-}  // namespace
+}
 
 std::optional<RealmMessageId> realm_message_id(
     std::span<const std::byte> payload) {
@@ -159,4 +170,116 @@ std::optional<RealmSessionDisplaced> decode_realm_session_displaced(
         payload, realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED);
 }
 
-}  // namespace realm::game::common
+std::vector<std::byte> encode(
+    const ExpeditionLetterRequest& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER, request_id);
+}
+
+std::vector<std::byte> encode(
+    const ExpeditionLetterResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT, request_id);
+}
+
+std::optional<ExpeditionLetterRequest> decode_expedition_letter_request(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<ExpeditionLetterRequest>(
+        payload, realm_v1::MESSAGE_ID_C2S_EXPEDITION_LETTER);
+}
+
+std::optional<ExpeditionLetterResult> decode_expedition_letter_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<ExpeditionLetterResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT);
+}
+
+std::vector<std::byte> encode(
+    const SetTrainingTokenEquipped& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED, request_id);
+}
+
+std::vector<std::byte> encode(
+    const TrainingTokenEquipmentResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT, request_id);
+}
+
+std::optional<SetTrainingTokenEquipped> decode_set_training_token_equipped(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<SetTrainingTokenEquipped>(
+        payload, realm_v1::MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED);
+}
+
+std::optional<TrainingTokenEquipmentResult> decode_training_token_equipment_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<TrainingTokenEquipmentResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT);
+}
+
+std::vector<std::byte> encode(
+    const SetStarChartRubbingEquipped& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED, request_id);
+}
+
+std::vector<std::byte> encode(
+    const StarChartRubbingEquipmentResult& message, std::uint64_t request_id) {
+    return detail::encode_message(
+        message, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT, request_id);
+}
+
+std::optional<SetStarChartRubbingEquipped> decode_set_star_chart_rubbing_equipped(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<SetStarChartRubbingEquipped>(
+        payload, realm_v1::MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED);
+}
+
+std::optional<StarChartRubbingEquipmentResult> decode_star_chart_rubbing_equipment_result(
+    std::span<const std::byte> payload) {
+    return detail::decode_message<StarChartRubbingEquipmentResult>(
+        payload, realm_v1::MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT);
+}
+
+std::vector<std::byte> encode(const RedeemCampSupply& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY, request_id);
+}
+
+std::vector<std::byte> encode(const CampSupplyRedeemed& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED, request_id);
+}
+
+std::optional<RedeemCampSupply> decode_redeem_camp_supply(std::span<const std::byte> payload) {
+    return detail::decode_message<RedeemCampSupply>(payload, realm_v1::MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY);
+}
+
+std::optional<CampSupplyRedeemed> decode_camp_supply_redeemed(std::span<const std::byte> payload) {
+    return detail::decode_message<CampSupplyRedeemed>(payload, realm_v1::MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED);
+}
+
+std::vector<std::byte> encode(const PartyCommand& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND, request_id);
+}
+
+std::vector<std::byte> encode(const PartyState& message, std::uint64_t request_id) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_PARTY_STATE, request_id);
+}
+
+std::vector<std::byte> encode_party_changed(const PartyState& message) {
+    return detail::encode_message(message, realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED, 0);
+}
+
+std::optional<PartyCommand> decode_party_command(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyCommand>(payload, realm_v1::MESSAGE_ID_C2S_PARTY_COMMAND);
+}
+
+std::optional<PartyState> decode_party_state(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyState>(payload, realm_v1::MESSAGE_ID_S2C_PARTY_STATE);
+}
+
+std::optional<PartyState> decode_party_changed(std::span<const std::byte> payload) {
+    return detail::decode_message<PartyState>(payload, realm_v1::MESSAGE_ID_S2C_PARTY_CHANGED);
+}
+
+}

@@ -81,4 +81,4 @@ const std::string& EdgeServiceModule::service_name() const noexcept {
     return service_name_;
 }
 
-}  // namespace realm::service_host
+}

@@ -40,7 +40,7 @@ namespace {
     return std::chrono::milliseconds{value.as<lua_Integer>()};
 }
 
-}  // namespace
+}
 
 PlayerDataConfig parse_player_data_config(const sol::table& root) {
     PlayerDataConfig config;
@@ -51,8 +51,6 @@ PlayerDataConfig parse_player_data_config(const sol::table& root) {
     }
     const auto table = section.as<sol::table>();
 
-    // SQLite 时代的键(ADR-0010)在 ADR-0011 后没有意义；静默忽略会让旧配置
-    // 以为自己仍指向本地文件。
     for (const auto* retired : {"database_file", "busy_timeout_ms"}) {
         if (table.raw_get<sol::object>(retired) != sol::lua_nil) {
             throw std::invalid_argument(
@@ -108,4 +106,4 @@ PlayerDataConfig parse_player_data_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::common
+}

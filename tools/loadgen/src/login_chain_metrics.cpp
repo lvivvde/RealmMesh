@@ -40,7 +40,7 @@ void record(PhaseCounters& counters,
         elapsed_ms(started));
 }
 
-}  // namespace
+}
 
 MetricsLoginChainTransport::MetricsLoginChainTransport(
     client::LoginChainTransport& inner,
@@ -97,8 +97,6 @@ MetricsLoginChainTransport::connect_gateway(
     std::span<const network::client::EndpointCandidate> candidates,
     client::TimePoint deadline) {
     auto result = inner_.connect_gateway(candidates, deadline);
-    // 旧口径：拨号成功不进入 attach 时延；拨号失败仍算一次 attach
-    // connection_error，样本从 attach 起点计为 0。
     if (!result.status.ok || result.value == nullptr) {
         counters_.attach.record_failure(FailureKind::ConnectionError, 0.0);
     }
@@ -159,4 +157,4 @@ client::PortStatus MetricsLoginChainTransport::enter_realm(
     return status;
 }
 
-}  // namespace realm::loadgen
+}

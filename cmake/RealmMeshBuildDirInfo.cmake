@@ -1,18 +1,4 @@
-# 构建目录信息(#122):配置期把「预设名 → 真实 binaryDir」记下来,供脚本入口
-# 按 --preset 找构建目录。CMake 预设的继承、宏展开与 CMakeUserPresets.json 只有
-# CMake 自己解析得对，所以由配置过程写出结果，脚本只读结果、不解析预设 JSON。
-#
-# 预设通过缓存变量 REALMMESH_PRESET 传入名字(CMakePresets.json 的隐藏基础预设
-# 设为 ${presetName},派生预设自动得到自己的名字)。不经预设的配置不定义它，此时
-# 不写任何记录。
-#
-# 写出两份相同内容的键值文本:
-#   build/.build-dirs/<preset>.txt          源码树下的登记，脚本按预设名查找
-#   <binaryDir>/realmmesh-build-dir.txt     构建目录自带的身份，用来核对登记
-# 内容不变时不重写，免得每次配置都刷新时间戳。
-
 set(REALMMESH_BUILD_DIR_INFO_FILE_NAME "realmmesh-build-dir.txt")
-# 与 scripts/lib/build-dir.sh 的校验保持一致：名字会成为文件名。
 set(REALMMESH_PRESET_NAME_REGEX "^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
 
 function(_realmmesh_write_if_changed path content)

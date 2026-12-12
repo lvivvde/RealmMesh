@@ -29,5 +29,5 @@ TEST(EdgeSourceNormalizerTest, UsesFirstUntrustedForwardedHop) {
     EXPECT_EQ(normalized, "198.51.100.20");
 }
 
-}  // namespace
-}  // namespace realm::edge
+}
+}

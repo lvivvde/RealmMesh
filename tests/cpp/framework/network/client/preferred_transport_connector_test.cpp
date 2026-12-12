@@ -162,5 +162,5 @@ TEST(
     EXPECT_EQ(std::ranges::count(dialer.calls, TransportProtocol::TlsTcp), 3);
 }
 
-}  // namespace
-}  // namespace realm::network::client
+}
+}

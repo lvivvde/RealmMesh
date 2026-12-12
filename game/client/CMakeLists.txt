@@ -15,8 +15,6 @@ target_include_directories(realm_game_client
 target_compile_features(realm_game_client PUBLIC cxx_std_20)
 set_target_properties(realm_game_client PROPERTIES CXX_EXTENSIONS OFF)
 
-# 自研 TLS/TCP 传输 + HTTP/1.1 与 edge 帧客户端(ADR-0007):链路不引入
-# 第三方 HTTP 栈。Realm 段与网关段共用竞速与拨号器。
 target_link_libraries(realm_game_client
     PUBLIC RealmMesh::Network
     PUBLIC RealmMesh::GameCommon

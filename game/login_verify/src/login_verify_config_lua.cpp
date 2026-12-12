@@ -14,9 +14,6 @@
 namespace realm::game::login_verify {
 namespace {
 
-// 统一使用 sol::lua_nil 而非 sol::nil:sol2 在 macOS 上会因 nil 宏已定义
-// (version.hpp)导致 sol::nil 在同一工程的不同翻译单元里时有时无。
-// 与 gateway_config_lua.cpp 同一处理。
 
 [[nodiscard]] std::string optional_string(
     const sol::table& table, std::string_view field, std::string fallback) {
@@ -54,8 +51,6 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
-/// TLS 路径:配置直填优先,否则按环境变量名解析(先例同 gateway 传输配置);
-/// 两路皆空抛 std::invalid_argument。
 [[nodiscard]] std::string path_from_config_or_environment(
     const sol::table& table,
     std::string_view path_field,
@@ -77,7 +72,7 @@ namespace {
     return value;
 }
 
-}  // namespace
+}
 
 LoginVerifyConfig parse_login_verify_config(const sol::table& root) {
     const sol::object section = root.raw_get<sol::object>("login_verify");
@@ -111,4 +106,4 @@ LoginVerifyConfig parse_login_verify_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::login_verify
+}

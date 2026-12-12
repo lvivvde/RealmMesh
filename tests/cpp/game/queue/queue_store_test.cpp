@@ -47,7 +47,6 @@ std::string base64_encode(std::string_view input) {
     return output;
 }
 
-/// 按调用顺序吐出预置应答的 etcd 客户端;nullopt 应答 = 调用失败。
 class ScriptedEtcdClient final : public cluster::IEtcdHttpClient {
 public:
     void enqueue(std::optional<std::string> response) {
@@ -124,7 +123,7 @@ TEST(QueueStoreTest, RefreshBudgetsAggregatesBothPrefixes) {
 
     const auto aggregate = store.refresh_budgets();
     ASSERT_TRUE(aggregate.has_value());
-    EXPECT_EQ(aggregate->gateway_admission, 30U);  // 实例级 min:30 + 0
+    EXPECT_EQ(aggregate->gateway_admission, 30U);
     EXPECT_EQ(aggregate->realm_connections, 40U);
 
     ASSERT_EQ(client->calls().size(), 2U);
@@ -135,8 +134,6 @@ TEST(QueueStoreTest, RefreshBudgetsAggregatesBothPrefixes) {
     EXPECT_NE(client->calls()[1].second.find(
                   base64_encode(realm_prefix)),
               std::string::npos);
-    // 额度按前缀查询(§5.2 一前缀聚合全部实例):请求必须携带 range_end
-    // 上界;缺了就退化成精确 key 读取,永远查不到任何实例。
     EXPECT_NE(client->calls()[0].second.find("range_end"), std::string::npos);
     EXPECT_NE(client->calls()[1].second.find("range_end"), std::string::npos);
 }
@@ -158,7 +155,7 @@ TEST(QueueStoreTest, RefreshBudgetsSkipsMalformedEntries) {
 TEST(QueueStoreTest, RefreshBudgetsFailsClosedOnEtcdError) {
     auto client = std::make_shared<ScriptedEtcdClient>();
     client->enqueue(range_response({R"({"conn_free":100,"fetch_free":100})"}));
-    client->enqueue(std::nullopt);  // realm 前缀调用失败
+    client->enqueue(std::nullopt);
     const EtcdQueueStore store(test_options(), client);
     EXPECT_FALSE(store.refresh_budgets().has_value());
 }
@@ -235,7 +232,7 @@ TEST(QueueStoreTest, ExistingIdentityRecoversOriginalNumberAndIssueTime) {
 TEST(QueueStoreTest, AmbiguousCommitReadsBackDurableIssue) {
     auto client = std::make_shared<ScriptedEtcdClient>();
     client->enqueue(Json{{"ID", "123"}}.dump());
-    client->enqueue(std::nullopt);  // txn may have committed before reply loss
+    client->enqueue(std::nullopt);
     const std::string issuance_key =
         "/realmmesh/queue/issuance/a55798dd7966ed4b45bd53202cf7a982";
     const std::string issuance_value =
@@ -277,7 +274,7 @@ TEST(QueueStoreTest, AmbiguousCommitReadsBackDurableIssue) {
 TEST(QueueStoreTest, FailureBeforeCommitReturnsUnavailableWithoutNumber) {
     auto client = std::make_shared<ScriptedEtcdClient>();
     client->enqueue(Json{{"ID", "123"}}.dump());
-    client->enqueue(std::nullopt);  // 原事务未得到应答
+    client->enqueue(std::nullopt);
     client->enqueue(Json{
         {"succeeded", true},
         {"responses",
@@ -305,8 +302,8 @@ TEST(QueueStoreTest, FailureBeforeCommitReturnsUnavailableWithoutNumber) {
 TEST(QueueStoreTest, UnreadableAmbiguousCommitPoisonsFurtherIssuance) {
     auto client = std::make_shared<ScriptedEtcdClient>();
     client->enqueue(Json{{"ID", "123"}}.dump());
-    client->enqueue(std::nullopt);  // txn 可能已提交，但应答丢失
-    client->enqueue(std::nullopt);  // 线性一致回读也不可用
+    client->enqueue(std::nullopt);
+    client->enqueue(std::nullopt);
     const EtcdQueueStore store(test_options(), client);
     const QueueIssueRequest first{
         .identity_jti = "0123456789abcdef0123456789abcdef",
@@ -396,7 +393,6 @@ TEST(QueueStoreTest, LoadSnapshotParsesStoredValue) {
     const auto snapshot = store.load_snapshot();
     ASSERT_TRUE(snapshot.has_value());
     EXPECT_EQ(*snapshot, snapshot_with_release_batch());
-    // 快照精确 key 读取不带 range_end；随后扫描 issuance 前缀校验。
     ASSERT_EQ(client->calls().size(), 2U);
     EXPECT_NE(
         client->calls()[0].second.find(base64_encode(snapshot_key)),
@@ -483,11 +479,10 @@ TEST(QueueStoreTest, LoadSnapshotRejectsCorruptIssuanceMapping) {
     EXPECT_THROW(store.load_snapshot(), std::runtime_error);
 }
 
-// 冷备三态契约:不可达/损坏抛出(启动失败,fail-closed),仅缺失从零。
 TEST(QueueStoreTest, LoadSnapshotFailsClosedOnUnavailableOrCorrupt) {
     const EtcdQueueStore store(test_options(), [] {
         auto client = std::make_shared<ScriptedEtcdClient>();
-        client->enqueue(std::nullopt);  // etcd 不可用
+        client->enqueue(std::nullopt);
         return client;
     }());
     EXPECT_THROW(store.load_snapshot(), std::runtime_error);
@@ -524,5 +519,5 @@ TEST(QueueStoreTest, LoadSnapshotFailsClosedOnUnavailableOrCorrupt) {
         malformed_batch_store.load_snapshot(), std::runtime_error);
 }
 
-}  // namespace
-}  // namespace realm::game::queue
+}
+}

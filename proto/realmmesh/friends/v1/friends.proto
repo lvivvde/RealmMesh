@@ -1,0 +1,63 @@
+syntax = "proto3";
+package realmmesh.protocol.friends.v1;
+option optimize_for = LITE_RUNTIME;
+
+enum MessageId {
+    MESSAGE_ID_UNSPECIFIED = 0;
+    FRIEND_REQUEST = 1901;
+    FRIEND_REPLY = 1902;
+}
+
+enum Operation {
+    OPERATION_UNSPECIFIED = 0;
+    APPLY = 1;
+    ACCEPT = 2;
+    REJECT = 3;
+    REMOVE = 4;
+    LIST_FRIENDS = 5;
+    LIST_REQUESTS = 6;
+}
+
+enum Status {
+    STATUS_UNSPECIFIED = 0;
+    OK = 1;
+    REQUEST_PENDING = 2;
+    FRIEND_ADDED = 3;
+    ALREADY_FRIENDS = 4;
+    INVALID = 5;
+    FORBIDDEN = 6;
+    CHARACTER_NOT_FOUND = 7;
+    REQUEST_NOT_FOUND = 8;
+    LIST_FULL = 9;
+    EXPIRED = 10;
+    ID_CONFLICT = 11;
+    UNAVAILABLE = 12;
+    BUSY = 13;
+}
+
+message Character {
+    uint32 realm_id = 1;
+    uint64 character_id = 2;
+}
+
+message FriendRequest {
+    Operation operation = 1;
+    uint64 account_id = 2;
+    Character actor = 3;
+    Character target = 4;
+    bytes mutation_id = 5;
+    int64 issued_at_ms = 6;
+    int64 deadline_ms = 7;
+}
+
+message Entry {
+    Character character = 1;
+    string name = 2;
+    int64 since_ms = 3;
+    int64 expires_at_ms = 4;
+}
+
+message FriendReply {
+    Status status = 1;
+    repeated Entry entries = 2;
+}

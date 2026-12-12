@@ -22,8 +22,6 @@ bool has_direction(EventInterest interest, EventInterest direction) noexcept {
             static_cast<std::uint8_t>(direction)) != 0U;
 }
 
-// Adds or deletes a single filter. Deleting a filter that was never registered
-// is not an error: a handle registered read-only has no write filter to remove.
 void apply_filter(
     int kqueue_descriptor,
     EventLoopHandle handle,
@@ -61,7 +59,7 @@ void apply_interest(
         has_direction(interest, EventInterest::Write));
 }
 
-}  // namespace
+}
 
 KqueueEventLoop::KqueueEventLoop() : kqueue_descriptor_(::kqueue()) {
     if (kqueue_descriptor_ < 0) {
@@ -141,8 +139,6 @@ std::vector<ReadyEvent> KqueueEventLoop::wait(
         throw std::system_error(errno, std::generic_category(), "kevent");
     }
 
-    // One handle can report both filters, while ReadyEvent carries both
-    // directions in a single record -- the same shape epoll produces.
     std::vector<ReadyEvent> ready_events;
     ready_events.reserve(static_cast<std::size_t>(ready_count));
     std::unordered_map<EventLoopHandle, std::size_t> index_by_handle;
@@ -168,7 +164,6 @@ std::vector<ReadyEvent> KqueueEventLoop::wait(
         if ((event.flags & EV_EOF) != 0) {
             ready.peer_closed = true;
         }
-        // EV_ERROR with data == 0 only reports a successful change request.
         if ((event.flags & EV_ERROR) != 0 && event.data != 0) {
             ready.error = true;
         }
@@ -184,4 +179,4 @@ void KqueueEventLoop::close() noexcept {
     interests_.clear();
 }
 
-}  // namespace realm::network
+}

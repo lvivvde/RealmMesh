@@ -11,7 +11,6 @@
 namespace realm::service_host {
 namespace {
 
-/// 校验服务名非空且唯一,依赖均在集合内。
 void validate(const std::vector<ServiceSpec>& specs) {
     std::unordered_set<std::string> names;
     std::unordered_set<std::string> entries;
@@ -36,21 +35,18 @@ void validate(const std::vector<ServiceSpec>& specs) {
     }
 }
 
-}  // namespace
+}
 
 StartupTopology::StartupTopology(std::vector<ServiceSpec> specs) {
     validate(specs);
 
     const std::size_t count = specs.size();
 
-    // 名字 → 声明下标(名字已校验唯一)。
     std::unordered_map<std::string, std::size_t> index_of;
     for (std::size_t i = 0; i < count; ++i) {
         index_of.emplace(specs[i].name, i);
     }
 
-    // Kahn 环检测:依赖全部消解的节点出队,出队序即拓扑序;
-    // 出队数量少于节点总数说明存在环。
     std::vector<std::size_t> indegree(count);
     std::vector<std::vector<std::size_t>> dependents(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -82,7 +78,6 @@ StartupTopology::StartupTopology(std::vector<ServiceSpec> specs) {
         throw std::invalid_argument("dependency cycle detected");
     }
 
-    // 深度分层:节点深度 = 1 + 最深依赖(无依赖为 0)。
     std::vector<std::size_t> depth(count, 0);
     for (const std::size_t node : topological_order) {
         for (const auto& dependency : specs[node].depends_on) {
@@ -91,7 +86,6 @@ StartupTopology::StartupTopology(std::vector<ServiceSpec> specs) {
         }
     }
 
-    // 波次装配:同深度节点归入同一波,波内保持声明序。
     std::size_t wave_count = 0;
     for (std::size_t i = 0; i < count; ++i) {
         if (!specs[i].entry) {
@@ -133,4 +127,4 @@ const std::vector<std::string>& StartupTopology::all_names() const noexcept {
     return all_names_;
 }
 
-}  // namespace realm::service_host
+}

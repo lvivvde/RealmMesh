@@ -14,7 +14,7 @@ namespace {
 
 constexpr std::size_t kReadChunk = 4096;
 
-}  // namespace
+}
 
 ClientDialResult EdgeClientConnection::dial(std::string_view host,
                                             std::uint16_t port,
@@ -32,8 +32,8 @@ ClientDialResult EdgeClientConnection::dial(std::string_view host,
 }
 
 EdgeClientConnection::EdgeClientConnection(
-    std::shared_ptr<ISecureByteStream> stream)
-    : owned_(std::move(stream)), stream_(owned_.get()) {}
+    std::shared_ptr<ISecureByteStream> stream, std::size_t max_payload)
+    : owned_(std::move(stream)), stream_(owned_.get()), codec_(max_payload) {}
 
 EdgeClientConnection::EdgeClientConnection(ISecureByteStream& stream)
     : stream_(&stream) {}
@@ -74,4 +74,4 @@ std::optional<std::vector<std::byte>> EdgeClientConnection::receive_frame(
     }
 }
 
-}  // namespace realm::network::client
+}

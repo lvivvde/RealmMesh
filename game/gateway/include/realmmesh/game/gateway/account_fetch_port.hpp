@@ -59,7 +59,6 @@ public:
     virtual void cancel(AccountFetchAttemptId attempt_id) = 0;
 };
 
-/// 当前固定延迟行为的非阻塞过渡适配器。submit 只登记到期时间。
 class DelayedAccountFetchPort final : public AccountFetchPort {
 public:
     explicit DelayedAccountFetchPort(
@@ -86,10 +85,6 @@ private:
     std::unordered_map<std::uint64_t, Pending> pending_;
 };
 
-/// 权威玩家数据(生产为 MongoPlayerDataStore)的有界异步适配器。查询在
-/// workers 个工作线程上并发执行；submit 不做网络 I/O，容量(排队 + 运行中 +
-/// 未取走)耗尽与存储查询失败分别映射为 Full 和 Unavailable completion。
-/// 单次查询的超时由 Pipeline 按 fetch_timeout 判定并 cancel。
 class PlayerDataAccountFetchPort final : public AccountFetchPort {
 public:
     PlayerDataAccountFetchPort(
@@ -144,4 +139,4 @@ private:
     std::unordered_set<std::uint64_t> cancelled_;
 };
 
-}  // namespace realm::game::gateway
+}

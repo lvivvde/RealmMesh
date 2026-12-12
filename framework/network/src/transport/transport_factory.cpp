@@ -58,7 +58,7 @@ void report_unsupported_transport(
          observability::field("protocol", to_string(config.protocol))}));
 }
 
-}  // namespace
+}
 
 std::vector<std::unique_ptr<IMessageTransport>>
 TransportFactory::create_enabled(
@@ -95,4 +95,4 @@ TransportFactory::create_enabled(
     return transports;
 }
 
-}  // namespace realm::network
+}

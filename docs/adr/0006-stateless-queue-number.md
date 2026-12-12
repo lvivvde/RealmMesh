@@ -40,7 +40,7 @@ status: accepted
 - 网关与排队服的执行路径不再签发、接受或解析带 `admitted` 的号牌，不保留双格式与回退
   开关；v1 编解码模块在切换后已无生产调用方，其移除属于 #82 的收尾范围。
 
-完整协议与验收条件见 Security Spec #79；术语以 [CONTEXT.md](../../CONTEXT.md) 为准。
+完整协议与验收条件见 Security Spec #79；术语以 [GLOSSARY.md](../../GLOSSARY.md) 为准。
 
 ## 2026-09-30 崩溃一致发号（修订）
 

@@ -24,8 +24,6 @@
 namespace realm::service_host {
 namespace {
 
-/// TLS 证书/会话票据环境变量守护:指向 CMake 预生成的自签证书与固定
-/// 测试密钥,析构时还原。
 class ScopedTlsEnvironment final {
 public:
     ScopedTlsEnvironment() {
@@ -165,10 +163,6 @@ private:
     std::uint16_t port_{0};
 };
 
-/// 拷贝真实 configs 到临时目录后确保服务发现关闭(与 E2E 同模式):
-/// 本环境无 etcd,而发现开启时 ServiceHost 的 ready 语义要求注册成功,
-/// start_all 会整体失败;源配置默认 enabled = false,替换仅为幂等兜底,
-/// 其余配置保持真实值。
 [[nodiscard]] bool copy_configs_with_discovery_disabled(
     const std::filesystem::path& source, const std::filesystem::path& target) {
     std::error_code error;
@@ -204,7 +198,6 @@ private:
     output << contents;
     if (!output) return false;
 
-    // realm/gateway 启动即连 Player Data Store:改指本进程共享的 mongod。
     realm::test_support::point_player_data_at(
         target,
         realm::test_support::MongodProcess::shared(),
@@ -219,8 +212,6 @@ private:
     };
 }
 
-/// 模式 2 语义 = realm_mesh --service <name> 的收窄规则:
-/// 拓扑收窄为仅该服务,depends_on 清空;未知服务名抛 invalid_argument。
 TEST(Mode2Test, SingleServiceNarrowsTopologyAndAppliesOverrides) {
     const auto specs =
         MeshHost::narrow_single_service(full_topology(), "realm");
@@ -234,10 +225,6 @@ TEST(Mode2Test, SingleServiceNarrowsTopologyAndAppliesOverrides) {
         std::invalid_argument);
 }
 
-/// 退役身份不留后门:残留的 `login` 引用必须在启动期明确失败。
-/// `--service login` 走收窄入口,直接抛 invalid_argument(main 捕获后 exit 1);
-/// 即使有人把 `login` 写回拓扑,缺 `services/login.lua` 也让 start_all 在当前
-/// 波次立刻失败,不会静默跳过或降级到别的服务。
 TEST(Mode2Test, RetiredLoginServiceFailsAtStartup) {
     const ScopedTlsEnvironment tls_environment;
     EXPECT_THROW(
@@ -251,8 +238,6 @@ TEST(Mode2Test, RetiredLoginServiceFailsAtStartup) {
     EXPECT_FALSE(
         std::filesystem::exists(scratch.path() / "services" / "login.lua"));
 
-    // login 无依赖排在第一波次:它在 realm 之前失败,realm 不会启动,
-    // 也不会打开任何监听端口。
     MeshHost mesh(
         scratch.path(),
         {{"login", {}, false}, {"realm", {"login"}, false}},
@@ -261,9 +246,6 @@ TEST(Mode2Test, RetiredLoginServiceFailsAtStartup) {
     EXPECT_THROW(static_cast<void>(mesh.service("realm")), std::out_of_range);
 }
 
-/// 单服务 MeshHost(temp configs,服务 realm,discovery off):
-/// start_all 成功、entry_ready 放行、runtime 运行、shutdown 干净;
-/// CliOverrides.instance_id 经 prometheus 指标的 service_instance 标签生效。
 TEST(Mode2Test, SingleServiceMeshStartsAndRuns) {
     const ScopedTlsEnvironment tls_environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
@@ -273,7 +255,6 @@ TEST(Mode2Test, SingleServiceMeshStartsAndRuns) {
         scratch.path() / "services" / "realm.lua",
         "metrics_port = 9102",
         "metrics_port = 0");
-    // 配置里的固定端口在本机可能被占用,改用宿主确实空闲的端口。
     replace_text(
         scratch.path() / "services" / "realm.lua",
         "listen_port = 7100",
@@ -330,5 +311,5 @@ TEST(Mode2Test, GatewayStartsAfterFallbackDependenciesAreReachable) {
     mesh.shutdown();
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

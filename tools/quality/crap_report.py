@@ -21,7 +21,6 @@ def load_lizard(path):
     functions = defaultdict(list)
     with open(path, newline="", encoding="utf-8") as source:
         for row in csv.reader(source):
-            # NLOC,CCN,token,PARAM,length,location,file,function,long_name,start,end
             if len(row) < 11 or not row[1].isdigit():
                 continue
             functions[os.path.realpath(row[6])].append(
@@ -54,7 +53,6 @@ def merge_coverage(path, functions):
         candidates = functions.get(main_file)
         if not candidates:
             continue
-        # region: [lineStart, colStart, lineEnd, colEnd, count, fileID, expandedFileID, kind]
         own = [region for region in record["regions"] if region[5] == 0 and region[7] == 0]
         if not own:
             continue

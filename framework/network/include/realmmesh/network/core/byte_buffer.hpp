@@ -24,4 +24,4 @@ private:
     std::size_t read_offset_{0};
 };
 
-}  // namespace realm::network
+}

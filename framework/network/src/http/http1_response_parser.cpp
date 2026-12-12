@@ -13,7 +13,6 @@ namespace {
 constexpr std::array<std::byte, 4> head_terminator{
     std::byte{'\r'}, std::byte{'\n'}, std::byte{'\r'}, std::byte{'\n'}};
 
-// 词法助手收敛在 http1_lexing.hpp(请求侧/响应侧共用)。
 using lexing::as_string_view;
 using lexing::is_tchar;
 using lexing::is_valid_value_char;
@@ -25,7 +24,6 @@ struct HeadFields {
     std::uint64_t content_length{0};
 };
 
-/// 解析状态行:HTTP/1.1 <3 位数字> [reason];reason 可省略。
 std::optional<int> parse_status_line(
     std::string_view line,
     Http1ResponseParseStatus& error) {
@@ -53,7 +51,6 @@ std::optional<int> parse_status_line(
     return status;
 }
 
-/// 解析头块(状态行 + 头 + 结束 CRLFCRLF);失败时设置 error 并返回空。
 std::optional<HeadFields> parse_head(
     std::string_view head,
     std::size_t max_body_bytes,
@@ -76,16 +73,16 @@ std::optional<HeadFields> parse_head(
     while (!rest.empty()) {
         const auto line_end = rest.find("\r\n");
         if (line_end == std::string_view::npos) {
-            error = Http1ResponseParseStatus::BadResponse;  // 头块未以空行收尾
+            error = Http1ResponseParseStatus::BadResponse;
             return std::nullopt;
         }
         const auto line = rest.substr(0, line_end);
         rest = rest.substr(line_end + 2);
         if (line.empty()) {
-            break;  // 结束空行
+            break;
         }
         if (line.front() == ' ' || line.front() == '\t') {
-            error = Http1ResponseParseStatus::BadResponse;  // obs-fold
+            error = Http1ResponseParseStatus::BadResponse;
             return std::nullopt;
         }
         const auto colon = line.find(':');
@@ -106,7 +103,6 @@ std::optional<HeadFields> parse_head(
         }
         const auto normalized = lowercase(name);
         if (normalized == "transfer-encoding") {
-            // v1 无 chunked:同时封死 chunked 响应与 TE+CL 走私两类路径。
             error = Http1ResponseParseStatus::BadResponse;
             return std::nullopt;
         }
@@ -129,7 +125,7 @@ std::optional<HeadFields> parse_head(
                 if (parsed >
                     (std::numeric_limits<std::uint64_t>::max() - numeric) /
                         10U) {
-                    error = Http1ResponseParseStatus::BadResponse;  // 溢出
+                    error = Http1ResponseParseStatus::BadResponse;
                     return std::nullopt;
                 }
                 parsed = parsed * 10U + numeric;
@@ -140,7 +136,7 @@ std::optional<HeadFields> parse_head(
             std::move(normalized), std::string{value});
     }
     if (content_length_count > 1) {
-        error = Http1ResponseParseStatus::BadResponse;  // 重复 Content-Length
+        error = Http1ResponseParseStatus::BadResponse;
         return std::nullopt;
     }
     if (fields.content_length > max_body_bytes) {
@@ -152,7 +148,7 @@ std::optional<HeadFields> parse_head(
     return fields;
 }
 
-}  // namespace
+}
 
 Http1ResponseParser::Http1ResponseParser(
     std::size_t max_head_bytes,
@@ -169,13 +165,11 @@ Http1ResponseParseResult Http1ResponseParser::try_parse(ByteBuffer& buffer) {
         view.begin(), view.end(), head_terminator.begin(),
         head_terminator.end());
     if (terminator == view.end()) {
-        // 头块未完但已超限:即时拒绝,慢速发送不绕开上限。
         if (view.size() > max_head_bytes_) {
             return {.status = Http1ResponseParseStatus::HeadersTooLarge};
         }
         return {.status = Http1ResponseParseStatus::NeedMoreData};
     }
-    // 终止符在内才计入头块;body 字节随同一批到达不占用头预算。
     const auto head_size = static_cast<std::size_t>(
         std::distance(view.begin(), terminator)) +
         head_terminator.size();
@@ -199,7 +193,6 @@ Http1ResponseParseResult Http1ResponseParser::try_parse(ByteBuffer& buffer) {
     phase_ = Phase::Body;
     body_remaining_ = fields->content_length;
     pending_response_ = std::move(fields->response);
-    // body 可能已随同一批字节到达:立即尝试消费,而非等下一轮投喂。
     return consume_body(buffer);
 }
 
@@ -222,4 +215,4 @@ Http1ResponseParseResult Http1ResponseParser::consume_body(
         .response = std::move(pending_response_)};
 }
 
-}  // namespace realm::network
+}

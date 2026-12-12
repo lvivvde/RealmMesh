@@ -36,7 +36,6 @@ TEST(Base64UrlTest, EncodesRfc4648TestVectorsWithoutPadding) {
     EXPECT_EQ(base64url_encode(as_bytes("foob")), "Zm9vYg");
     EXPECT_EQ(base64url_encode(as_bytes("fooba")), "Zm9vYmE");
     EXPECT_EQ(base64url_encode(as_bytes("foobar")), "Zm9vYmFy");
-    // 标准字母表的 '+' '/' 在这里必须落到 '-' '_'。
     EXPECT_EQ(base64url_encode(as_bytes("\xfb\xff")), "-_8");
     EXPECT_EQ(base64url_encode(as_bytes("\xfb")), "-w");
 }
@@ -87,10 +86,9 @@ TEST(Base64UrlTest, RejectsImpossibleLengths) {
 }
 
 TEST(Base64UrlTest, RejectsNonCanonicalRemainderBits) {
-    // 余位必须为 0(RFC 4648 §3.5):"Zh" 尾部余 0001,"Zm9" 尾部余 01。
     EXPECT_FALSE(base64url_decode("Zh").has_value());
     EXPECT_FALSE(base64url_decode("Zm9").has_value());
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

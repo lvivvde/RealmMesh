@@ -29,5 +29,5 @@ TEST(BoundedQueueTest, PreservesFifoOrderAndRejectsOverflow) {
     EXPECT_FALSE(queue.try_pop().has_value());
 }
 
-}  // namespace
-}  // namespace realm::concurrency
+}
+}

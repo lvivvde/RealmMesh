@@ -32,9 +32,9 @@
 | 服务的新配置项 | `game/<service>/include/…/<service>_config.hpp` 只声明值；`src/<service>_config_lua.cpp` 解析 | `configs/services/<service>.lua` 加默认值；解析测试 |
 | 多个服务共用的配置节 | `game/common` 的 `*_config.hpp` 与 `*_config_lua.*`（参考 `player_data_config`） | `configs/common/*.lua` |
 | Lua 业务规则 | 规则脚本放 `configs/services/<service>/*.lua`；C++ 调用侧放 `game/<service>`（参考 `training_rule`），头文件只前置声明 `LuaRuntime` | `tests/lua/<service>/` |
-| 新服务（如规划中的 Scene、Chat） | `game/<service>/`，并按下方的新服务清单接入 | 同上，外加 README 实施状态 |
+| 新服务 | `game/<service>/`，并按下方的新服务清单接入 | 同上，外加 README 实施状态 |
 | 新的通用框架能力 | 已有模块能容纳就加进去，否则新建 `framework/<模块>/`，`CMakeLists.txt` 定义 `RealmMesh::<Module>` | `docs/architecture.md` 分层一节 |
-| 玩家数据的新字段或集合 | `game/common` 的 `player_data_store` | `CONTEXT.md` 领域词；MongoDB 集成测试 |
+| 玩家数据的新字段或集合 | `game/common` 的 `player_data_store` | `GLOSSARY.md` 领域词；MongoDB 集成测试 |
 | 客户端新调用 | `game/client`，编解码复用 `game/common` | 参考实现与 loadgen 适配 |
 | 压测场景 | `tools/loadgen` | `tests/cpp/tools/loadgen/` |
 | 测试 | `tests/cpp/<与源码同路径>/`，用 `realm_add_gtest` 注册 | 标签规则见 [tests/README](../../tests/README.md) |
@@ -49,7 +49,7 @@
 - [ ] 默认配置写进 `configs/services/<service>.lua`；若服务需要进入启动拓扑，同步 `configs/main.config` 的 `services` 表。
 - [ ] 客户端可见的消息进 `proto/realmmesh/<service>/v1/` 与 `docs/protocol.md`。
 - [ ] 测试放在 `tests/cpp/game/<service>/`。占端口或会拉起 `realm_mesh` 的测试加 `LABELS integration`。
-- [ ] 同一个 PR 里更新 `docs/architecture.md`、`CONTEXT.md` 与 README 实施状态。
+- [ ] 同一个 PR 里更新 `docs/architecture.md`、`GLOSSARY.md` 与 README 实施状态。
 - [ ] `layering_guard_test` 通过（守卫没有白名单，任何反向依赖都会失败）。
 
 ## 已知倒挂

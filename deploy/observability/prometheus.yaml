@@ -2,8 +2,6 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
-# 六条 v1 告警及两条 Scene S2 告警:容器内挂载 deploy/observability/prometheus
-# 到 /etc/prometheus/rules(见 compose.yaml)。
 rule_files:
   - /etc/prometheus/rules/*.yaml
 

@@ -134,7 +134,7 @@
 | P2 | AGENTS.md、tests/README、README 与 CI 中的 `build/dev` 路径与预设名；`--preset`、`--jobs` 与 Make 回退 |
 | P3 | ccache AUTO/ON/OFF、容量与 CI 缓存键 |
 | P4 | AGENTS.md 快速循环由 `ctest --preset dev -L unit` 改为 `./scripts/test-fast.sh`；tests/README 补 Unit 聚合、身份标签与 watch |
-| P5 | `docs/architecture.md` 模块头文件结构；纠正 GameCommon “Lua 不进公共头”注释。不改线上协议与领域术语，CONTEXT.md、protocol.md 与 README 实施状态表无需改动 |
+| P5 | `docs/architecture.md` 模块头文件结构；纠正 GameCommon “Lua 不进公共头”注释。不改线上协议与领域术语，GLOSSARY.md、protocol.md 与 README 实施状态表无需改动 |
 
 Ninja 与 ccache 均可经回退开关撤回，不满足 ADR 的难以逆转条件，不新建 ADR。本方案不引入新领域术语。
 

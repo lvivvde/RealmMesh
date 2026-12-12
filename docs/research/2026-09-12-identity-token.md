@@ -23,7 +23,7 @@
 - **SessionTicket 资产**（`game/common/src/session_ticket.cpp`）：`crypto_auth_hmacsha256` / `_verify` 对称 HMAC-SHA256；32 字节共享密钥经 `REALMMESH_SESSION_TICKET_KEY` 环境变量与 `parse_ticket_key_hex` 注入（`framework/service_host/src/service_frame.cpp`）。二进制定长格式：version(1B) + purpose(1B) + ticket_id(16B 随机) + [correlation_id(16B)] + account_id(8B) + realm_id(4B) + character_id(8B) + expiry(8B 毫秒) + tag(32B)；TTL 由调用方传入；`TicketReplayGuard` 进程内一次性消费，`SessionTickets::redeem` 原子完成「验证+消费」。`TicketPurpose` 仅 `Login`(1)/`EnterGame`(2)。
 - **libsodium vendored**：`third_party/sodium/CMakeLists.txt` ExternalProject 固定 1.0.22-RELEASE 静态库，`realm_game_common` PUBLIC 链接 `Sodium::Sodium`——身份 Token 编解码落同一目标，零 CMake 改动。
 - **OpenSSL 3.0 目前只是 `realm_network` 的 PUBLIC 依赖**（#24 姊妹调研核实），`game/common` 无 OpenSSL。
-- **CONTEXT.md「Access」**：Login Verifier 签发身份 Token；边缘、排队调度服、网关各自本地验签、不引入共享状态；Queue Number 由调度服签发，服务端唯一权威状态是已放行号。
+- **GLOSSARY.md「Access」**：Login Verifier 签发身份 Token；边缘、排队调度服、网关各自本地验签、不引入共享状态；Queue Number 由调度服签发，服务端唯一权威状态是已放行号。
 - **地图 #23 定案**：1M/10min 洪峰（≈1700/s 放行）、轮询 ≥2s 起步自适应；号牌为签名 Token；干净切换、无旧客户端兼容；边缘（CDN/WAF/DDoS）只定契约、不在本仓库实现。
 - **architecture.md**：EnterGame 票据在 Gateway 兑换触发 pending→established，重放/无效按鉴权失败断开；当前无恢复 token。
 
@@ -131,7 +131,7 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key,
 |---|---|---|
 | HMAC codec（`crypto_auth_hmacsha256` 32B key，签发验证同址） | **保留** | 签发方=验证方的场景（调度服号牌、EnterGame 票据）对称成立且成本最低 |
 | `TicketPurpose::EnterGame` | **保留**，语义不变（Gateway 兑换、pending→established、单次消费） | 干净切换后流程归位，claims（account_id/realm_id/character_id）不动 |
-| 排队号牌 | **新增 purpose**（如 `QueueNumber`(3)），复用同一 HMAC codec 与 `SessionTickets` 类 | 号牌签发方=验证方=调度服；与「号牌为签名 Token」定案一致；CONTEXT.md 术语上仍是 Queue Number，不复用 Session Ticket 名 |
+| 排队号牌 | **新增 purpose**（如 `QueueNumber`(3)），复用同一 HMAC codec 与 `SessionTickets` 类 | 号牌签发方=验证方=调度服；与「号牌为签名 Token」定案一致；GLOSSARY.md 术语上仍是 Queue Number，不复用 Session Ticket 名 |
 | `TicketPurpose::Login` | **退役** | 旧链路 client→Login→Realm 直连模型随「Login Verifier 取代旧 Login 对外职责、选角/Realm 移到网关准入之后」消失，身份 Token + 网关会话取代其位置；干净切换无兼容负担 |
 | 32B 对称密钥跨服务共享 | **不再出现** | 身份 Token 私钥只在 Login Verifier；对称 key 只留在签发=验证同址场景 |
 
@@ -151,7 +151,7 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key,
 
 ## 参考链接
 
-- 仓库事实（逐文件核实）：`game/common/src/session_ticket.cpp`、`game/common/include/realmmesh/game/common/session_ticket.hpp`、`game/common/CMakeLists.txt`、`third_party/sodium/CMakeLists.txt`、`framework/service_host/src/service_frame.cpp`（`REALMMESH_SESSION_TICKET_KEY`）、`CONTEXT.md`「Access」「Messaging」、`docs/architecture.md`、`docs/adr/0001`、`docs/adr/0003`、`docs/research/2026-09-12-https-stack.md`
+- 仓库事实（逐文件核实）：`game/common/src/session_ticket.cpp`、`game/common/include/realmmesh/game/common/session_ticket.hpp`、`game/common/CMakeLists.txt`、`third_party/sodium/CMakeLists.txt`、`framework/service_host/src/service_frame.cpp`（`REALMMESH_SESSION_TICKET_KEY`）、`GLOSSARY.md`「Access」「Messaging」、`docs/architecture.md`、`docs/adr/0001`、`docs/adr/0003`、`docs/research/2026-09-12-https-stack.md`
 - RFC 7515（JWS；§2 Signing Input、§4.1.1 alg、§4.1.4 kid、§4.1.11 crit、§7.1 compact）：https://www.rfc-editor.org/rfc/rfc7515.html
 - RFC 7519（JWT；§4.1 注册 claims、§2 NumericDate、§5.1 typ、§7.2 验证）：https://www.rfc-editor.org/rfc/rfc7519.html
 - RFC 8037（CFRG Ed25519/Ed448 in JOSE；§2 OKP/x/thumbprint、§3.1 纯 EdDSA、附录 A 测试向量）：https://www.rfc-editor.org/rfc/rfc8037.html

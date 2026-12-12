@@ -57,7 +57,6 @@ struct AdmissionGrantClaims final {
     std::chrono::system_clock::time_point expires_at;
 };
 
-/// Queue Scheduler 专用签发模块，只持一把活动私钥。
 class AdmissionGrantIssuer final {
 public:
     AdmissionGrantIssuer(
@@ -66,8 +65,6 @@ public:
 
     [[nodiscard]] std::string issue(const AdmissionGrantIssue& input) const;
 
-    /// 本签发方使用的准入窗口:Queue 据此把 Grant 的剩余秒数下发给客户端,
-    /// 让客户端的重试窗口只有一个真相源(凭据自身的 exp)。
     [[nodiscard]] std::chrono::seconds grant_window() const noexcept {
         return policy_.grant_window;
     }
@@ -78,7 +75,6 @@ private:
     AdmissionGrantPolicy policy_;
 };
 
-/// Gateway 专用验证模块，只持 kid 索引的公钥环，不暴露签发能力。
 class AdmissionGrantVerifier final {
 public:
     AdmissionGrantVerifier(
@@ -96,4 +92,4 @@ private:
     AdmissionGrantPolicy policy_;
 };
 
-}  // namespace realm::game::common
+}

@@ -13,8 +13,6 @@ realm_add_gtest(metrics_scrape_test
     LIBS realm_loadgen_core
 )
 
-# L1 三向定向 + M2/M3 缩减档(#48):真实 MeshHost + 真实 TLS 端口 +
-# 并发机器人,整目标集成档串行,不进快速子集。
 realm_add_gtest(loadgen_integration_test
     SOURCES loadgen_integration_test.cpp
     LIBS realmmesh_test_mongodb

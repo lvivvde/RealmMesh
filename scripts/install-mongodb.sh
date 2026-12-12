@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
 
-# 用途：在 Linux 上下载并校验固定版本的 MongoDB 服务器(mongod)与 mongosh,
-# 安装到项目本地 .tools/ 目录(ADR-0011),供 CI 与 Linux 开发机使用。
-# 用法：./scripts/install-mongodb.sh
-# 支持 Linux x86_64/ARM64(Ubuntu 24.04 构建)。macOS 直接用 Homebrew:
-#   brew tap mongodb/brew && brew trust mongodb/brew && brew install mongodb-community mongosh
-# 脚本与测试夹具都先查 PATH,再退回这里装到 .tools/ 的版本。版本、下载地址与
-# 校验和都固定在下方:mongod 取自 fastdl.mongodb.org,mongosh 取自 GitHub releases
-# 公布的 SHA256。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,7 +47,6 @@ sha256_of() {
     sha256sum "$1" | awk '{print $1}'
 }
 
-# 下载、校验并解压到 install_dir;两个上游包都带一层顶级目录，统一剥掉。
 install_archive() {
     local url="$1" archive_name="$2" expected="$3" install_dir="$4"
     local archive="${project_root}/.tools/${archive_name}"

@@ -36,7 +36,7 @@ std::int64_t epoch_seconds(std::chrono::system_clock::time_point value) {
         .count();
 }
 
-}  // namespace
+}
 
 QueueNumberV2Codec::QueueNumberV2Codec(
     QueueNumberV2SigningKey active_signing_key,
@@ -173,4 +173,4 @@ std::optional<QueueNumberV2Claims> QueueNumberV2Codec::validate(
     return claims;
 }
 
-}  // namespace realm::game::common
+}

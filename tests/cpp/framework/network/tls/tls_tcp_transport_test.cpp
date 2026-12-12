@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
@@ -135,6 +136,30 @@ void read_all(SSL* ssl, std::span<std::byte> bytes) {
     }
 }
 
+void expect_server_tcp_no_delay(int client_socket) {
+    sockaddr_in client{};
+    socklen_t size = sizeof(client);
+    ASSERT_EQ(::getsockname(client_socket, reinterpret_cast<sockaddr*>(&client), &size), 0);
+
+    // 测试双方在同一进程。用客户端实际地址找服务端连接，生产传输无需公开 fd。
+    for (const auto& entry : std::filesystem::directory_iterator("/dev/fd")) {
+        const int fd = std::stoi(entry.path().filename().string());
+        sockaddr_in peer{};
+        size = sizeof(peer);
+        if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size) != 0 ||
+            peer.sin_family != AF_INET || peer.sin_port != client.sin_port ||
+            peer.sin_addr.s_addr != client.sin_addr.s_addr) {
+            continue;
+        }
+        int no_delay = 0;
+        size = sizeof(no_delay);
+        ASSERT_EQ(::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, &size), 0);
+        EXPECT_NE(no_delay, 0);
+        return;
+    }
+    FAIL() << "accepted TLS connection not found";
+}
+
 TEST(TlsTcpTransportTest, NegotiatesTls13AndAlpnBeforeExchangingFrames) {
     TemporaryLogFile log_file;
     observability::LoggerConfig logger_config;
@@ -249,6 +274,7 @@ TEST(TlsTcpTransportTest, NegotiatesTls13AndAlpnBeforeExchangingFrames) {
     server.join();
     EXPECT_TRUE(received.load());
     ASSERT_NE(session_id.load(), invalid_session_id);
+    expect_server_tcp_no_delay(socket.get());
     ASSERT_TRUE(transport.close(session_id.load()));
     ASSERT_TRUE(logger.flush(std::chrono::seconds(2)));
 
@@ -316,9 +342,6 @@ TEST(TlsTcpTransportTest, DoesNotOpenASessionWithoutRequiredAlpn) {
     EXPECT_EQ(transport.session_count(), 0U);
 }
 
-/// 对端 RST 后再次写入,内核默认以 SIGPIPE 终止进程。此处断言传输层把这次
-/// 写入当作 I/O 失败返回 false,而非整个进程被信号杀掉——若防护缺失,测试
-/// 二进制会被信号终止,用例失败。
 TEST(TlsTcpTransportTest, WritingToAResetPeerFailsWithoutTerminatingProcess) {
     const std::vector<TransportConfig> configs{{
         .name = "client_tls",
@@ -358,8 +381,6 @@ TEST(TlsTcpTransportTest, WritingToAResetPeerFailsWithoutTerminatingProcess) {
         }
         session_ready = true;
 
-        // 等客户端把连接重置掉,再在"未通过事件循环观察到关闭"的状态下直接
-        // 写入——这正是生产路径上会触发 SIGPIPE 的时刻。
         while (!peer_reset.load() &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -410,7 +431,6 @@ TEST(TlsTcpTransportTest, WritingToAResetPeerFailsWithoutTerminatingProcess) {
     }
     ASSERT_TRUE(session_ready.load());
 
-    // SO_LINGER 的 l_linger = 0 让 close() 直接发 RST,而不是正常的 FIN。
     const linger reset_linger{.l_onoff = 1, .l_linger = 0};
     ASSERT_EQ(
         ::setsockopt(
@@ -430,10 +450,6 @@ TEST(TlsTcpTransportTest, WritingToAResetPeerFailsWithoutTerminatingProcess) {
 }
 
 
-/// 客户端侧的同一风险:服务端关掉会话后客户端继续写(Realm 重启后的心跳就是
-/// 这一刻)。macOS 上暂时恢复 SIGPIPE 的默认处置,确认保护来自客户端套接字
-/// 本身(SO_NOSIGPIPE),而不是本二进制恰好链接进来的服务端进程级兜底;
-/// 若防护缺失,测试二进制会被信号终止。
 TEST(TlsTcpTransportTest, ClientWritingToAClosedServerFailsWithoutTerminatingProcess) {
     const std::vector<TransportConfig> configs{{
         .name = "client_tls",
@@ -498,9 +514,6 @@ TEST(TlsTcpTransportTest, ClientWritingToAClosedServerFailsWithoutTerminatingPro
     EXPECT_TRUE(write_failed);
 }
 
-/// 同一线程上别的连接失败的 I/O(如写已被对端 RST 的套接字)会在 OpenSSL 线程
-/// 错误队列里留下条目;SSL_get_error 先看队列,不清就会把健康连接的
-/// WANT_READ 误判成致命错误。这里直接塞一条残留错误模拟那一刻。
 void leave_stale_openssl_error() { ERR_raise(ERR_LIB_SYS, ECONNRESET); }
 
 [[nodiscard]] std::vector<TransportConfig> edge_tls_configs() {
@@ -518,8 +531,6 @@ void leave_stale_openssl_error() { ERR_raise(ERR_LIB_SYS, ECONNRESET); }
     }};
 }
 
-/// 客户端:顶替后旧会话的失败 I/O 不得让同线程上的新会话读失败(#93 中
-/// 被顶替会话关闭后,新会话的下一次请求被误报为 Disconnected)。
 TEST(TlsTcpTransportTest, ClientReadIgnoresOpenSslErrorsLeftByAnotherConnection) {
     auto transports = TransportFactory::create_enabled(edge_tls_configs());
     ASSERT_EQ(transports.size(), 1U);
@@ -534,7 +545,6 @@ TEST(TlsTcpTransportTest, ClientReadIgnoresOpenSslErrorsLeftByAnotherConnection)
             for (auto& event :
                  transport.poll_once(std::chrono::milliseconds(20))) {
                 if (event.kind == TransportEventKind::MessageReceived) {
-                    // 晚一点回包,让客户端先读到 WANT_READ。
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     static_cast<void>(
                         transport.send(event.session_id, event.payload));
@@ -572,8 +582,6 @@ TEST(TlsTcpTransportTest, ClientReadIgnoresOpenSslErrorsLeftByAnotherConnection)
         payload.begin(), payload.end(), echoed.begin() + 4));
 }
 
-/// 服务端:一个事件循环线程服务所有连接,一个连接的失败不得让别的连接在
-/// 握手或收包时被误判关闭。
 TEST(TlsTcpTransportTest, ServerIgnoresOpenSslErrorsLeftByAnotherConnection) {
     auto transports = TransportFactory::create_enabled(edge_tls_configs());
     ASSERT_EQ(transports.size(), 1U);
@@ -607,7 +615,6 @@ TEST(TlsTcpTransportTest, ServerIgnoresOpenSslErrorsLeftByAnotherConnection) {
                                  .verify_peer = false},
         deadline, std::stop_token{});
     ASSERT_TRUE(dialed.stream != nullptr);
-    // 握手本身会清队列;隔几轮 poll 再发,帧落在一轮已留有残留错误的 poll 里。
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const std::array<std::byte, 4> payload{
         std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}};
@@ -620,5 +627,5 @@ TEST(TlsTcpTransportTest, ServerIgnoresOpenSslErrorsLeftByAnotherConnection) {
     EXPECT_FALSE(closed.load());
 }
 
-}  // namespace
-}  // namespace realm::network
+}
+}

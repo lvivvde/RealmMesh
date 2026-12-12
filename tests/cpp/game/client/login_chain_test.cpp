@@ -97,8 +97,6 @@ template <typename T>
     return ok_value(std::move(value));
 }
 
-/// 脚本化传输口:每个方法消费一条脚本(用尽后重复最后一条),并计数。
-/// 只做编排验证,不碰网络——网络路径由集成档覆盖。
 class ScriptedTransport final : public LoginChainTransport {
 public:
     class ScriptedGatewaySession final : public GatewaySession {
@@ -121,7 +119,6 @@ public:
                 closed_ = true;
             }
         }
-        // 链路编排不跑 Realm 业务;业务往返由集成档覆盖。
         [[nodiscard]] RealmReply<RealmRoster> list_characters(
             TimePoint) override {
             return {};
@@ -138,13 +135,28 @@ public:
             std::uint64_t, TimePoint) override {
             return {};
         }
+        [[nodiscard]] RealmReply<RealmCharacterView> expedition_letter(
+            bool, TimePoint) override {
+            return {};
+        }
+        [[nodiscard]] RealmReply<RealmCharacterView> redeem_camp_supply(
+            std::uint64_t, TimePoint) override {
+            return {};
+        }
+        [[nodiscard]] RealmReply<RealmCharacterView> set_training_token_equipped(
+            bool, TimePoint) override {
+            return {};
+        }
+        [[nodiscard]] RealmReply<RealmCharacterView> set_star_chart_rubbing_equipped(
+            bool, TimePoint) override {
+            return {};
+        }
 
     private:
         int& closes_;
         bool closed_{false};
     };
 
-    /// 脚本用尽后重复最后一条;空脚本返回默认值(测试写错时不崩)。
     [[nodiscard]] static const auto& pick(const auto& script, int calls) {
         if (script.empty()) {
             static const std::decay_t<decltype(script.front())> fallback{};
@@ -269,7 +281,6 @@ public:
     std::vector<TimePoint> deadlines;
 };
 
-/// 压缩时标:分档/退避的结构不变,但不用为单测等 2s/5s 的真实间隔。
 [[nodiscard]] LoginChainConfig fast_config() {
     LoginChainConfig config;
     config.poll.initial_interval = milliseconds{20};
@@ -315,9 +326,6 @@ public:
     return *success;
 }
 
-/// 七态推进:verifying → queued → admitted → gateway_connecting →
-/// handoff_received → realm_connecting → in_game,且凭据全程只在内存里
-/// 逐段补齐(spec §7)。
 TEST(LoginChainTest, HappyPathWalksSevenStatesAndFillsCredentials) {
     ScriptedTransport transport;
     transport.progress_results = {progress(0, 10.0), progress(100, 10.0)};
@@ -334,13 +342,11 @@ TEST(LoginChainTest, HappyPathWalksSevenStatesAndFillsCredentials) {
 
     EXPECT_EQ(transport.last_account, "alice");
     EXPECT_EQ(transport.last_credential, "secret");
-    // admit 阶段的 attach 用重签号牌,不是原始号牌。
     EXPECT_EQ(transport.last_admission_grant, "grant-1");
     EXPECT_EQ(transport.last_enter_realm_ticket, "enter-realm-ticket-1");
 
     EXPECT_EQ(transport.verify_calls, 1);
     EXPECT_EQ(transport.ticket_calls, 1);
-    // 首查 tickets/me(位次以查询为准)+ progress 追上号值后的兜底查。
     EXPECT_EQ(transport.progress_calls, 2);
     EXPECT_EQ(transport.me_calls, 2);
     EXPECT_EQ(transport.gateway_calls, 1);
@@ -348,17 +354,14 @@ TEST(LoginChainTest, HappyPathWalksSevenStatesAndFillsCredentials) {
     EXPECT_EQ(transport.handoff_calls, 1);
     EXPECT_EQ(transport.realm_connect_calls, 1);
     EXPECT_EQ(transport.realm_redeem_calls, 1);
-    // 交付到手即释放网关会话；Realm Session 转移给结果。
     EXPECT_EQ(transport.gateway_closes, 1);
     EXPECT_EQ(transport.realm_closes, 0);
 
-    // Realm 段竞速用的是 1303 下发的端点(QUIC 主 + TLS/TCP 降级两项)。
     ASSERT_EQ(transport.realm_candidates.size(), 2U);
     EXPECT_EQ(transport.realm_candidates.at(0).priority, 1U);
     EXPECT_EQ(transport.realm_candidates.at(1).port, 9000);
 }
 
-/// verifying 失败即回 idle(spec §7):不再取号。
 TEST(LoginChainTest, VerifyRejectionReturnsToIdle) {
     ScriptedTransport transport;
     transport.verify_results = {
@@ -376,7 +379,6 @@ TEST(LoginChainTest, VerifyRejectionReturnsToIdle) {
     EXPECT_EQ(transport.ticket_calls, 0);
 }
 
-/// 健全服繁忙(1005,503 + retry_after):按建议退避后重验,不回 idle(#98)。
 TEST(LoginChainTest, BusyVerifierIsRetriedAfterSuggestedDelay) {
     ScriptedTransport transport;
     PortValue<VerifyResult> busy;
@@ -398,7 +400,6 @@ TEST(LoginChainTest, BusyVerifierIsRetriedAfterSuggestedDelay) {
     EXPECT_GE(Clock::now() - started, std::chrono::seconds{1});
 }
 
-/// 取号是 verify 后的独立终止点:失败回 idle,不能偷偷进入轮询或网关。
 TEST(LoginChainTest, TicketRejectionReturnsToIdleBeforePolling) {
     ScriptedTransport transport;
     transport.ticket_results = {
@@ -420,7 +421,6 @@ TEST(LoginChainTest, TicketRejectionReturnsToIdleBeforePolling) {
     EXPECT_EQ(transport.gateway_calls, 0);
 }
 
-/// Queue Number 过期时丢弃整条链,从 Login Verifier 重新开始。
 TEST(LoginChainTest, ExpiredNumberTokenRestartsLoginAutomatically) {
     ScriptedTransport transport;
     transport.ticket_results = {ticketed("number-token-1", 100),
@@ -443,7 +443,6 @@ TEST(LoginChainTest, ExpiredNumberTokenRestartsLoginAutomatically) {
     EXPECT_EQ(full_success_of(result).number, 200U);
 }
 
-/// Admission Grant 被拒→丢弃整条链,从 Login Verifier 重新开始。
 TEST(LoginChainTest, ExpiredAdmissionGrantRestartsLogin) {
     ScriptedTransport transport;
     transport.ticket_results = {ticketed("number-token-1", 100),
@@ -467,7 +466,6 @@ TEST(LoginChainTest, ExpiredAdmissionGrantRestartsLogin) {
     EXPECT_EQ(transport.attach_calls, 2);
 }
 
-/// 交付相位收到坏帧/被拒:宽限内回网关重入,不丢号。
 TEST(LoginChainTest, HandoffRejectionRetriesGatewayWithinGrace) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -487,8 +485,6 @@ TEST(LoginChainTest, HandoffRejectionRetriesGatewayWithinGrace) {
     EXPECT_EQ(transport.ticket_calls, 1);
 }
 
-/// 交付相位收到终止型拒绝(账号无准入资格,1007):不重入网关、不重头
-/// 验证,整条链失败回 idle。
 TEST(LoginChainTest, TerminalHandoffRejectionFailsChainWithoutRetry) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -513,7 +509,6 @@ TEST(LoginChainTest, TerminalHandoffRejectionFailsChainWithoutRetry) {
     EXPECT_EQ(transport.verify_calls, 1);
 }
 
-/// attach 被终止型拒绝同理:不重试。
 TEST(LoginChainTest, TerminalAttachRejectionFailsChainWithoutRetry) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -534,7 +529,6 @@ TEST(LoginChainTest, TerminalAttachRejectionFailsChainWithoutRetry) {
     EXPECT_EQ(transport.verify_calls, 1);
 }
 
-/// 网关连不上:宽限内按重入节奏重试,成功后照常走完;不计失败于号牌。
 TEST(LoginChainTest, GatewayFailureRetriesWithinGraceThenSucceeds) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -555,7 +549,6 @@ TEST(LoginChainTest, GatewayFailureRetriesWithinGraceThenSucceeds) {
     EXPECT_EQ(transport.ticket_calls, 1);
 }
 
-/// 非过期型 attach 拒绝沿用 admitted 号牌在宽限内重入,不重新取号。
 TEST(LoginChainTest, AttachRejectionRetriesGatewayWithinGrace) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -574,14 +567,9 @@ TEST(LoginChainTest, AttachRejectionRetriesGatewayWithinGrace) {
     EXPECT_EQ(transport.gateway_calls, 2);
     EXPECT_EQ(transport.attach_calls, 2);
     EXPECT_EQ(transport.handoff_calls, 1);
-    // 一次失败重入 + 一次成功交付,两条网关会话都被释放。
     EXPECT_EQ(transport.gateway_closes, 2);
 }
 
-/// 宽限耗尽:窗口按服务端下发的值算,耗尽即重启整条链(spec §7)。
-/// 这里由假传输直接交出零窗口 —— 真实传输会把 expires_in ≤ 0 判为畸形响应
-/// 并同样以 Restart 收场;两种入口都必须落回"重新验证身份",而不是拿一个
-/// 客户端自行猜测的时长继续重试。
 TEST(LoginChainTest, ExhaustedAdmitGraceRetakesTicket) {
     ScriptedTransport transport;
     auto config = fast_config();
@@ -604,8 +592,6 @@ TEST(LoginChainTest, ExhaustedAdmitGraceRetakesTicket) {
     EXPECT_EQ(full_success_of(result).number, 200U);
 }
 
-/// Realm 段失败且 60s 票窗耗尽:回网关重入换新票据,号牌不动
-/// (spec §7「Realm 直连失败 → EnterRealm 60s 内重试」的窗口语义)。
 TEST(LoginChainTest, RealmTicketWindowExhaustionReturnsToGateway) {
     ScriptedTransport transport;
     auto config = fast_config();
@@ -629,14 +615,11 @@ TEST(LoginChainTest, RealmTicketWindowExhaustionReturnsToGateway) {
     EXPECT_EQ(transport.realm_closes, 1);
 }
 
-/// 轮询节奏取自 AdaptivePoller:位次在近档时用 near_interval(分档本身
-/// 由 adaptive_poller_test 钉死,这里只验证链路接上了它)。
 TEST(LoginChainTest, ChainUsesPollerIntervalForWaiting) {
     ScriptedTransport transport;
     auto config = fast_config();
     config.poll.near_interval = milliseconds{3};
     config.poll.initial_interval = milliseconds{50};
-    // 号 100,released 100 → 位次 0(近档);第二次查询才放行。
     transport.progress_results = {progress(100, 10.0), progress(100, 10.0)};
     transport.me_results = {queued_at(0), admitted_with("grant-1")};
 
@@ -648,7 +631,6 @@ TEST(LoginChainTest, ChainUsesPollerIntervalForWaiting) {
     EXPECT_EQ(chain.last_poll_interval(), milliseconds{3});
 }
 
-/// ETA 本地插值:位次 / 放行速率,进度查询失败时保留最近一次估计。
 TEST(LoginChainTest, EtaComesFromLatestProgress) {
     ScriptedTransport transport;
     transport.ticket_results = {ticketed("number-token-1", 500)};
@@ -667,8 +649,6 @@ TEST(LoginChainTest, EtaComesFromLatestProgress) {
     EXPECT_EQ(*full_success_of(result).eta, std::chrono::seconds{20});
 }
 
-/// 首查 tickets/me:号值已进放行区间时立刻拿凭证,不必先白等一个轮询
-/// 间隔(spec §5.1 #4「首查」)。
 TEST(LoginChainTest, FirstQueryAdmitsWithoutWaitingForProgress) {
     ScriptedTransport transport;
     transport.progress_results = {};
@@ -684,7 +664,6 @@ TEST(LoginChainTest, FirstQueryAdmitsWithoutWaitingForProgress) {
     EXPECT_EQ(transport.last_admission_grant, "grant-1");
 }
 
-/// deadline 是整条链的唯一绝对截止点:阶段推进不得重置或延长窗口。
 TEST(LoginChainTest, EveryTransportOperationReceivesOneAbsoluteDeadline) {
     ScriptedTransport transport;
     transport.progress_results = {progress(100, 10.0)};
@@ -701,8 +680,6 @@ TEST(LoginChainTest, EveryTransportOperationReceivesOneAbsoluteDeadline) {
         [deadline](TimePoint observed) { return observed == deadline; }));
 }
 
-/// 号牌被网关判过期(attach 2001)→ 回排队重取前先释放本段的 Edge
-/// Session:重取号后连接没有任何复用价值,留着就是悬挂连接。
 TEST(LoginChainTest, CredentialExpiryOnAttachReleasesGatewaySession) {
     ScriptedTransport transport;
     transport.ticket_results = {ticketed("number-token-1", 100),
@@ -722,22 +699,15 @@ TEST(LoginChainTest, CredentialExpiryOnAttachReleasesGatewaySession) {
 
     EXPECT_TRUE(result.succeeded());
     EXPECT_EQ(transport.ticket_calls, 2);
-    // 两次释放:重取号前释放旧会话 + 交付到手后释放(交付成功路径)。
-    // 重取路径若不释放,这里只会看到 1 次。
     EXPECT_EQ(transport.gateway_closes, 2);
 }
 
-/// 总窗口耗尽:排队等不到放行 → AdmitTimeout 回 idle(spec §7),期间
-/// 反复轮询而不是查一次就放弃。
 TEST(LoginChainTest, AdmitTimeoutReturnsToIdle) {
     ScriptedTransport transport;
     transport.ticket_results = {ticketed("number-token-1", 1000)};
     transport.progress_results = {progress(0, 1.0)};
     transport.me_results = {queued_at(1000)};
 
-    // 档位压到 1ms、窗口给足:首查占掉第一轮,轮询节奏要在窗口内跑出
-    // 多次才说明"反复轮询"(20ms 档 + 60ms 窗口在慢机器上只够一次,断言
-    // 会变成时序彩票——macOS CI 上就栽在这)。
     auto config = fast_config();
     config.poll.initial_interval = milliseconds{1};
     config.poll.far_interval = milliseconds{1};
@@ -751,8 +721,6 @@ TEST(LoginChainTest, AdmitTimeoutReturnsToIdle) {
     EXPECT_EQ(failure.stage, LoginStage::Idle);
     EXPECT_EQ(failure.reason, ChainFailure::AdmitTimeout);
     EXPECT_GT(transport.progress_calls, 1);
-    // 首查一次;此后 progress 报 released=0,号值 1000 没进放行区间,
-    // 不再查号。
     EXPECT_EQ(transport.me_calls, 1);
     EXPECT_EQ(transport.gateway_calls, 0);
 }
@@ -912,7 +880,6 @@ TEST(LoginChainTest, FullTransfersRealmSessionUntilResultDestruction) {
     EXPECT_EQ(transport.realm_closes, 1);
 }
 
-/// 阶段名的线上口径(spec §7 七态命名)。
 TEST(LoginChainTest, StageNamesMatchSpecVocabulary) {
     EXPECT_EQ(login_stage_name(LoginStage::Idle), "idle");
     EXPECT_EQ(login_stage_name(LoginStage::Verifying), "verifying");
@@ -931,5 +898,5 @@ TEST(LoginChainTest, StageNamesMatchSpecVocabulary) {
               "enter_realm_rejected");
 }
 
-}  // namespace
-}  // namespace realm::game::client
+}
+}

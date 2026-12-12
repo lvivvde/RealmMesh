@@ -1,6 +1,5 @@
 #pragma once
 
-// Scene 两条线共享的值校验；不向消费者传播存储或驱动类型。
 #include "envelope_codec.hpp"
 #include "realmmesh/game/common/scene_protocol.hpp"
 #include "realmmesh/game/common/scene_store.hpp"
@@ -95,4 +94,4 @@ std::optional<Message> decode_scene_message(
         return std::nullopt;
     return message;
 }
-}  // namespace realm::game::common::detail
+}

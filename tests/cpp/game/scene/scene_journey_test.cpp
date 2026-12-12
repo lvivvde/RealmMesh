@@ -6,11 +6,13 @@
 #include <future>
 #include <initializer_list>
 #include <map>
+#include <utility>
 #include <vector>
 #include "../realm/journey_fixture.hpp"
 #include "constrained_tls_stream.hpp"
 #include "realmmesh/cluster/etcd_service_registry.hpp"
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
@@ -27,6 +29,11 @@ protected:
     virtual bool dynamic_scene() const { return false; }
     virtual bool constrain_realm_output() const { return false; }
     virtual void stop_extra_scene() {}
+    void enable_realm_metrics() {
+        realm_metrics_port_ = test_support::unused_loopback_ports(1).front();
+        rewrite(realm_root_.path() / "services/realm.lua", "metrics_port = 0",
+                "metrics_port = " + std::to_string(realm_metrics_port_));
+    }
     void configure_dynamic_scene(
         const std::filesystem::path& root, const std::string& database) {
         rewrite(
@@ -77,7 +84,6 @@ protected:
             realm_root_.path() / "services/realm.lua",
             "port = 7200",
             "port = " + std::to_string(scene_port_));
-        // 静态后备端口故意不可用,真实 Scene 地址只能来自 etcd 发现。
         rewrite(
             realm_root_.path() / "services/realm.lua",
             "port = " + std::to_string(scene_port_),
@@ -110,12 +116,7 @@ protected:
                 realm_root_.path() / "common/discovery.lua",
                 "required = false",
                 "required = true");
-            realm_metrics_port_ =
-                test_support::unused_loopback_ports(1).front();
-            rewrite(
-                realm_root_.path() / "services/realm.lua",
-                "metrics_port = 0",
-                "metrics_port = " + std::to_string(realm_metrics_port_));
+            enable_realm_metrics();
         }
         if (constrain_realm_output())
             rewrite(
@@ -236,31 +237,6 @@ protected:
     std::uint16_t realm_metrics_port_{0};
 };
 
-#ifdef REALMMESH_DEMO_NODE
-TEST_F(SceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
-    const auto script = std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) /
-                        "tests/scripts/browser-demo-journey.mjs";
-    const auto verify = std::to_string(ports_.login_verify);
-    const auto queue = std::to_string(ports_.queue);
-    const auto gateway = std::to_string(ports_.gateway);
-    const auto web = std::to_string(test_support::unused_loopback_ports(1).front());
-    const auto database_uri = player_data().uri();
-    const auto child = ::fork();
-    ASSERT_GE(child, 0);
-    if (child == 0) {
-        ::setenv("REALMMESH_MONGODB_URI", database_uri.c_str(), 1);
-        ::setenv("REALMMESH_DEMO_REGISTER_DB", database_.c_str(), 1);
-        ::execl(REALMMESH_DEMO_NODE, REALMMESH_DEMO_NODE, script.c_str(),
-                REALMMESH_DEMO_BINARY, verify.c_str(), queue.c_str(),
-                gateway.c_str(), web.c_str(), static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-    int status = 0;
-    ASSERT_EQ(::waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 0);
-}
-#endif
 
 TEST_F(
     SceneJourneyTest, TwoRealLoginsObserveTwentyConfirmedMovesReplayAndLeave) {
@@ -378,7 +354,6 @@ TEST_F(
     EXPECT_EQ(
         state.value.phase(),
         ::realmmesh::protocol::scene::v1::PHASE_UNAVAILABLE);
-    // Scene 仍缺失时重启 Realm:不能等待 Scene 就绪才开放既有业务。
     restart_realm();
     auto again = login();
     ASSERT_NE(again, nullptr);
@@ -397,6 +372,7 @@ TEST_F(
 class SceneTransferJourneyTest : public SceneJourneyTest {
 protected:
     virtual bool start_second_scene() const { return true; }
+    virtual std::pair<int, int> second_scene_entry() const { return {200, 300}; }
     void start_b() {
         scene_b_.emplace(root_b_.path());
         wait_for_port(port_b_, "scene-b");
@@ -436,12 +412,14 @@ protected:
             root_b_.path() / "common/discovery.lua",
             "http://127.0.0.1:2379",
             etcd_.endpoint());
+        const auto [entry_x, entry_y] = second_scene_entry();
         rewrite(
             realm_root_.path() / "services/realm.lua",
             "targets = {},",
             "targets = {{ shard_id = 2, host = \"127.0.0.1\", port = " +
                 std::to_string(port_b_) +
-                ", instance_id = \"scene-dev-02\", server_identity = \"scene-dev-02.scene.service\", entry_x = 200, entry_y = 300 }},");
+                ", instance_id = \"scene-dev-02\", server_identity = \"scene-dev-02.scene.service\", entry_x = " +
+                std::to_string(entry_x) + ", entry_y = " + std::to_string(entry_y) + " }},");
         if (dynamic_scene()) configure_dynamic_scene(root_b_.path(), database);
         if (start_second_scene()) start_b();
     }
@@ -567,6 +545,293 @@ protected:
     std::optional<MeshProcess> scene_b_;
     std::uint16_t port_b_{0};
 };
+#ifdef REALMMESH_DEMO_NODE
+class BrowserSceneJourneyTest : public SceneTransferJourneyTest {
+protected:
+    std::pair<int, int> second_scene_entry() const override { return {0, 0}; }
+    void prepare_services(const std::string& database) override {
+        SceneTransferJourneyTest::prepare_services(database);
+        enable_realm_metrics();
+    }
+};
+TEST_F(BrowserSceneJourneyTest, BrowserSocketsObserveEachOthersConfirmedMoves) {
+    const auto script = std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) /
+                        "tests/scripts/browser-demo-journey.mjs";
+    const auto verify = std::to_string(ports_.login_verify);
+    const auto queue = std::to_string(ports_.queue);
+    const auto gateway = std::to_string(ports_.gateway);
+    const auto web = std::to_string(test_support::unused_loopback_ports(1).front());
+    const auto metrics = std::to_string(realm_metrics_port_);
+    const auto database_uri = player_data().uri();
+    const auto child = ::fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        ::setenv("REALMMESH_MONGODB_URI", database_uri.c_str(), 1);
+        ::setenv("REALMMESH_DEMO_REGISTER_DB", database_.c_str(), 1);
+        ::execl(REALMMESH_DEMO_NODE, REALMMESH_DEMO_NODE, script.c_str(),
+                REALMMESH_DEMO_BINARY, verify.c_str(), queue.c_str(),
+                gateway.c_str(), web.c_str(), metrics.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto roster = database.list_characters(second_account_id, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    const auto& beta = roster.characters.front();
+    ASSERT_EQ(beta.name, "SceneBeta");
+    const auto saved = database.scene_state({second_account_id, 1, beta.character_id});
+    ASSERT_TRUE(saved);
+    ASSERT_TRUE(saved->confirmed_location);
+    ASSERT_TRUE(saved->last_result);
+    EXPECT_EQ(saved->last_result->command.type, common::SceneCommandType::Move);
+    EXPECT_EQ(saved->last_result->location, *saved->confirmed_location);
+    EXPECT_EQ(saved->confirmed_location->shard_id, 1U);
+    EXPECT_EQ(saved->confirmed_location->x, 0);
+    EXPECT_GE(saved->confirmed_location->y, 1);
+    RecordProperty(
+        "database_verification",
+        "SceneBeta final move matches confirmed position in camp; y=" +
+            std::to_string(saved->confirmed_location->y));
+}
+#endif
+
+TEST_F(SceneTransferJourneyTest, ExpeditionLetterChecksBothNpcsAndReturnsOnePersistentReward) {
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_NE(player, nullptr);
+    const auto act = [&](bool deliver) { return player->expedition_letter(deliver, soon()); };
+    constexpr auto denied = common::edge_error_expedition_letter_unavailable;
+    EXPECT_EQ(act(false).error_code, denied);  // 已选角，尚未进入 Scene。
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    ASSERT_TRUE(scene_move(*player, 2, 10, 10).ok());
+    EXPECT_EQ(act(false).error_code, denied);
+
+    std::uint64_t seq = 3;
+    const auto visit_keeper = [&] {
+        ASSERT_TRUE(player->scene()->transfer_scene(seq++, 2, soon()).ok());
+        // 本夹具的遗迹入口在 (200,300)，远离绫星。按 Scene 允许的步幅走近。
+        EXPECT_EQ(act(true).error_code, denied);
+        ASSERT_TRUE(scene_move(*player, seq++, 100, 300).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 300).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 200).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 100).ok());
+        ASSERT_TRUE(scene_move(*player, seq++, 1, 2).ok());
+    };
+    visit_keeper();
+    EXPECT_EQ(act(true).error_code, denied);   // 已在 NPC 身边，但无信可交。
+    EXPECT_EQ(act(false).error_code, denied);  // 靠近另一个 NPC 不能领信。
+    ASSERT_TRUE(player->scene()->transfer_scene(seq++, 1, soon()).ok());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto accepted = act(false);
+        ASSERT_TRUE(accepted.ok()) << accepted.error_code;
+        EXPECT_EQ(accepted.value.expedition_letter_stage, 1U);
+    }
+    visit_keeper();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto delivered = act(true);
+        ASSERT_TRUE(delivered.ok()) << delivered.error_code;
+        EXPECT_EQ(delivered.value.expedition_letter_stage, 2U);
+        EXPECT_EQ(delivered.value.exp, 0U);
+        EXPECT_EQ(delivered.value.training_tokens, 0U);
+    }
+    player->close();
+    auto again = login();
+    ASSERT_NE(again, nullptr);
+    const auto selected_again = again->select_character(id, soon());
+    ASSERT_TRUE(selected_again.ok());
+    EXPECT_EQ(selected_again.value.character.expedition_letter_stage, 2U);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto saved = database.realm_character(journey_account_id, 1, id);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->expedition_letter_stage, 2U);
+    EXPECT_EQ(saved->exp, 0U);
+    EXPECT_EQ(saved->training_tokens, 0U);
+    const auto scene = database.scene_state({journey_account_id, 1, id});
+    ASSERT_TRUE(scene);
+    EXPECT_EQ(scene->confirmed_location, std::optional(common::SceneLocation{2, 1, 2}));
+    RecordProperty(
+        "database_verification",
+        "repeated delivery persisted stage 2 at keeper; exp=0; tokens=0");
+}
+
+TEST_F(SceneTransferJourneyTest, CampSupplyRequiresTrainerAndCommitsEachTargetOnce) {
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_NE(player, nullptr);
+    const auto redeem = [&](std::uint64_t target) { return player->redeem_camp_supply(target, soon()); };
+    constexpr auto denied = common::edge_error_camp_supply_unavailable;
+    ASSERT_TRUE(player->train(1, soon()).ok());
+    ASSERT_TRUE(player->train(2, soon()).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 尚未进入 Scene。
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    ASSERT_TRUE(scene_move(*player, 2, 2, 1).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 距教官 (4,2) 三格。
+    ASSERT_TRUE(scene_move(*player, 3, 2, 2).ok());
+    EXPECT_EQ(redeem(0).error_code, denied);
+    EXPECT_EQ(redeem(2).error_code, denied);  // 余额足够，也不能跳过目标数量 1。
+    ASSERT_TRUE(player->set_training_token_equipped(true, soon()).ok());
+    EXPECT_EQ(redeem(1).error_code, denied);  // 两枚中有一枚正在佩戴。
+    ASSERT_TRUE(player->train(3, soon()).ok());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto result = redeem(1);
+        ASSERT_TRUE(result.ok()) << result.error_code;
+        EXPECT_EQ(result.value.character_id, id);
+        EXPECT_EQ(result.value.supply_packs, 1U);
+        EXPECT_EQ(result.value.training_tokens, 1U);
+        EXPECT_TRUE(result.value.training_token_equipped);
+    }
+    const auto trained = player->train(4, soon());
+    ASSERT_TRUE(trained.ok());
+    EXPECT_EQ(trained.value.training_tokens, 2U);
+    ASSERT_TRUE(player->set_training_token_equipped(false, soon()).ok());
+    const auto second = redeem(2);
+    ASSERT_TRUE(second.ok());
+    EXPECT_EQ(second.value.training_tokens, 0U);
+    EXPECT_EQ(second.value.supply_packs, 2U);
+    EXPECT_EQ(redeem(1).error_code, denied);
+    ASSERT_TRUE(player->train(5, soon()).ok());
+    ASSERT_TRUE(player->train(6, soon()).ok());
+
+    ASSERT_TRUE(player->scene()->transfer_scene(4, 2, soon()).ok());
+    // 前往遗迹中与教官相同的坐标，不能跨分片兑换。
+    ASSERT_TRUE(scene_move(*player, 5, 100, 300).ok());
+    ASSERT_TRUE(scene_move(*player, 6, 4, 300).ok());
+    ASSERT_TRUE(scene_move(*player, 7, 4, 200).ok());
+    ASSERT_TRUE(scene_move(*player, 8, 4, 100).ok());
+    ASSERT_TRUE(scene_move(*player, 9, 4, 2).ok());
+    EXPECT_EQ(redeem(3).error_code, denied);
+    player->close();
+    auto again = login();
+    ASSERT_NE(again, nullptr);
+    const auto reselected = again->select_character(id, soon());
+    ASSERT_TRUE(reselected.ok());
+    EXPECT_EQ(reselected.value.character.supply_packs, 2U);
+    EXPECT_EQ(reselected.value.character.training_tokens, 2U);
+    EXPECT_FALSE(reselected.value.character.training_token_equipped);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto saved = database.realm_character(journey_account_id, 1, id);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->supply_packs, 2U);
+    EXPECT_EQ(saved->training_tokens, 2U);
+    EXPECT_FALSE(saved->training_token_equipped);
+    const auto scene = database.scene_state({journey_account_id, 1, id});
+    ASSERT_TRUE(scene);
+    EXPECT_EQ(scene->confirmed_location, std::optional(common::SceneLocation{2, 4, 2}));
+    RecordProperty(
+        "database_verification",
+        "retries and wrong-shard redemption left packs=2; tokens=2; unequipped");
+}
+
+TEST_F(SceneTransferJourneyTest, PartyReportsOnlyConfirmedPeerShardChanges) {
+    using Command = common::PartyCommand;
+    using State = common::PartyState;
+    std::uint64_t ca = 0, cb = 0;
+    auto a = selected(ca);
+    auto b = selected(cb, "scene-second", "second-secret");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(a->party(), nullptr);
+    ASSERT_NE(b->party(), nullptr);
+    ASSERT_TRUE(scene_enter(*a, 1).ok());
+    ASSERT_TRUE(a->train(1, soon()).ok());
+    ASSERT_TRUE(a->set_training_token_equipped(true, soon()).ok());
+    Command get;
+    get.set_action(Command::GET);
+    ASSERT_TRUE(a->party()->party_command(get, soon()).ok());
+    ASSERT_TRUE(b->party()->party_command(get, soon()).ok());
+
+    Command invite;
+    invite.set_action(Command::INVITE);
+    invite.set_target_character_id(cb);
+    const auto offer = a->party()->party_command(invite, soon());
+    ASSERT_TRUE(offer.ok());
+    EXPECT_EQ(offer.value.peer_accessory(), State::ACCESSORY_UNSPECIFIED);
+    const auto relation = offer.value.relation_id();
+    ASSERT_NE(relation, 0U);
+    const auto incoming = b->party()->poll_party(soon());
+    ASSERT_TRUE(incoming);
+    EXPECT_EQ(incoming->status(), State::INCOMING);
+    EXPECT_EQ(incoming->peer_shard_id(), 0U);
+    EXPECT_EQ(incoming->peer_accessory(), State::ACCESSORY_UNSPECIFIED);
+    Command accept;
+    accept.set_action(Command::ACCEPT);
+    accept.set_relation_id(relation);
+    const auto grouped = b->party()->party_command(accept, soon());
+    ASSERT_TRUE(grouped.ok());
+    EXPECT_EQ(grouped.value.peer_shard_id(), 1U);
+    EXPECT_EQ(grouped.value.peer_accessory(), State::TRAINING_TOKEN);
+    const auto expect_peer_shard = [&](std::uint64_t shard) {
+        const auto deadline = soon();
+        while (const auto update = a->party()->poll_party(deadline)) {
+            ASSERT_EQ(update->status(), State::GROUPED);
+            ASSERT_EQ(update->relation_id(), relation);
+            ASSERT_EQ(update->peer_character_id(), cb);
+            EXPECT_EQ(update->peer_accessory(), State::ACCESSORY_NONE);
+            if (update->peer_shard_id() == shard) return;
+            // 转场可先使原绑定失效，随后目的分片才会激活。
+            EXPECT_EQ(update->peer_shard_id(), 0U);
+        }
+        FAIL() << "missing peer shard " << shard;
+    };
+    expect_peer_shard(0);  // 队友已选角但未进入场景。
+    ASSERT_TRUE(scene_enter(*b, 1).ok());
+    expect_peer_shard(1);
+    ASSERT_TRUE(a->scene()->get_scene_state(soon()).ok());
+    ASSERT_TRUE(scene_move(*b, 2, 10, 0).ok());
+    const auto moved = event(*a->scene(), common::SceneEvent::KIND_MOVE, cb);
+    EXPECT_EQ(moved.member().location().x(), 10);
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
+
+    ASSERT_TRUE(b->scene()->transfer_scene(3, 2, soon()).ok());
+    expect_peer_shard(2);
+    ASSERT_TRUE(b->train(1, soon()).ok());
+    ASSERT_TRUE(b->set_training_token_equipped(true, soon()).ok());
+    const auto worn = a->party()->poll_party(soon());
+    ASSERT_TRUE(worn);
+    EXPECT_EQ(worn->relation_id(), relation);
+    EXPECT_EQ(worn->peer_character_id(), cb);
+    EXPECT_EQ(worn->peer_shard_id(), 2U);
+    EXPECT_EQ(worn->peer_accessory(), State::TRAINING_TOKEN);
+    common::MongoPlayerDataStore database(player_data().uri(), database_);
+    const auto check_peer = [&](std::uint64_t shard, bool equipped) {
+        const auto scene = database.scene_state({second_account_id, 1, cb});
+        ASSERT_TRUE(scene);
+        ASSERT_TRUE(scene->confirmed_location);
+        EXPECT_EQ(scene->confirmed_location->shard_id, shard);
+        const auto saved = database.realm_character(second_account_id, 1, cb);
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(saved->training_token_equipped, equipped);
+    };
+    check_peer(worn->peer_shard_id(), true);
+
+    ASSERT_TRUE(b->set_training_token_equipped(true, soon()).ok());
+    EXPECT_EQ(b->set_star_chart_rubbing_equipped(true, soon()).error_code,
+              common::edge_error_equipment_unavailable);
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
+    Command leave;
+    leave.set_action(Command::LEAVE);
+    leave.set_relation_id(relation);
+    ASSERT_TRUE(b->party()->party_command(leave, soon()).ok());
+    const auto solo = a->party()->poll_party(soon());
+    ASSERT_TRUE(solo);
+    EXPECT_EQ(solo->status(), State::SOLO);
+    EXPECT_EQ(solo->peer_shard_id(), 0U);
+    EXPECT_EQ(solo->peer_accessory(), State::ACCESSORY_UNSPECIFIED);
+    ASSERT_TRUE(b->set_training_token_equipped(false, soon()).ok());
+    ASSERT_TRUE(b->scene()->transfer_scene(4, 1, soon()).ok());
+    ASSERT_TRUE(a->heartbeat(soon()));
+    EXPECT_FALSE(a->party()->poll_party(client::Clock::now() + 100ms));
+    check_peer(1, false);
+    RecordProperty(
+        "database_verification",
+        "peer on shard 2 with token while grouped; back on shard 1 unequipped after leave");
+}
+
 TEST_F(
     SceneTransferJourneyTest, TwoInstancesTransferReplayLeaveAndDatabaseAgree) {
     std::uint64_t ca = 0, cb = 0;
@@ -576,10 +841,13 @@ TEST_F(
     ASSERT_NE(b, nullptr);
     ASSERT_TRUE(scene_enter(*a, 1).ok());
     ASSERT_TRUE(scene_enter(*b, 1).ok());
+    const auto source_join = event(*a->scene(), common::SceneEvent::KIND_JOIN, cb);
+    ASSERT_EQ(source_join.shard_id(), 1U);
     EXPECT_EQ(a->scene()->transfer_scene(2, 99, soon()).error_code, 3102);
     EXPECT_EQ(a->scene()->transfer_scene(2, 1, soon()).error_code, 3102);
     const auto moved = a->scene()->transfer_scene(2, 2, soon());
     ASSERT_TRUE(moved.ok()) << moved.error_code;
+    EXPECT_FALSE(moved.value.has_snapshot());
     EXPECT_EQ(moved.value.location().shard_id(), 2);
     EXPECT_EQ(moved.value.location().x(), 200);
     EXPECT_EQ(moved.value.location().y(), 300);
@@ -598,15 +866,30 @@ TEST_F(
     const auto source = b->scene()->get_scene_state(soon());
     ASSERT_TRUE(source.ok());
     ASSERT_EQ(source.value.snapshot().members_size(), 1);
-    ASSERT_TRUE(b->scene()->transfer_scene(2, 2, soon()).ok());
-    static_cast<void>(event(*a->scene(), common::SceneEvent::KIND_JOIN, cb));
-    ASSERT_TRUE(scene_move(*a, 3, 210, 300).ok());
+    const auto arrived = b->scene()->transfer_scene_with_state(2, 2, cb, soon());
+    ASSERT_TRUE(arrived.ok()) << arrived.error_code;
     EXPECT_EQ(
-        event(*b->scene(), common::SceneEvent::KIND_MOVE, ca)
-            .member()
-            .location()
-            .x(),
-        210);
+        arrived.value.phase(), ::realmmesh::protocol::scene::v1::PHASE_ACTIVE);
+    EXPECT_EQ(arrived.value.last_scene_seq(), 2U);
+    ASSERT_TRUE(arrived.value.has_snapshot());
+    const auto& snapshot = arrived.value.snapshot();
+    EXPECT_EQ(snapshot.shard_id(), 2U);
+    EXPECT_EQ(
+        snapshot.shard_incarnation(),
+        before_replay.value.snapshot().shard_incarnation());
+    const common::SceneLocation spawn{2, 200, 300};
+    const std::map<std::uint64_t, common::SceneLocation> expected{
+        {ca, spawn}, {cb, spawn}};
+    EXPECT_EQ(positions(arrived.value), expected);
+    const auto joined = event(*a->scene(), common::SceneEvent::KIND_JOIN, cb);
+    ASSERT_EQ(joined.shard_id(), snapshot.shard_id());
+    EXPECT_EQ(joined.event_seq(), snapshot.event_seq());
+    EXPECT_EQ(joined.shard_incarnation(), snapshot.shard_incarnation());
+    ASSERT_TRUE(scene_move(*a, 3, 210, 300).ok());
+    const auto movement = event(*b->scene(), common::SceneEvent::KIND_MOVE, ca);
+    EXPECT_EQ(movement.event_seq(), snapshot.event_seq() + 1);
+    EXPECT_EQ(movement.shard_incarnation(), snapshot.shard_incarnation());
+    EXPECT_EQ(movement.member().location().x(), 210);
     common::MongoPlayerDataStore database(player_data().uri(), database_);
     const auto old = database.scene_state({journey_account_id, 1, ca});
     ASSERT_TRUE(old);
@@ -675,7 +958,6 @@ TEST_F(
         "Scene SIGKILL and same-name restart retain target location; new incarnation/epoch; old binding rejected; other shard, heartbeat and training continue");
 }
 
-// 只在切换故障用例中替代 B 的 IO：生产 SceneShard + mTLS，暂停激活确认。
 class PausedActivationScene {
 public:
     explicit PausedActivationScene(std::uint16_t port) {
@@ -741,7 +1023,6 @@ TEST_F(
     ASSERT_NE(first, nullptr);
     ASSERT_TRUE(scene_enter(*first, 1).ok());
     common::MongoPlayerDataStore database(player_data().uri(), database_);
-    // 让 B 的准备成功、激活停住；数据库已经越过唯一切换点。
     scene_b_.reset();
     auto paused = std::make_unique<PausedActivationScene>(port_b_);
     auto transfer = std::async(std::launch::async, [&] {
@@ -2141,5 +2422,5 @@ TEST_F(
         "fault_matrix_verification",
         "SO_RCVBUF_before_TLS+no_reads+server_4KiB_output_rejection+server_revocation+relogin");
 }
-}  // namespace
-}  // namespace realm::game::realm
+}
+}

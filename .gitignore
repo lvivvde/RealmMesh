@@ -34,6 +34,7 @@ CMakeUserPresets.json
 *.pid
 .superpowers/
 /configs/logs/
+/deploy/friend/logs/
 /configs/data/
 
 # codebase-memory-mcp local artifact

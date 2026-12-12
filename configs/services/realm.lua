@@ -11,9 +11,7 @@ return {
         advertise_address = "127.0.0.1",
     },
     realm = {
-        -- 训练规则(#93):启动时加载,失败即启动失败;不热更。
         training_rule_file = "services/realm/training.lua",
-        -- 可选 Scene 玩法:提供独立服务 CA/身份后启用;缺少 Scene 不影响训练。
         scene = {
             enabled = false,
             dynamic = false,

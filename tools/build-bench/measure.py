@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""RealmMesh 构建测量工具。
-
-按场景驱动 CMake/CTest，经 launcher.cpp 记录每次真实编译与链接，每秒采样整机内存与测量进程树 RSS，
-结果写入 --out 目录；summarize 子命令按场景汇总中位数、极差与噪声带。用法见同目录 README.md。
-"""
-
 import argparse
 import collections
 import contextlib
@@ -26,8 +20,6 @@ EVENTS_ENV = 'REALMMESH_BUILD_BENCH_EVENTS'
 SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.cxx')
 NOISE_FLOOR = 0.05
 
-# 代表探针：主指标向文件末尾追加改变预处理 token、不改行为的声明（variant_bytes 的 token 变体），
-# 历史对照仍追加注释（comment 变体）；每个样本后恢复原始字节并构建回稳定状态（edit_plan）。
 PROBES = {
     'lua-cpp': 'framework/scripting/src/lua_runtime.cpp',
     'lua-hpp': 'framework/scripting/include/realmmesh/scripting/lua_runtime.hpp',
@@ -38,7 +30,6 @@ PROBES = {
 }
 SCENARIOS = ['fetch', 'cold-build', 'cold-entry', 'repro', 'hot-full', 'unit-entry', 'cpp-entry', 'fast-entry', 'fast-cpp-entry',
              'probes']
-# libsodium 是 ExternalProject：下载包放进其默认 DOWNLOAD_DIR 且 hash 相符时，构建跳过下载。
 SODIUM_CMAKE = 'third_party/sodium/CMakeLists.txt'
 SODIUM_DOWNLOAD_DIR = 'third_party/sodium/sodium_external-prefix/src'
 SODIUM_CACHE = 'sodium-download'
@@ -46,7 +37,6 @@ TIMELINE_MARKERS = ('Building ', 'Linking ', 'Performing ', 'Downloading', 'Test
 QUIC_ENABLED = 'realm_network: QUIC transport enabled'
 QUIC_DISABLED = 'realm_network: QUIC transport disabled'
 STATIC_LIBRARY = re.compile(r'Linking (?:C|CXX) static library')
-# 资产保留的阶段字段；名单（编译源码、链接产物）只在不超过 EXPORT_LIST_LIMIT 项时保留。
 EXPORT_FIELDS = ('name', 'warmup', 'wall_s', 'exit', 'loadavg_start', 'loadavg_end', 'compile_count',
                  'dependency_compile_count', 'project_compile_count', 'link_count', 'compile_wall_sum_s', 'link_wall_sum_s',
                  'max_compile_rss_kib', 'max_link_rss_kib', 'failed_tool_calls', 'memory', 'variant',
@@ -54,7 +44,6 @@ EXPORT_FIELDS = ('name', 'warmup', 'wall_s', 'exit', 'loadavg_start', 'loadavg_e
 EXPORT_LIST_LIMIT = 60
 
 
-# ---------------------------------------------------------------- 纯函数（test_measure.py 覆盖）
 
 def _resolve(path, cwd):
     candidate = Path(path)
@@ -64,11 +53,6 @@ def _resolve(path, cwd):
 
 
 def classify_event(event, source_root):
-    """给 launcher 事件补 kind/source/output/dependency。
-
-    依赖编译 = 源码位于 FetchContent 的 _deps 下或源码根之外（--deps-dir 复用的依赖源码）；
-    构建树里生成的源码（如 .pb.cc）算项目编译。
-    """
     argv = event['argv']
     cwd = event.get('cwd') or None
     out = dict(event)
@@ -97,7 +81,6 @@ def classify_event(event, source_root):
 
 
 def sample_stats(values):
-    """中位数、最小–最大值与噪声带 max(极差÷中位数, 5%)；单样本没有噪声带。"""
     ordered = sorted(float(v) for v in values)
     median = statistics.median(ordered)
     noise = None
@@ -109,26 +92,14 @@ def sample_stats(values):
 
 
 def stage_group(name):
-    """去掉末尾样本序号：probe-lua-hpp-2 → probe-lua-hpp。"""
     return re.sub(r'-\d+$', '', name)
 
 
 def delay_to_next_second(now):
-    """距下一个整秒再留 50 ms 的等待时长。
-
-    GNU Make 3.81（macOS /usr/bin/make）按整秒比较 mtime：与上次构建产物同一秒内写入的改动
-    不会触发重编译。改写源码前等到 now 之后的整秒，保证改动的秒数严格晚于已有产物。
-    """
     return int(now) + 1.05 - now
 
 
 def variant_bytes(original, relative, label, index, kind):
-    """探针第 index 次的改写内容。
-
-    comment：末尾追加注释，供历史对照（预处理后不变）。
-    token：末尾追加改变预处理 token、不改行为的声明——C++ 为全局 inline constexpr 变量
-    （外部链接，不触发未使用告警），proto 为空 message；不同 index 内容不同。
-    """
     if kind == 'comment':
         return original + f'\n// build-bench {label} content-change sample {index}\n'.encode()
     if kind != 'token':
@@ -145,19 +116,10 @@ EditSample = collections.namedtuple('EditSample', 'name index warmup kind reset'
 
 
 def sample_indexes(count, warmup, start=1):
-    """(阶段后缀, 变体序号, 是否预热)；预热序号 0，正式样本 start..start+count-1。
-
-    start 让配对测量分多次调用、交替跑前后两侧时，各侧样本序号连续不重名。
-    """
     return ([('warmup', 0, True)] if warmup else []) + [(str(i), i, False) for i in range(start, start + count)]
 
 
 def edit_plan(prefix, samples, comment_samples, start=1, warmup=True):
-    """编辑场景的样本顺序：token 变体预热 1 次（warmup）+ samples 次，再注释变体 comment_samples 次。
-
-    每个样本都由原始字节派生；测完写回原始字节并构建回稳定状态（reset 阶段，自成一组），
-    下一个样本总是相对原始状态改动——注释变体因此预处理后与原始相同。
-    """
     plan = [EditSample(f'{prefix}-{suffix}', index, is_warmup, 'token', f'{prefix}-reset-{suffix}')
             for suffix, index, is_warmup in sample_indexes(samples, warmup, start)]
     plan += [EditSample(f'{prefix}-comment-{i}', i, False, 'comment', f'{prefix}-comment-reset-{i}')
@@ -167,7 +129,6 @@ def edit_plan(prefix, samples, comment_samples, start=1, warmup=True):
 
 @contextlib.contextmanager
 def edited(path, write):
-    """各样本由原始字节派生；退出（含异常）时恢复，已复位则保留构建消费过的 mtime。"""
     original = path.read_bytes()
     try:
         yield original
@@ -177,12 +138,10 @@ def edited(path, write):
 
 
 def exit_on_sigterm():
-    """SIGTERM 转为 SystemExit(143)，让 edited() 恢复源码、environment.json 照常写出。"""
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
 
 
 def parse_ps(text):
-    """`ps -A -o pid=,ppid=,rss=` 输出 → [(pid, ppid, rss_kib)]。"""
     rows = []
     for line in text.splitlines():
         parts = line.split()
@@ -192,7 +151,6 @@ def parse_ps(text):
 
 
 def tree_rss_kib(rows, root):
-    """root 及其全部后代进程的 RSS 合计（KiB）。"""
     children, rss = {}, {}
     for pid, ppid, kib in rows:
         children.setdefault(ppid, []).append(pid)
@@ -208,14 +166,12 @@ def tree_rss_kib(rows, root):
 
 
 def effective_available_mib(mem_available_mib, cgroup_max_bytes, cgroup_current_bytes):
-    """Linux 实际可用内存：宿主 MemAvailable 与 cgroup 限额余量取小。"""
     if cgroup_max_bytes is None:
         return mem_available_mib
     return min(mem_available_mib, (cgroup_max_bytes - (cgroup_current_bytes or 0)) / 1048576)
 
 
 def parse_external_url(text):
-    """ExternalProject 的 URL 与 SHA256（小写）。"""
     url = re.search(r'^\s*URL\s+(\S+)\s*$', text, re.M)
     digest = re.search(r'^\s*URL_HASH\s+SHA256=([0-9A-Fa-f]+)\s*$', text, re.M)
     if not url or not digest:
@@ -224,9 +180,6 @@ def parse_external_url(text):
 
 
 def preset_binary_dir(source, preset):
-    """预设的 binaryDir，按源码副本自己的 CMakePresets.json / CMakeUserPresets.json 解析（与 CMake 相同：沿
-    inherits 深度优先取第一个 binaryDir），只展开 ${sourceDir} 与 ${presetName}。不能由预设名推导：dev 是
-    build/dev-ninja（#123）。git archive 出来的副本还没有配置期登记（#122），所以不读 build/.build-dirs。"""
     presets = {}
     for name in ('CMakePresets.json', 'CMakeUserPresets.json'):
         path = source / name
@@ -286,7 +239,6 @@ BUILD_JOBS = re.compile(r'^build jobs: (\d+) \(', re.M)
 
 
 def parse_fast_log(text):
-    """test-fast.sh 自报的分段耗时（未到达的阶段为 None）与编译并行度；不是 test-fast 的日志返回 {}。"""
     result = {}
     times = FAST_TIMES.findall(text)
     if times:
@@ -303,7 +255,6 @@ def parse_fast_log(text):
 
 
 def anonymize(value, roots):
-    """把字符串里的本机测量根目录替换为 <bench>（递归处理 dict/list）。"""
     if isinstance(value, dict):
         return {k: anonymize(v, roots) for k, v in value.items()}
     if isinstance(value, list):
@@ -315,7 +266,6 @@ def anonymize(value, roots):
 
 
 def export_sample(row, log_text):
-    """stages.json 一行 → 可提交的样本：去掉命令与逐调用事件，补日志里的 CTest 结果与静态库归档次数。"""
     item = {k: row[k] for k in EXPORT_FIELDS if k in row}
     item['steps'] = [{'label': s['label'], 'wall_s': s['wall_s'], 'exit': s['exit']} for s in row.get('steps', [])]
     item['static_library_count'] = len(STATIC_LIBRARY.findall(log_text))
@@ -328,7 +278,6 @@ def export_sample(row, log_text):
 
 
 def summarize(rows):
-    """按场景分组统计；预热样本不计入。总墙钟取每次整体实测，各步另列，不相加。"""
     groups = {}
     for row in rows:
         if not row.get('warmup'):
@@ -361,7 +310,6 @@ def summarize(rows):
                 for label in labels]
         fast = [r['fast_times'] for r in members if r.get('fast_times')]
         if fast:
-            # test-fast.sh 自报的分段；某阶段未到达（失败提前结束）的样本不计入该段。
             entry['fast_steps'] = []
             for key in ('configure_s', 'build_s', 'test_s'):
                 values = [f[key] for f in fast if f.get(key) is not None]
@@ -432,7 +380,6 @@ def render_markdown(summary):
     return '\n'.join(lines) + '\n'
 
 
-# ---------------------------------------------------------------- 内存采样
 
 def _darwin_memory():
     text = subprocess.run(['vm_stat'], capture_output=True, text=True).stdout
@@ -448,7 +395,6 @@ def _darwin_memory():
 
 
 def linux_cgroup_limit():
-    """本进程 cgroup v2 祖先链中最紧的 memory.max：(目录, 字节)；无限额返回 (None, None)。"""
     try:
         line = next(l for l in Path('/proc/self/cgroup').read_text().splitlines() if l.startswith('0::'))
     except (OSError, StopIteration):
@@ -503,8 +449,6 @@ def read_tree_rss_mib(root):
 
 
 class MemorySampler(threading.Thread):
-    """每秒采样测量进程树 RSS 合计、整机可用内存（Linux 计入 cgroup 限额）、swap、
-    macOS 内存压力等级（1 正常/2 警告/4 严重）与 Linux OOM 计数。"""
 
     def __init__(self, path, cgroup, tree_root=None):
         super().__init__(daemon=True)
@@ -555,7 +499,6 @@ class MemorySampler(threading.Thread):
         }
 
 
-# ---------------------------------------------------------------- 场景驱动
 
 class Bench:
     def __init__(self, args):
@@ -574,7 +517,6 @@ class Bench:
                      'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER']:
             self.env.pop(name, None)
         for name in list(self.env):
-            # 测试夹具只用隔离 mongod；不把共享库连接信息带进测量进程。
             if 'MONGODB' in name and ('URI' in name or 'PASSWORD' in name):
                 self.env.pop(name, None)
         self.env['LC_ALL'] = 'C'
@@ -584,7 +526,6 @@ class Bench:
         self.cgroup = linux_cgroup_limit() if sys.platform.startswith('linux') else (None, None)
         self.sodium_url, self.sodium_sha256 = parse_external_url((self.source / SODIUM_CMAKE).read_text())
 
-    # 命令 --------------------------------------------------------------
 
     def deps_overrides(self):
         if not self.deps_dir.is_dir():
@@ -593,8 +534,6 @@ class Bench:
                 for p in sorted(self.deps_dir.iterdir()) if p.is_dir() and p.name.endswith('-src')]
 
     def configure_cmd(self, reuse_deps=True):
-        # Observe outside the cache launcher: compile_count counts requested
-        # native compilations, not cache misses. ccache counters distinguish them.
         observer = self.out / 'compile-observer.cmake'
         quoted = self.launcher.replace('\\', '\\\\').replace('"', '\\"')
         observer.write_text('set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "\\"' + quoted + '\\"")\n')
@@ -605,23 +544,19 @@ class Bench:
                 + (self.deps_overrides() if reuse_deps else []) + self.args.cmake_arg)
 
     def build_cmd(self):
-        # 缺省串行要显式 --parallel 1：Ninja 不传时按核数并行（Make 不传即串行，R0 的条件）。
         return ['cmake', '--build', '--preset', self.args.preset, '--parallel', str(self.args.jobs or 1)]
 
     def ctest_cmd(self, *extra):
         return ['ctest', '--preset', self.args.preset] + list(extra)
 
     def fast_cmd(self):
-        """P2b（#125）的快速入口：并行度缺省由脚本按 CPU/内存预算决定，--jobs 显式覆盖。"""
         return ['scripts/test-fast.sh', '--preset', self.args.preset] + (['--jobs', str(self.args.jobs)] if self.args.jobs else [])
 
-    # 阶段 --------------------------------------------------------------
 
     def save(self):
         self.stages_path.write_text(json.dumps(self.rows, indent=2, ensure_ascii=False))
 
     def run(self, name, steps, warmup=False, extra=None):
-        """steps 为 [(步骤名, argv)]，依次执行、遇失败即停。总墙钟整体实测，各步另记。"""
         name = self.args.name_prefix + name
         events = self.out / (name + '-events')
         if events.exists() and any(events.iterdir()):
@@ -699,7 +634,6 @@ class Bench:
 
     @staticmethod
     def require(row, *labels):
-        """labels 中的步骤失败即中止；测试步骤失败只记录，由 summarize 报出。"""
         for step in row['steps']:
             if step['label'] in labels and step['exit']:
                 raise SystemExit(f"{row['name']}: {step['label']} failed with exit {step['exit']}")
@@ -707,8 +641,6 @@ class Bench:
     def cache_stats(self):
         if self.args.cache_mode == 'OFF':
             return {}
-        # The managed launcher overrides personal CCACHE_DIR/PATH. Use the
-        # effective CMake cache, not the caller's independent ccache defaults.
         settings = {}
         cache_file = self.build_dir / 'CMakeCache.txt'
         if cache_file.exists():
@@ -716,8 +648,6 @@ class Bench:
                 match = re.match(r'(REALMMESH_CCACHE_(?:DIR|EXECUTABLE|RESOLVED_EXECUTABLE)):[^=]*=(.*)', line)
                 if match:
                     settings[match[1]] = match[2]
-        # Before initial configure there may be no cache yet. Explicit command
-        # arguments are authoritative over both presets and previous cache data.
         for arg in self.args.cmake_arg:
             match = re.match(r'-D(REALMMESH_CCACHE_(?:DIR|EXECUTABLE|RESOLVED_EXECUTABLE))(?::[^=]*)?=(.*)', arg)
             if match:
@@ -747,7 +677,6 @@ class Bench:
             shutil.rmtree(self.build_dir)
 
     def generated_version_headers(self):
-        """构建树里生成的版本头（依赖源码目录除外）的 sha256 与 mtime。"""
         fingerprints = {}
         if not self.build_dir.exists():
             return fingerprints
@@ -762,12 +691,10 @@ class Bench:
 
     @staticmethod
     def write_source(path, content):
-        """改写被测源码前等到下一个整秒，见 delay_to_next_second。"""
         time.sleep(delay_to_next_second(time.time()))
         path.write_bytes(content)
 
     def apply_variant(self, relative, original, label, index, kind):
-        """由原始字节派生并写入探针变体；返回记录用的原/变体 hash。"""
         content = variant_bytes(original, relative, label, index, kind)
         self.write_source(self.source / relative, content)
         return {'variant': {
@@ -776,7 +703,6 @@ class Bench:
             'variant_sha256': hashlib.sha256(content).hexdigest()}}
 
     def run_edits(self, relative, label, plan, steps):
-        """按 edit_plan 逐个样本：写入变体 → 计时 → 写回原始字节 → 同样的步骤构建回稳定状态。"""
         with edited(self.source / relative, self.write_source) as original:
             for sample in plan:
                 extra = self.apply_variant(relative, original, label, sample.index, sample.kind)
@@ -787,23 +713,17 @@ class Bench:
                     raise SystemExit(f'{sample.name}: exit {row["exit"]}, reset exit {reset["exit"]}')
 
     def short_samples(self):
-        """短场景本次调用的 (阶段后缀, 变体序号, 是否预热)，按 --samples、--sample-start、--no-warmup。"""
         return sample_indexes(self.args.samples, not self.args.no_warmup, self.args.sample_start)
 
     def short_edit_plan(self, prefix):
         return edit_plan(prefix, self.args.samples, 0, self.args.sample_start, not self.args.no_warmup)
 
     def fast_setup(self, scenario):
-        """快速入口只跑 cmake --preset：先以标准配置（launcher、复用依赖）写好缓存，不计时（预热组）。
-        阶段名取本次调用第一个样本的后缀，分次交替调用时不重名。"""
         row = self.run(f'{scenario}-setup-{self.short_samples()[0][0]}', [('configure', self.configure_cmd())], warmup=True)
         self.require(row, 'configure')
 
-    # 场景 --------------------------------------------------------------
 
     def scenario_fetch(self):
-        """首次获取（独立场景，不并入已备源码冷构建）：新目录 FetchContent 全新获取并配置，
-        保存依赖源码到 --deps-dir；再下载 libsodium 包并核对 SHA256，供冷入口预置。"""
         self.fresh_build_dir()
         row = self.run('fetch-configure', [('configure', self.configure_cmd(reuse_deps=False))])
         self.require(row, 'configure')
@@ -824,18 +744,12 @@ class Bench:
         return self.deps_dir / SODIUM_CACHE / self.sodium_url.rsplit('/', 1)[-1]
 
     def prepare_step(self):
-        """把已核对的 libsodium 包放进 ExternalProject 下载目录，构建时 hash 相符即跳过下载。"""
         tarball = self.sodium_tarball()
         if not self.deps_overrides() or not tarball.is_file():
             raise SystemExit(f'no prepared sources in {self.deps_dir}; run the fetch scenario first or pass --deps-dir')
         return ('prepare', ['cmake', '-E', 'copy', str(tarball), str(self.build_dir / SODIUM_DOWNLOAD_DIR / tarball.name)])
 
     def scenario_cold_build(self):
-        """Prepared sources, all products removed, including uncached sodium.
-
-        Identical paths/inputs for OFF, empty and compatible cache; no network
-        or retained external objects can inflate the measured cache benefit.
-        """
         for i in range(self.args.sample_start, self.args.sample_start + self.args.long_samples):
             self.fresh_build_dir()
             row = self.run(f'cold-build-{i}', [self.prepare_step(), ('configure', self.configure_cmd()),
@@ -843,8 +757,6 @@ class Bench:
             self.require(row, 'prepare', 'configure', 'build')
 
     def scenario_cold_entry(self):
-        """完整冷入口：产物为空、来源已备齐（含 libsodium 包）、无编译缓存：来源准备 + 配置 + 全量构建 + 完整 CTest。
-        build 步即“已备齐固定源码的全量构建”。最后一次的构建目录留给 repro。"""
         for i in range(1, self.args.long_samples + 1):
             self.fresh_build_dir()
             row = self.run(f'cold-entry-{i}', [self.prepare_step(), ('configure', self.configure_cmd()),
@@ -852,7 +764,6 @@ class Bench:
             self.require(row, 'prepare', 'configure', 'build')
 
     def scenario_repro(self):
-        """冷构建后同目录连续配置并构建 3 轮以上：首次重新配置单独报告，之后编译应为 0、生成版本头不变。"""
         before = self.generated_version_headers()
         for i in range(1, max(3, self.args.long_samples) + 1):
             for name, label, command in ((f'repro-configure-{i}', 'configure', self.configure_cmd()),
@@ -866,27 +777,21 @@ class Bench:
                 before = after
 
     def scenario_hot_full(self):
-        """热完整验证：标准配置 + 稳定无操作 ALL 构建 + 完整 CTest（串行）。"""
         for i in range(1, self.args.long_samples + 1):
             self.run(f'hot-full-{i}', [('configure', self.configure_cmd()), ('build', self.build_cmd()),
                                        ('test', self.ctest_cmd())])
 
     def scenario_unit_entry(self):
-        """默认 Unit、无改动：标准配置 + ALL 构建 + 全部 Unit（串行），整体计时。"""
         for suffix, _, warmup in self.short_samples():
             self.run(f'unit-entry-{suffix}', [('configure', self.configure_cmd()), ('build', self.build_cmd()),
                                               ('test', self.ctest_cmd('-L', 'unit'))], warmup=warmup)
 
     def scenario_cpp_entry(self):
-        """默认 Unit、代表 .cpp 真实改动：token 变体改 lua_runtime.cpp 后配置 + ALL 构建 + 全部 Unit；
-        每个样本后恢复原始字节，以同样的入口回到稳定状态（cpp-entry-reset-N）。"""
         self.run_edits(PROBES['lua-cpp'], 'cpp-entry', self.short_edit_plan('cpp-entry'),
                        lambda: [('configure', self.configure_cmd()), ('build', self.build_cmd()),
                                 ('test', self.ctest_cmd('-L', 'unit'))])
 
     def scenario_fast_entry(self):
-        """快速入口、无改动（P2b）：scripts/test-fast.sh 一步（配置 + Unit 聚合目标 + Unit 4 路），整体计时；
-        脚本自报的分段耗时记在 fast_times。与 unit-entry 配对时在各自的源码副本里交替跑。"""
         if not self.short_samples():
             return
         self.fast_setup('fast-entry')
@@ -894,7 +799,6 @@ class Bench:
             self.run(f'fast-entry-{suffix}', [('test-fast', self.fast_cmd())], warmup=warmup)
 
     def scenario_fast_cpp_entry(self):
-        """快速入口、代表 .cpp 真实改动（P2b）：同 cpp-entry 的 token 变体与 reset，入口换成 test-fast.sh。"""
         if not self.short_samples():
             return
         self.fast_setup('fast-cpp-entry')
@@ -902,15 +806,11 @@ class Bench:
                        lambda: [('test-fast', self.fast_cmd())])
 
     def scenario_probes(self):
-        """每个探针：token 变体预热 1 次 + --samples 次（主指标），注释变体 --comment-samples 次（历史对照）；
-        每个样本后恢复原始字节并构建回稳定状态（probe-<探针>-reset-N）。只计 build。
-        --sample-start、--no-warmup 同其他短场景，供前后版本交替配对（P3a #126 起）。"""
         for label in self.args.probe or list(PROBES):
             plan = edit_plan(f'probe-{label}', self.args.samples, self.args.comment_samples,
                              self.args.sample_start, not self.args.no_warmup)
             self.run_edits(PROBES[label], label, plan, lambda: [('build', self.build_cmd())])
 
-    # 环境 --------------------------------------------------------------
 
     def environment(self, scenarios):
         def first_line(command):
@@ -991,7 +891,6 @@ def cmd_summarize(args):
     out = Path(args.out)
     rows = json.loads((out / 'stages.json').read_text())
     for row in rows:
-        # 按原始日志重新解析 CTest 结果，修正旧版解析器写入的行。
         log = out / row.get('log', '')
         if row.get('log') and log.is_file():
             row.update(parse_ctest_log(log.read_text(errors='replace')))
@@ -1003,7 +902,6 @@ def cmd_summarize(args):
 
 
 def cmd_export(args):
-    """把一个 --out 目录压缩成可提交的样本资产：逐次样本、environment.json、summary.json，本机路径换成 <bench>。"""
     out = Path(args.out)
     rows = json.loads((out / 'stages.json').read_text())
     samples = []
@@ -1024,7 +922,11 @@ def cmd_export(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description="""RealmMesh 构建测量工具。
+
+按场景驱动 CMake/CTest，经 launcher.cpp 记录每次真实编译与链接，每秒采样整机内存与测量进程树 RSS，
+结果写入 --out 目录；summarize 子命令按场景汇总中位数、极差与噪声带。用法见同目录 README.md。
+""", formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     run_parser = sub.add_parser('run', help='按场景测量')
     run_parser.add_argument('--source', required=True, help='被测源码树（建议是独立副本，探针会临时改写其中文件）')

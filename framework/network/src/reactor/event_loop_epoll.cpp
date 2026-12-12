@@ -41,7 +41,7 @@ void control_epoll(
     }
 }
 
-}  // namespace
+}
 
 EpollEventLoop::EpollEventLoop() : descriptor_(::epoll_create1(EPOLL_CLOEXEC)) {
     if (descriptor_ < 0) {
@@ -125,4 +125,4 @@ void EpollEventLoop::close() noexcept {
     }
 }
 
-}  // namespace realm::network
+}

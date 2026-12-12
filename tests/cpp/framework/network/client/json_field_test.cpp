@@ -19,7 +19,6 @@ TEST(ExtractJsonStringFieldTest, ReadsIdentityTokenFromVerifyResponse) {
 }
 
 TEST(ExtractJsonStringFieldTest, ReadsAdmissionGrantFromNestedAdmitObject) {
-    // 放行响应:admit_grant 嵌套拼接(服务端 JsonCodec 只编扁平对象)。
     const std::string_view body =
         R"({"admit_grant":{"admission_grant":"grant-token","number":7,)"
         R"("expires_in":60},"status":"admitted","position":0,)"
@@ -50,5 +49,5 @@ TEST(ExtractJsonIntFieldTest, ReadsNumbersFromTicketsResponse) {
     EXPECT_EQ(extract_json_int_field("{}", "number"), std::nullopt);
 }
 
-}  // namespace
-}  // namespace realm::network::client
+}
+}

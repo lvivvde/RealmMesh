@@ -147,18 +147,22 @@ set_tests_properties(Cleanup PROPERTIES FIXTURES_CLEANUP mongo TIMEOUT 5)
                 'bash', str(ARGS.source)], text=True).strip()
             server_wrapper = root / 'mongod.py'
             server_wrapper.write_text('#!/usr/bin/env python3\nimport json,os,sys\nfrom pathlib import Path\n'
-                + f'Path({str(server_record)!r}).write_text(json.dumps({{"pid":os.getpid(),"port":int(sys.argv[sys.argv.index("--port")+1])}}))\n'
+                + f'record = Path({str(server_record)!r})\n'
+                + 'pending = record.with_suffix(".pending")\n'
+                + 'pending.write_text(json.dumps({"pid": os.getpid(), "port": int(sys.argv[sys.argv.index("--port") + 1])}))\n'
+                + 'pending.replace(record)\n'
                 + f'os.execv({real!r},[{real!r},*sys.argv[1:]])\n')
             server_wrapper.chmod(0o755)
-            # A real initializer pointed at a bound, non-listening endpoint stays
-            # in its real port wait until its deadline; no stub replaces it.
             unavailable = socket.socket()
             unavailable.bind(('127.0.0.1', 0))
             unavailable_member = '127.0.0.1:' + str(unavailable.getsockname()[1])
             initializer_wrapper = root / 'initializer.py'
             initializer_wrapper.write_text('#!/usr/bin/env python3\nimport os,signal,sys\nfrom pathlib import Path\n'
-                + f'Path({str(initializer_record)!r}).write_text(str(os.getpid()))\n'
                 + 'signal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
+                + f'record = Path({str(initializer_record)!r})\n'
+                + 'pending = record.with_suffix(".pending")\n'
+                + 'pending.write_text(str(os.getpid()))\n'
+                + 'pending.replace(record)\n'
                 + f'os.execv({str(ARGS.initializer)!r},[{str(ARGS.initializer)!r},{unavailable_member!r},"30000"])\n')
             initializer_wrapper.chmod(0o755)
             env = os.environ.copy()
@@ -192,7 +196,6 @@ set_tests_properties(Cleanup PROPERTIES FIXTURES_CLEANUP mongo TIMEOUT 5)
                 unavailable.close()
                 if process.poll() is None:
                     process.kill(); process.wait()
-                # A red test must reclaim only the real processes it started.
                 for pid in (initializer_pid, server_pid):
                     if pid is None: continue
                     try:

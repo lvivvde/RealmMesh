@@ -20,7 +20,6 @@ public:
         return !closed_;
     }
     void close() noexcept override { closed_ = true; }
-    // 压测止于入场受理,不跑 Realm 业务。
     [[nodiscard]] client::RealmReply<client::RealmRoster> list_characters(
         client::TimePoint) override {
         return {};
@@ -35,6 +34,22 @@ public:
     }
     [[nodiscard]] client::RealmReply<client::RealmTraining> train(
         std::uint64_t, client::TimePoint) override {
+        return {};
+    }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> expedition_letter(
+        bool, client::TimePoint) override {
+        return {};
+    }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> redeem_camp_supply(
+        std::uint64_t, client::TimePoint) override {
+        return {};
+    }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> set_training_token_equipped(
+        bool, client::TimePoint) override {
+        return {};
+    }
+    [[nodiscard]] client::RealmReply<client::RealmCharacterView> set_star_chart_rubbing_equipped(
+        bool, client::TimePoint) override {
         return {};
     }
 
@@ -360,5 +375,5 @@ TEST(LoginChainMetricsTest, PreservesGatewayDialAttachBucketing) {
     }
 }
 
-}  // namespace
-}  // namespace realm::loadgen
+}
+}

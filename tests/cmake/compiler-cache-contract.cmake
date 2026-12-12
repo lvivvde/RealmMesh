@@ -1,5 +1,3 @@
-# Configuration branches work without ccache; real native behavior is gated by
-# the same tool availability as AUTO, and always present in both CI jobs.
 find_program(REALMMESH_TEST_PYTHON NAMES python3 REQUIRED)
 
 add_test(NAME CompilerCacheCISummaryTest

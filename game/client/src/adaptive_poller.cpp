@@ -19,7 +19,7 @@ namespace {
     return value;
 }
 
-}  // namespace
+}
 
 JitterSource make_random_jitter_source() {
     return [] {
@@ -62,7 +62,6 @@ std::chrono::milliseconds AdaptivePoller::next_interval(
     if (consecutive_failures_ >= config_.backoff_after_failures) {
         const auto doublings =
             consecutive_failures_ - config_.backoff_after_failures + 1U;
-        // 逐次翻倍(不左移越界:超过封顶即停)。
         for (std::uint32_t step = 0; step < doublings; ++step) {
             if (base >= config_.backoff_cap) {
                 break;
@@ -70,7 +69,6 @@ std::chrono::milliseconds AdaptivePoller::next_interval(
             base = std::min(base * 2, config_.backoff_cap);
         }
     }
-    // 抖动后再封顶:封顶是硬上限,抖动不能把它顶破。
     return clamp_interval(
         apply_jitter(base), config_.min_interval, config_.backoff_cap);
 }
@@ -93,4 +91,4 @@ std::optional<std::chrono::seconds> AdaptivePoller::estimate_eta(
     return std::chrono::seconds{std::max<std::int64_t>(seconds, 0)};
 }
 
-}  // namespace realm::game::client
+}

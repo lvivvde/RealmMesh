@@ -86,4 +86,4 @@ private:
     FrameObserver observer_;
 };
 
-}  // namespace realm::scheduler
+}

@@ -21,11 +21,6 @@ add_library(realm_network
     src/tls/tls_tcp_transport.cpp
 )
 
-# The QUIC transport is built only where MsQuic was found (Linux always, macOS
-# with Homebrew libmsquic; ADR-0012).
-# Elsewhere the Transport Factory serves the TLS/TCP fallback only. CMake
-# supplies both the capability value and the QUIC construction seam, so the
-# transport layer itself carries no preprocessor branch (ADR-0001).
 if(REALM_MESH_MSQUIC_FOUND)
     target_sources(realm_network PRIVATE
         src/quic/quic_transport.cpp
@@ -45,10 +40,6 @@ else()
     message(STATUS "realm_network: QUIC transport disabled (no MsQuic, TLS/TCP only; ADR-0002, ADR-0012)")
 endif()
 
-# Platform Event Loop backend (ADR-0001): exactly one backend implementation is
-# compiled in, and the TCP layer's POSIX differences live in a per-platform TU.
-# REALMMESH_NET_BACKEND selects it; `auto` follows the platform, an explicit
-# value must match it, and iocp is recognised but unimplemented (ADR-0002).
 set(REALMMESH_NET_BACKEND "auto" CACHE STRING
     "Event Loop backend: auto | epoll | kqueue | iocp (see ADR-0002)")
 set_property(CACHE REALMMESH_NET_BACKEND PROPERTY STRINGS auto epoll kqueue iocp)
@@ -81,8 +72,6 @@ target_compile_definitions(realm_network PRIVATE
     REALM_NETWORK_EVENT_LOOP_BACKEND_${REALM_NETWORK_EVENT_LOOP_BACKEND_UPPER}
 )
 
-# OpenSSL::SSL/OpenSSL::Crypto come from realmmesh_find_openssl() in the
-# top-level CMakeLists.txt.
 
 add_library(RealmMesh::Network ALIAS realm_network)
 
@@ -92,10 +81,6 @@ target_include_directories(realm_network
         $<INSTALL_INTERFACE:include>
 )
 
-# Debian-style OpenSSL development sysroots keep generated configuration
-# headers in an architecture-specific include directory. FindOpenSSL exposes
-# only the common include root, so propagate the companion directory when it
-# exists as well.
 if(CMAKE_LIBRARY_ARCHITECTURE AND
    EXISTS "${OPENSSL_INCLUDE_DIR}/${CMAKE_LIBRARY_ARCHITECTURE}/openssl/opensslconf.h")
     target_include_directories(realm_network SYSTEM PUBLIC

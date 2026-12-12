@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
 
-# 用途：在 macOS 上复现完整 Login Chain 的 TLS/TCP 验收矩阵，并生成报告。
-# 用法：./scripts/run-macos-login-acceptance.sh [--preset NAME]（默认 dev）[--jobs N]
-# 可选：REALMMESH_ACCEPTANCE_REPEATS=5 ./scripts/run-macos-login-acceptance.sh
-# 构建目录取所选预设在配置期记录的真实 binaryDir(#122),报告写到其 acceptance/。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
-# shellcheck source=lib/build-jobs.sh
 source "${project_root}/scripts/lib/build-jobs.sh"
 repeat_count="${REALMMESH_ACCEPTANCE_REPEATS:-3}"
 preset="${realmmesh_default_preset}"
@@ -50,7 +43,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 realmmesh_require_preset_name "${preset}" || exit 2
-# 编译并行度(#125):--jobs > CMAKE_BUILD_PARALLEL_LEVEL > CPU/内存预算。
 realmmesh_resolve_build_jobs "${jobs}" || exit 2
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -73,8 +65,6 @@ fi
 ctest_bin="$(dirname "${cmake_bin}")/ctest"
 
 cd "${project_root}"
-# 配置先于报告目录:报告写在所选预设的构建目录里,配置之前还不知道它在哪。
-# 配置输出先落到临时文件,确定报告目录后再并入原始日志。
 configure_log="$(mktemp)"
 trap 'rm -f -- "${configure_log}"' EXIT
 echo "## Configure" | tee -a "${configure_log}"
@@ -83,7 +73,6 @@ set +e
 configure_status="${PIPESTATUS[0]}"
 set -e
 if [[ "${configure_status}" -ne 0 ]]; then
-    # 报告目录尚未确定:保留配置输出供排查。
     trap - EXIT
     echo "Configure failed; its output is kept at ${configure_log}." >&2
     exit "${configure_status}"
@@ -158,8 +147,6 @@ echo "${realmmesh_build_jobs_report}" | tee -a "${log_path}"
 run_logged "Build" "${cmake_bin}" --build --preset "${preset}" \
     --parallel "${realmmesh_build_jobs}"
 
-# 装了 libmsquic 的 Mac 会编入 QUIC(ADR-0012),Gateway 随之多起一个 QUIC
-# 监听;客户端仍只拨 TLS/TCP,报告记下监听状态以便对照。
 gateway_quic_listener="not compiled in"
 if grep -q 'realm_network: QUIC transport enabled' "${log_path}"; then
     gateway_quic_listener="compiled in (unused by the chain)"

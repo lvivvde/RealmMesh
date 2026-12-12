@@ -8,7 +8,6 @@ namespace realm::network {
 
 namespace {
 
-/// 协议层错误 → 状态码(规格:错误响应后必须关闭连接)。
 int status_for(Http1ParseStatus parse_status) {
     switch (parse_status) {
     case Http1ParseStatus::PayloadTooLarge: return 413;
@@ -18,7 +17,7 @@ int status_for(Http1ParseStatus parse_status) {
     }
 }
 
-}  // namespace
+}
 
 HttpServer::HttpServer(
     std::string_view address,
@@ -84,7 +83,7 @@ void HttpServer::accept_connections() {
             return;
         }
         if (connections_.size() >= config_.max_connections) {
-            continue;  // 背压:超限即弃(析构关闭)。
+            continue;
         }
         const auto handle = to_event_loop_handle(socket->native_handle());
         const auto now = std::chrono::steady_clock::now();
@@ -129,14 +128,12 @@ void HttpServer::service_connection(
             return;
         }
         if (received.status == ReceiveStatus::PeerClosed) {
-            // 对端只关了写方向:已收请求(含挂起中的)照常应答,写完再关。
             connection.peer_closed = true;
         }
         bool rejected = false;
         if (!received.bytes.empty()) {
             if (!connection.parse_in_progress &&
                 !connection.awaiting.has_value()) {
-                // 截止自请求首字节起算,不随后续字节延长——慢速发送受限。
                 connection.parse_started_at = std::chrono::steady_clock::now();
                 connection.parse_in_progress = true;
             }
@@ -144,7 +141,6 @@ void HttpServer::service_connection(
             if (connection.input.readable_bytes() >
                 connection.parser.max_input_bytes()) {
                 if (connection.awaiting.has_value()) {
-                    // 回绝响应会插到挂起响应之前,乱序;直接关闭。
                     close_connection(connection);
                     return;
                 }
@@ -172,7 +168,7 @@ bool HttpServer::parse_and_dispatch(Connection& connection) {
             break;
         }
         if (!dispatch_request(connection, std::move(*result.request))) {
-            return false;  // 背压关连接,connection 已析构。
+            return false;
         }
     }
     return true;
@@ -197,8 +193,6 @@ void HttpServer::flush_and_settle(Connection& connection, bool writable) {
     update_interest(connection);
 }
 
-/// 返回 false 表示连接已因输出背压关闭(connection 已析构),
-/// 调用方必须立即返回,不得再触碰。
 bool HttpServer::dispatch_request(
     Connection& connection,
     Http1Request request) {
@@ -256,7 +250,6 @@ bool HttpServer::complete(HttpResponseToken token, Http1Response response) {
     if (!queue_response(connection, response, connection.awaiting_keep_alive)) {
         return false;
     }
-    // 挂起期间流水线到达的字节:按新请求起算解析截止,继续按序处理。
     if (connection.input.readable_bytes() > 0) {
         connection.parse_started_at = now;
         connection.parse_in_progress = true;
@@ -270,7 +263,6 @@ bool HttpServer::complete(HttpResponseToken token, Http1Response response) {
 void HttpServer::reject_and_close(
     Connection& connection,
     Http1ParseStatus parse_status) {
-    // 协议层错误回绝后不再在同一连接上解析。
     connection.close_after_flush = true;
     const auto wire = serialize_http1_response(
         {.status = status_for(parse_status), .headers = {}, .body = ""},
@@ -313,8 +305,6 @@ void HttpServer::update_interest(Connection& connection) {
     const bool wants_write = connection.io_need == TlsIoState::WantWrite ||
                              connection.connection.has_pending_output();
     if (connection.peer_closed && !wants_write) {
-        // 对端已关写方向,只剩挂起响应可等:EOF 在水平触发下恒可读,
-        // 摘下句柄免得空转,complete 后再挂回;截止扫描照常生效。
         if (connection.registered) {
             event_loop_->remove(handle);
             connection.registered = false;
@@ -356,4 +346,4 @@ std::chrono::milliseconds HttpServer::time_to_earliest_deadline() const {
     return std::max(std::chrono::milliseconds::zero(), earliest);
 }
 
-}  // namespace realm::network
+}

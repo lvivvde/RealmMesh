@@ -221,4 +221,4 @@ void Peer::run(std::stop_token stop) {
         call->promise->set_exception(
             std::make_exception_ptr(Failure{common::scene_error_unavailable}));
 }
-}  // namespace realm::game::realm::scene_detail
+}

@@ -17,7 +17,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-/// 测试内的手动闸门:任务阻塞直到 open()。
 class Gate {
 public:
     void wait() {
@@ -87,7 +86,6 @@ TEST(BoundedWorkPoolTest, RunsJobsConcurrentlyAcrossWorkers) {
         std::unique_lock lock(mutex);
         ++arrived;
         cv.notify_all();
-        // 单工作线程时第二个任务永远进不来,等待超时返回 false。
         return cv.wait_for(lock, 2s, [&] { return arrived == 2; });
     };
 
@@ -111,7 +109,6 @@ TEST(BoundedWorkPoolTest, CapacityCountsQueuedRunningAndUndrainedWork) {
     EXPECT_EQ(pool.in_flight(), 2U);
 
     gate.open();
-    // 两个任务都跑完但结果尚未全部取走前,槽位不释放。
     const auto first = drain_until(pool, 1);
     ASSERT_EQ(first.size(), 1U);
     EXPECT_EQ(pool.in_flight(), 1U);
@@ -154,7 +151,6 @@ TEST(BoundedWorkPoolTest, CancelledRunningJobHoldsSlotUntilItFinishesAndDropsRes
     }
 
     pool.cancel(1);
-    // 运行中的任务无法打断:槽位仍被占用,背压真实反映阻塞的工作线程。
     EXPECT_EQ(pool.try_submit(2, [] { return 2; }), WorkSubmitResult::Full);
 
     gate.open();
@@ -169,7 +165,6 @@ TEST(BoundedWorkPoolTest, CancelledRunningJobHoldsSlotUntilItFinishesAndDropsRes
 TEST(BoundedWorkPoolTest, CancelDropsUndrainedResult) {
     BoundedWorkPool<int> pool(1, 1);
     ASSERT_EQ(pool.try_submit(1, [] { return 1; }), WorkSubmitResult::Submitted);
-    // 给任务足够时间跑完、结果落入完成队列(仍占槽,未被取走)。
     std::this_thread::sleep_for(50ms);
 
     pool.cancel(1);
@@ -187,5 +182,5 @@ TEST(BoundedWorkPoolTest, StoppedPoolRejectsSubmissions) {
     EXPECT_EQ(pool.try_submit(1, [] { return 1; }), WorkSubmitResult::Stopped);
 }
 
-}  // namespace
-}  // namespace realm::concurrency
+}
+}
