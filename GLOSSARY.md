@@ -25,7 +25,7 @@ _Avoid_: driver、provider
 ### Cluster
 
 **Service Instance**:
-一个服务进程在 etcd 里的一次注册:身份(服务名即 `realm::cluster::ServiceType` 字符串,当前线名 gateway/realm/login_verify/queue/scene/chat)、instance_id 与端点列表,随租约存活。
+一个服务进程在 etcd 里的一次注册，包含身份、instance_id 与端点列表，随租约存活。身份是 `realm::cluster::ServiceType` 字符串，当前线名有 gateway/realm/login_verify/queue/scene/chat/friend。
 _Avoid_: node(node_id 指承载它的机器)、endpoint(端点只是实例的字段)
 
 **Service Module**:
@@ -41,7 +41,7 @@ _Avoid_: DNS、目录服务
 _Avoid_: 心跳(续约的载体是租约,不是独立的心跳通道)
 
 **Service Resolver**:
-订阅某一身份的实例变化并给出当前可用端点的组件;连接方用它取得 Realm/Gateway 地址。
+订阅某一身份的实例变化并给出当前可用端点的组件。连接方用它取得 Realm、Gateway 或好友服务等实例的地址。
 _Avoid_: load balancer(它只暴露端点,选择策略在连接层)
 
 **Lease**:
@@ -227,6 +227,10 @@ _Avoid_: Chat Receipt（发送受理边界）、已送达水位、历史游标
 **Friend Service**（好友服务）:
 独立运行、供其他服务调用的业务服务，统一管理角色的好友关系、好友申请队列和黑名单。
 _Avoid_: 好友模块（无法表达独立服务边界）、账号好友（关系属于角色）
+
+**Friend Client**（好友服务调用端）
+调用服务通过它从 Service Resolver 取得获准实例的地址，在截止时间内以同一请求身份切换实例并确认结果。
+_Avoid_ 玩家客户端、好友服务实例
 
 **Friendship**（好友关系）:
 两个角色之间经申请与同意建立的双向关系；双方互相申请时，后发起的申请视为同意已有申请。

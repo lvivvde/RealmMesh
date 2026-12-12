@@ -45,7 +45,11 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 ## Friend Service
 
-`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列和好友名单。Realm 的调用端可使用 `game/common` 的 `call_friend`，向已发现的好友实例发送 RPC。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列和好友名单。Realm 可通过 `game/common` 的 `FriendClient` 调用好友服务。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+
+`FriendClient` 通过 Service Resolver 订阅 `friend`。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。一次调用读取一份完整快照，从本地允许列表中选出通告了 `friend_internal` TLS/TCP 端点的实例。通告地址只接受数字 IPv4，避免同步域名解析占用请求时间。客户端按实例编号排序，轮换每次调用的起点，角色和 Realm 均可跨实例访问。后续调用使用加入、注销或租约过期后的新快照。
+
+调用在调用方的工作线程同步执行。每个客户端默认最多接受 16 个在途调用，`max_in_flight` 范围为 1 至 64，满额直接返回 `Busy`。客户端没有待执行队列或独立线程，每个在途调用同时最多持有一条连接。最多顺序尝试三个不同实例，每次将剩余时间按剩余尝试数均分，整体上限为 5 秒。`stop()` 关闭入口，中断拨号与读写等待，等在途调用退出后取消订阅。已发送的操作可能仍会提交，调用方按[未知结果处理约定](protocol.md#好友服务内部-rpc)确认。
 
 MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友和收到的申请。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。查询从同一快照批量读取当前角色名。好友服务对 `characters` 仅读取资料，其他服务通过 RPC 修改好友数据。
 

@@ -134,6 +134,15 @@ bool FakeServiceRegistry::cancel_watch(cluster::WatchId watch_id) {
     return watches_.erase(watch_id) == 1;
 }
 
+std::function<void()> FakeServiceRegistry::pending_delivery(
+    cluster::ServiceEvent event) const {
+    const std::scoped_lock lock(mutex_);
+    auto handlers = handlers_for_locked(event.instance.type);
+    return [event = std::move(event), handlers = std::move(handlers)] {
+        publish_event(event, handlers);
+    };
+}
+
 bool FakeServiceRegistry::expire_registration(
     cluster::RegistrationId registration_id) {
     return remove_registration(registration_id);
