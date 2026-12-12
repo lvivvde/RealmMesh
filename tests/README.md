@@ -276,4 +276,8 @@ Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
 
 `FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
 
+运行 `ctest --preset dev -R StalledHandshakeLeavesTimeForAnotherInstance --output-on-failure` 可单独复查握手超时。用例暂停已注册的好友进程 A，保留 TCP 监听。只允许 A 时，握手超时且修改尚未发出。允许 A 和 B 时，同一请求能在总截止时间内经 B 完成，恢复 A 后能读回申请。
+
+`BackgroundWatchKeepsLastSnapshotAndFindsReplacement` 使用真实的后台订阅。etcd 暂停后，调用方仍能利用上一份完整快照访问已授权的实例。etcd 恢复后，后台订阅会自动观察旧实例注销和同名新实例加入。
+
 `FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。
