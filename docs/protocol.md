@@ -518,11 +518,11 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 3 REJECT | 移除收到的申请，允许对方再次申请 |
 | 4 REMOVE | 双向解除好友关系。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
 | 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和建交时间 |
-| 6 LIST_REQUESTS | 返回完整收到的有效申请，每项另含到期时间 |
+| 6 LIST_REQUESTS | 返回操作者收到的全部有效申请，每项含申请者的角色编号、Realm、当前名字、申请时间 `since_ms` 和到期时间 `expires_at_ms` |
 
-时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失或超出可编码上限时，整次查询返回 UNAVAILABLE。
+时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失、名字为空、含空字符、UTF-8 无效或回复超出单帧上限时，整次查询返回 UNAVAILABLE，回复不含部分名单。
 
-修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过容差的修改返回 EXPIRED。`future_tolerance_seconds` 默认为 30，范围为 1 至 30。`idempotency_lifetime_seconds` 控制数据库保留时长，默认和最小值为 86400 秒。延长保留时长不会扩大 24 小时的重放窗口。有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重复返回最初的业务结果。
+修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过容差的修改返回 EXPIRED。`future_tolerance_seconds` 默认为 30，范围为 1 至 30。`idempotency_lifetime_seconds` 控制数据库保留时长，默认和最小值为 86400 秒。延长保留时长不会扩大 24 小时的重放窗口。有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重试返回最初的业务结果。已因满额返回 LIST_FULL 的修改在名额释放后仍返回 LIST_FULL。已成功的申请到期后，重放原修改不会重新占用名额。重新申请须使用新的修改编号和签发时间。
 
 | status | 含义 |
 |---|---|
