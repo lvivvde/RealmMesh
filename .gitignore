@@ -16,6 +16,7 @@ CMakeUserPresets.json
 *.so
 *.o
 *.obj
+/default.profraw
 *.exe
 
 # Editors and local tools
@@ -28,6 +29,7 @@ CMakeUserPresets.json
 .tools/
 /.runtime/
 /.local/
+/.scratch/friend-service/
 
 # Runtime files
 *.log
