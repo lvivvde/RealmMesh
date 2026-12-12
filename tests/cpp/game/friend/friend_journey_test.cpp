@@ -89,6 +89,14 @@ protected:
         ASSERT_TRUE(ports.contains("friend-a") && ports.contains("friend-b"));
     }
 
+    void stop_first_instance() {
+        a.reset();
+        cluster::EtcdServiceRegistry registry(
+            {.endpoint = etcd.endpoint(), .background_maintenance = false});
+        test_support::wait_for_registration_expiry(
+            registry, "friend", "friend-a", 10s, 25ms);
+    }
+
     void restart_instances(const auto& adjust, const char* tick_rate = nullptr) {
         a.reset();
         b.reset();
@@ -442,7 +450,7 @@ TEST_F(FriendJourneyTest, ClientTracksJoinsAndRemovalWithoutCharacterAffinity) {
     ASSERT_EQ(two.reply.status(), OK);
     EXPECT_NE(one.instance_id, two.instance_id);
 
-    a.reset();
+    stop_first_instance();
     registry.poll_once();
     const auto remaining = read();
     EXPECT_EQ(remaining.instance_id, "friend-b");
@@ -503,7 +511,7 @@ TEST_F(
     const auto before = registry.discover("friend");
     ASSERT_EQ(before.size(), 2u);
     ASSERT_EQ(before.front().instance_id, "friend-a");
-    a.reset();
+    stop_first_instance();
     const auto old = registry.register_instance(before.front(), 1s);
     ASSERT_EQ(old.status, cluster::RegistryStatus::Success);
     ASSERT_TRUE(registry.refresh_registration(old.id));
@@ -720,7 +728,7 @@ if (!result.ok) throw new Error(JSON.stringify(result));
 };
 
 TEST_F(FriendFaultJourneyTest, ConsentCannotUseARequestExpiredBeforeSnapshot) {
-    a.reset();
+    stop_first_instance();
     rewrite(
         first.path() / "services/friend.lua",
         "request_lifetime_seconds = 604800",
@@ -905,7 +913,7 @@ TEST_F(FriendJourneyTest, MissingSnapshotDiffersFromNoApprovedInstance) {
 }
 
 TEST_F(FriendFaultJourneyTest, BusyInstanceCannotBlockAnotherInstance) {
-    a.reset();
+    stop_first_instance();
     rewrite(
         first.path() / "common/player_data.lua",
         isolated.uri(),
@@ -1055,7 +1063,7 @@ TEST_F(FriendJourneyTest, BackgroundWatchKeepsLastSnapshotAndFindsReplacement) {
     EXPECT_EQ(cached.reply.status(), OK);
     EXPECT_EQ(cached.instance_id, "friend-a");
     etcd.wait_ready();
-    a.reset();
+    stop_first_instance();
     const auto removed = await_state(common::FriendCallState::NoInstance);
     ASSERT_EQ(removed.state, common::FriendCallState::NoInstance);
     EXPECT_EQ(removed.attempts, 0u);
@@ -1144,7 +1152,7 @@ TEST_F(FriendJourneyTest, MutualTlsRejectsWrongCallerCaServerIdentityAndAlpn) {
 }
 
 TEST_F(FriendJourneyTest, ExpiredDeadlineGetsTypedReplyAndBadFrameClosesSession) {
-    a.reset();
+    stop_first_instance();
     test_support::LoopbackPortReservations reservation;
     const auto metrics = reservation.reserve();
     rewrite(first.path() / "services/friend.lua", "metrics_port = 0",
@@ -1202,7 +1210,7 @@ TEST_F(FriendJourneyTest, ConcurrentDistinctMutationsKeepOnePendingRequest) {
 }
 
 TEST_F(FriendJourneyTest, RequestLifetimeTravelsWithTheOriginalApplication) {
-    a.reset();
+    stop_first_instance();
     const auto config = first.path() / "services/friend.lua";
     rewrite(config, "request_lifetime_seconds = 604800", "request_lifetime_seconds = 60");
     rewrite(config, "future_tolerance_seconds = 30", "future_tolerance_seconds = 1");
@@ -1401,11 +1409,8 @@ TEST_F(FriendJourneyTest, PendingRequestSurvivesRestartWithoutRefreshingTime) {
     ASSERT_EQ(call(original).status(), REQUEST_PENDING);
     const auto before = call(request(LIST_REQUESTS, 2));
     ASSERT_EQ(before.entries_size(), 1);
-    a.reset();
-    b.reset();
-    a.emplace(first.path());
-    b.emplace(second.path());
-    discover_instances();
+    a->crash();
+    restart_instances([](const auto&) {});
     ASSERT_EQ(call(original, "friend-b").status(), REQUEST_PENDING);
     ASSERT_EQ(call(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
     const auto after = call(request(LIST_REQUESTS, 2), "friend-b");
@@ -1456,7 +1461,7 @@ TEST_F(FriendJourneyTest, TwoInstancesCompeteForLastRequestSlotAndExpiredSlotReo
 }
 
 TEST_F(FriendJourneyTest, DefaultQueueRetainsOneHundredOfflineApplicants) {
-    a.reset();
+    stop_first_instance();
     test_support::TemporaryDirectory defaults("friend-defaults-");
     configure(defaults.path(), "friend-a", false);
     test_support::MeshProcess writer(defaults.path());
@@ -1689,7 +1694,7 @@ TEST_F(FriendJourneyTest, InvalidApplicantNameFailsTheWholeInboxUntilRepaired) {
 }
 
 TEST_F(FriendJourneyTest, FriendListOrdersCurrentProfilesWithoutPartialResults) {
-    a.reset();
+    stop_first_instance();
     rewrite(
         first.path() / "services/friend.lua",
         "max_friends = 1",
@@ -1883,14 +1888,9 @@ TEST_F(FriendJourneyTest, DefaultBlocklistKeepsTwoHundredAndPreservesRelationshi
 }
 
 TEST_F(FriendJourneyTest, ConcurrentBlocksShareAnOwnersLastBlocklistSlot) {
-    a.reset();
-    b.reset();
-    for (const auto& root : {first.path(), second.path()})
-        rewrite(root / "services/friend.lua",
-                "max_blocklist = 200", "max_blocklist = 1");
-    a.emplace(first.path());
-    b.emplace(second.path());
-    discover_instances();
+    restart_instances([](const auto& config) {
+        rewrite(config, "max_blocklist = 200", "max_blocklist = 1");
+    });
     RealmClients rpc(*this);
     ASSERT_EQ(rpc(request(APPLY, 2, 1)).status(), REQUEST_PENDING);
     ASSERT_EQ(rpc(request(APPLY, 3, 1)).status(), REQUEST_PENDING);
