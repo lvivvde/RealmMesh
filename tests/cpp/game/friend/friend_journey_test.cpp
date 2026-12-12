@@ -193,25 +193,69 @@ protected:
             steady_clock::now() + seconds{4});
     }
 
-    std::pair<common::FriendCallResult, common::FriendCallResult>
-    concurrent_calls(const FriendRequest& left, const FriendRequest& right) {
-        cluster::EtcdServiceRegistry registry(
-            {.endpoint = etcd.endpoint(), .background_maintenance = false});
-        common::FriendClient client(registry, caller());
-        std::barrier start(2);
-        const auto send = [&](const FriendRequest& command) {
-            start.arrive_and_wait();
+    common::FriendClientOptions caller_at(
+        const std::string& role, const std::string& instance) const {
+        auto options = caller(role);
+        options.server_identities = {
+            {instance, options.server_identities.at(instance)}};
+        return options;
+    }
+
+    struct RealmClients {
+        explicit RealmClients(const FriendJourneyTest& journey)
+            : registry({.endpoint = journey.etcd.endpoint(),
+                        .background_maintenance = false}),
+              realm(registry, journey.caller_at("realm", "friend-a")),
+              realm2(registry, journey.caller_at("realm2", "friend-b")) {}
+
+        common::FriendCallResult send(const FriendRequest& command) {
+            auto& client = command.actor().realm_id() == 2 ? realm2 : realm;
             return client.call(command, steady_clock::now() + 4s);
-        };
+        }
+
+        FriendReply operator()(const FriendRequest& command) {
+            auto result = send(command);
+            EXPECT_EQ(result.state, common::FriendCallState::Replied);
+            EXPECT_FALSE(result.outcome_unknown);
+            return std::move(result.reply);
+        }
+
+        void expect_empty(Operation operation, int owner) {
+            SCOPED_TRACE(::testing::Message() << operation << " owner " << owner);
+            const auto list = (*this)(request(operation, owner));
+            ASSERT_EQ(list.status(), OK);
+            EXPECT_TRUE(list.entries().empty());
+        }
+
+        cluster::EtcdServiceRegistry registry;
+        common::FriendClient realm;
+        common::FriendClient realm2;
+    };
+
+    static std::pair<common::FriendCallResult, common::FriendCallResult>
+    concurrent_calls(
+        common::FriendClient& first_client, const FriendRequest& left,
+        common::FriendClient& second_client, const FriendRequest& right) {
+        std::barrier start(2);
         auto pending = std::async(std::launch::async, [&] {
-            return send(left);
+            start.arrive_and_wait();
+            return first_client.call(left, steady_clock::now() + 4s);
         });
-        auto second_result = send(right);
+        start.arrive_and_wait();
+        auto second_result = second_client.call(right, steady_clock::now() + 4s);
         auto first_result = pending.get();
         EXPECT_NE(first_result.instance_id, second_result.instance_id);
         EXPECT_EQ(first_result.attempts, 1u);
         EXPECT_EQ(second_result.attempts, 1u);
         return {std::move(first_result), std::move(second_result)};
+    }
+
+    std::pair<common::FriendCallResult, common::FriendCallResult>
+    concurrent_calls(const FriendRequest& left, const FriendRequest& right) {
+        cluster::EtcdServiceRegistry registry(
+            {.endpoint = etcd.endpoint(), .background_maintenance = false});
+        common::FriendClient client(registry, caller());
+        return concurrent_calls(client, left, client, right);
     }
 
     test_support::EtcdProcess etcd;
@@ -1006,6 +1050,126 @@ TEST_F(FriendJourneyTest, ChecksRealmIdentityOwnershipAndMutationBinding) {
     EXPECT_EQ(call(request(APPLY, 2, 1)).status(), FRIEND_ADDED);
 }
 
+TEST_F(FriendJourneyTest, SimultaneousCrossRealmApplicationsFormOneFriendship) {
+    RealmClients rpc(*this);
+    const auto forward = request(APPLY, 1, 2);
+    const auto reverse = request(APPLY, 2, 1);
+    const auto [left, right] =
+        concurrent_calls(rpc.realm, forward, rpc.realm2, reverse);
+    ASSERT_TRUE((left.reply.status() == REQUEST_PENDING &&
+                 right.reply.status() == FRIEND_ADDED) ||
+                (right.reply.status() == REQUEST_PENDING &&
+                 left.reply.status() == FRIEND_ADDED));
+    EXPECT_FALSE(left.outcome_unknown);
+    EXPECT_FALSE(right.outcome_unknown);
+    const auto one = rpc(request(LIST_FRIENDS, 1));
+    const auto two = rpc(request(LIST_FRIENDS, 2));
+    ASSERT_EQ(one.status(), OK);
+    ASSERT_EQ(two.status(), OK);
+    ASSERT_EQ(one.entries_size(), 1);
+    ASSERT_EQ(two.entries_size(), 1);
+    EXPECT_EQ(one.entries(0).character().realm_id(), 2u);
+    EXPECT_EQ(one.entries(0).character().character_id(), 12u);
+    EXPECT_EQ(one.entries(0).name(), "角色2");
+    EXPECT_EQ(two.entries(0).character().realm_id(), 1u);
+    EXPECT_EQ(two.entries(0).character().character_id(), 11u);
+    EXPECT_EQ(two.entries(0).name(), "角色1");
+    EXPECT_GT(one.entries(0).since_ms(), 0);
+    EXPECT_EQ(one.entries(0).since_ms(), two.entries(0).since_ms());
+    EXPECT_EQ(one.entries(0).expires_at_ms(), 0);
+    EXPECT_EQ(two.entries(0).expires_at_ms(), 0);
+    EXPECT_EQ(rpc(request(APPLY, 2, 1)).status(), ALREADY_FRIENDS);
+    for (auto owner : {1, 2}) rpc.expect_empty(LIST_REQUESTS, owner);
+
+    ASSERT_EQ(rpc(request(REMOVE, 2, 1)).status(), OK);
+    EXPECT_EQ(rpc(forward).status(), left.reply.status());
+    EXPECT_EQ(rpc(reverse).status(), right.reply.status());
+    for (auto owner : {1, 2}) {
+        rpc.expect_empty(LIST_REQUESTS, owner);
+        rpc.expect_empty(LIST_FRIENDS, owner);
+    }
+    EXPECT_EQ(rpc(request(REMOVE, 1, 2)).status(), OK);
+}
+
+TEST_F(FriendJourneyTest, ReapplicationCanCrossAFullInboxAfterRejection) {
+    RealmClients rpc(*this);
+    ASSERT_EQ(rpc(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    const auto reject = request(REJECT, 2, 1);
+    ASSERT_EQ(rpc(reject).status(), OK);
+    rpc.expect_empty(LIST_REQUESTS, 2);
+    EXPECT_EQ(rpc(request(REJECT, 2, 1)).status(), OK);
+    const auto missing = request(ACCEPT, 2, 1);
+    ASSERT_EQ(rpc(missing).status(), REQUEST_NOT_FOUND);
+    ASSERT_EQ(rpc(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    EXPECT_EQ(rpc(reject).status(), OK);
+    EXPECT_EQ(rpc(missing).status(), REQUEST_NOT_FOUND);
+    auto conflict = reject;
+    conflict.set_operation(ACCEPT);
+    EXPECT_EQ(rpc(conflict).status(), ID_CONFLICT);
+    const auto renewed = rpc(request(LIST_REQUESTS, 2));
+    ASSERT_EQ(renewed.status(), OK);
+    ASSERT_EQ(renewed.entries_size(), 1);
+    EXPECT_EQ(renewed.entries(0).character().character_id(), 11u);
+
+    ASSERT_EQ(rpc(request(APPLY, 3, 1)).status(), REQUEST_PENDING);
+    ASSERT_EQ(rpc(request(APPLY, 4, 1)).status(), REQUEST_PENDING);
+    const auto full = rpc(request(LIST_REQUESTS, 1));
+    ASSERT_EQ(full.status(), OK);
+    ASSERT_EQ(full.entries_size(), 2);
+    ASSERT_EQ(rpc(request(APPLY, 2, 1)).status(), FRIEND_ADDED);
+    rpc.expect_empty(LIST_REQUESTS, 2);
+    EXPECT_EQ(rpc(request(LIST_REQUESTS, 1)).SerializeAsString(),
+              full.SerializeAsString());
+    EXPECT_EQ(rpc(request(APPLY, 1, 2)).status(), ALREADY_FRIENDS);
+    EXPECT_EQ(rpc(request(APPLY, 2, 1)).status(), ALREADY_FRIENDS);
+}
+
+TEST_F(FriendJourneyTest, ConcurrentRecipientsShareTheApplicantsLastFriendSlot) {
+    RealmClients rpc(*this);
+    ASSERT_EQ(rpc(request(APPLY, 1, 2)).status(), REQUEST_PENDING);
+    ASSERT_EQ(rpc(request(APPLY, 1, 3)).status(), REQUEST_PENDING);
+    const auto accept_two = request(ACCEPT, 2, 1);
+    const auto accept_three = request(ACCEPT, 3, 1);
+    const auto [left, right] =
+        concurrent_calls(rpc.realm2, accept_two, rpc.realm, accept_three);
+    ASSERT_TRUE((left.reply.status() == FRIEND_ADDED &&
+                 right.reply.status() == LIST_FULL) ||
+                (right.reply.status() == FRIEND_ADDED &&
+                 left.reply.status() == LIST_FULL));
+    const auto winner = left.reply.status() == FRIEND_ADDED ? 2 : 3;
+    const auto waiting = winner == 2 ? 3 : 2;
+    const auto& refused = waiting == 2 ? accept_two : accept_three;
+    const auto crossed = request(APPLY, waiting, 1);
+    EXPECT_EQ(rpc(crossed).status(), LIST_FULL);
+    const auto friends = rpc(request(LIST_FRIENDS, 1));
+    ASSERT_EQ(friends.status(), OK);
+    ASSERT_EQ(friends.entries_size(), 1);
+    EXPECT_EQ(friends.entries(0).character().character_id(), winner + 10u);
+    const auto other = rpc(request(LIST_FRIENDS, winner));
+    ASSERT_EQ(other.status(), OK);
+    ASSERT_EQ(other.entries_size(), 1);
+    EXPECT_EQ(other.entries(0).character().character_id(), 11u);
+    EXPECT_EQ(other.entries(0).since_ms(), friends.entries(0).since_ms());
+    rpc.expect_empty(LIST_REQUESTS, winner);
+    rpc.expect_empty(LIST_REQUESTS, 1);
+    rpc.expect_empty(LIST_FRIENDS, waiting);
+    const auto pending = rpc(request(LIST_REQUESTS, waiting));
+    ASSERT_EQ(pending.status(), OK);
+    ASSERT_EQ(pending.entries_size(), 1);
+    EXPECT_EQ(pending.entries(0).character().character_id(), 11u);
+
+    ASSERT_EQ(rpc(request(REMOVE, 1, winner)).status(), OK);
+    EXPECT_EQ(rpc(refused).status(), LIST_FULL);
+    EXPECT_EQ(rpc(crossed).status(), LIST_FULL);
+    rpc.expect_empty(LIST_FRIENDS, 1);
+    rpc.expect_empty(LIST_FRIENDS, winner);
+    rpc.expect_empty(LIST_FRIENDS, waiting);
+    EXPECT_EQ(rpc(request(LIST_REQUESTS, waiting)).SerializeAsString(),
+              pending.SerializeAsString());
+    ASSERT_EQ(rpc(request(ACCEPT, waiting, 1)).status(), FRIEND_ADDED);
+    rpc.expect_empty(LIST_REQUESTS, waiting);
+}
+
 TEST_F(FriendJourneyTest, ConcurrentAcceptsCannotExceedEitherOwnersCapacity) {
     ASSERT_EQ(call(request(APPLY, 2, 1)).status(), REQUEST_PENDING);
     ASSERT_EQ(call(request(APPLY, 3, 1)).status(), REQUEST_PENDING);
@@ -1157,6 +1321,59 @@ TEST_F(FriendJourneyTest, InvalidApplicantNameFailsTheWholeInboxUntilRepaired) {
     ASSERT_EQ(restored.reply.entries_size(), 2);
     EXPECT_EQ(restored.reply.entries(0).name(), "角色3");
     EXPECT_EQ(restored.reply.entries(1).name(), "previously-imported");
+}
+
+TEST_F(FriendJourneyTest, FriendListOrdersCurrentProfilesWithoutPartialResults) {
+    a.reset();
+    rewrite(
+        first.path() / "services/friend.lua",
+        "max_friends = 1",
+        "max_friends = 3");
+    a.emplace(first.path());
+    discover_instances();
+    RealmClients rpc(*this);
+    for (int applicant : {3, 2, 4}) {
+        ASSERT_EQ(rpc(request(APPLY, applicant, 1)).status(), REQUEST_PENDING);
+        ASSERT_EQ(rpc(request(ACCEPT, 1, applicant)).status(), FRIEND_ADDED);
+    }
+    const auto ordered = rpc(request(LIST_FRIENDS, 1));
+    ASSERT_EQ(ordered.status(), OK);
+    ASSERT_EQ(ordered.entries_size(), 3);
+    EXPECT_EQ(ordered.entries(0).character().character_id(), 14u);
+    EXPECT_EQ(ordered.entries(1).character().character_id(), 12u);
+    EXPECT_EQ(ordered.entries(2).character().character_id(), 13u);
+    EXPECT_GT(ordered.entries(0).since_ms(), ordered.entries(1).since_ms());
+    EXPECT_GT(ordered.entries(1).since_ms(), ordered.entries(2).since_ms());
+
+    const auto& backend = player_data();
+    static_cast<void>(backend.eval(database, R"(
+        db.friend_lists.updateMany({}, {$set: {"friends.$[].since": NumberLong('1000')}});
+        db.characters.updateOne({_id: NumberLong('12')}, {$set: {name: "新名字"}});
+    )"));
+    const auto tied = rpc(request(LIST_FRIENDS, 1));
+    ASSERT_EQ(tied.status(), OK);
+    ASSERT_EQ(tied.entries_size(), 3);
+    EXPECT_EQ(tied.entries(0).character().character_id(), 13u);
+    EXPECT_EQ(tied.entries(1).character().character_id(), 14u);
+    EXPECT_EQ(tied.entries(2).character().character_id(), 12u);
+    EXPECT_EQ(tied.entries(2).character().realm_id(), 2u);
+    EXPECT_EQ(tied.entries(2).name(), "新名字");
+    for (const auto& entry : tied.entries()) EXPECT_EQ(entry.since_ms(), 1000);
+
+    const auto rename = [&](const std::string& name) {
+        static_cast<void>(backend.eval(
+            database,
+            "db.characters.updateOne({_id: NumberLong('14')}, "
+            "{$set: {name: '" + name + "'}})"));
+    };
+    rename("");
+    const auto unavailable = rpc.send(request(LIST_FRIENDS, 1));
+    EXPECT_EQ(unavailable.state, common::FriendCallState::Unavailable);
+    EXPECT_EQ(unavailable.reply.status(), UNAVAILABLE);
+    EXPECT_TRUE(unavailable.reply.entries().empty());
+    rename("角色4");
+    EXPECT_EQ(rpc(request(LIST_FRIENDS, 1)).SerializeAsString(),
+              tied.SerializeAsString());
 }
 
 TEST_F(FriendJourneyTest, InboxUsesCurrentProfilesAndStableOrdering) {
