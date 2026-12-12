@@ -18,7 +18,8 @@ namespace realm::test_support {
 
 class MeshProcess final {
 public:
-    explicit MeshProcess(const std::filesystem::path& config_root) {
+    explicit MeshProcess(
+        const std::filesystem::path& config_root, const char* tick_rate = nullptr) {
         pid_ = ::fork();
         if (pid_ < 0) throw std::runtime_error("fork failed");
         if (pid_ == 0) {
@@ -27,6 +28,8 @@ public:
                 REALMMESH_MESH_EXECUTABLE,
                 "--config",
                 config_root.c_str(),
+                tick_rate ? "--tick-rate" : nullptr,
+                tick_rate,
                 static_cast<char*>(nullptr));
             _exit(127);
         }
