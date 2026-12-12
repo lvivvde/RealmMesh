@@ -43,17 +43,18 @@ mkdir -p "$report_dir"
 python3 "$project_root/scripts/lib/chat-acceptance-report.py" \
     freeze "$project_root" "$report_dir" "$preset"
 
-archive_report() {
-    local archive="${report_dir}.tar.gz"
-    tar -C "$(dirname "$report_dir")" -czf "$archive" "$(basename "$report_dir")"
+archive_report() (
+    local archive="${run_id}.tar.gz"
+    cd "$(dirname "$report_dir")"
+    tar -czf "$archive" "$run_id"
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$archive" >"${archive}.sha256"
     else
         shasum -a 256 "$archive" >"${archive}.sha256"
     fi
-    printf 'Chat acceptance archive: %s\n' "$archive"
-    printf 'Chat acceptance SHA256: %s\n' "${archive}.sha256"
-}
+    printf 'Chat acceptance archive: %s\n' "${report_dir}.tar.gz"
+    printf 'Chat acceptance SHA256: %s\n' "${report_dir}.tar.gz.sha256"
+)
 
 if ! "$cmake_bin" --preset "$preset" >"$report_dir/configure.log" 2>&1; then
     cat "$report_dir/configure.log" >&2

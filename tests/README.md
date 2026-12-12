@@ -282,10 +282,21 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 检查入口组和 Realm 启动前无法抢占端口、启动后能登录并完成心跳。出现分片就绪超时时，
 先在本轮 `ctest.log` 检查 Realm 的启动结果和端口绑定错误。
 
-每次运行写入`<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，冻结工作区和配置SHA256，
-保存发现清单、JUnit、GTest属性、实际HTTP指标（含零值拒绝系列）、原始服务日志和报告，并在
-目录旁生成tar.gz与`.sha256`。缺组、缺矩阵用例、缺数据库/回收/指标/日志、跳过、失败或运行中
-源码变化均非零；失败目录与归档不覆盖。macOS/Linux CI将报告、归档及校验文件上传为
+每轮写入 `<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，保留配置、构建与 CTest 日志。
+报告对照运行前后的 Git 版本、工作区文件内容（含未忽略的未跟踪文件）、Lua、`main.config`
+和 CMake 预设的 SHA256。发现清单和 JUnit 须逐例一致，七个 C++ 分组的每例都要有唯一通过的
+原始 GTest 记录。报告器和 MongoDB 准备、清理只核对 CTest 结果。
+
+按用例展开 `services/` 即可核对各服务实例的结构化日志。登录选角、Chat/Realm 重启旅程各保留
+Chat 和 Realm 两份 HTTP 样本。排序回放与真实慢端用例各保留一份 Chat 样本，双承载故障用例
+按实例区分两个动态端口的样本。每份样本独立核对拒绝计数（含零值）及 Accepted、Rejected、
+Unknown 三种结果。其他旅程仍需数据库和回收属性。运行
+`ctest --preset dev -R '^ChatAcceptanceReportTest\.FailClosed$' --output-on-failure`
+可单独检查报告器的判定及失败归档。
+
+证据缺失、重复、测试跳过或失败、运行中源码或配置变化均返回非零。每轮目录旁保留
+`.tar.gz` 与 `.tar.gz.sha256`，包括失败轮次。复制两者后在同目录运行
+`shasum -a 256 -c <运行编号>.tar.gz.sha256` 即可复核。macOS/Linux CI将报告、归档及校验文件上传为
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact，且缺文件即失败；configure失败会写入已登记binaryDir，
 没有登记时写`.local/acceptance/chat-reference-loop/`，失败证据同样上传。阶段门禁要求两平台各
 保留三次独立完整运行，不能用报告器合成测试或单次本机通过替代。

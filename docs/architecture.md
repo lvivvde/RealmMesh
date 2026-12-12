@@ -197,9 +197,11 @@ Chat重启则产生新Epoch，旧Epoch/Unknown不被改写为确定失败或自�
 通知缓存溢出与Chat服务端出站满额分别测试：前者关闭该参考客户端Realm Session，后者依据
 结构化`outbound_queue_rejected`日志确认真实TLS已有积压后关闭Realm–Chat链路；不能互相替代。
 
-`scripts/run-chat-acceptance.sh`使用所选preset的实际binaryDir和公共构建预算，冻结整个工作区及
-配置SHA256，对照CTest发现清单、必需分组和故障矩阵；归档JUnit/GTest、数据库/回收属性、
-包含零值拒绝计数的实际HTTP指标及原始服务日志。缺项、跳过、失败或运行中源码变化均非零，
+`scripts/run-chat-acceptance.sh` 使用所选 preset 的实际 binaryDir 和公共构建预算，核对运行前后的
+工作区与配置 SHA256。报告逐例对照 CTest 发现清单、JUnit、原始 GTest、必需分组与故障矩阵。
+多进程旅程保留数据库和回收属性。各进程的结构化日志按服务实例核对，慢端日志还要证明真实
+TLS 出站满额。每份 Chat 或 Realm 的 HTTP 样本独立核对零值拒绝计数和三种发送结果。
+缺项、重复、跳过、失败或运行中源码变化均非零，
 每轮目录连同tar.gz和SHA256保留，macOS/Linux CI再以
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact持久上传且缺文件即失败；configure失败在已有登记时
 仍写actual binaryDir，否则落到`.local/acceptance/chat-reference-loop/`。该入口证明本机TLS/TCP多进程边界；双平台当前源码全量、

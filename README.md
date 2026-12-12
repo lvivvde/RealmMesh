@@ -123,8 +123,10 @@ Chat C1–C5 本机多进程统一验收（沿用所选 preset 的实际 binaryD
 ./scripts/run-chat-acceptance.sh --preset dev --jobs 6
 ```
 
-每次运行在 `acceptance/chat-reference-loop/` 下保留独立报告、JUnit/GTest、实际 HTTP 指标、
-原始服务日志、tar.gz 与 SHA256；缺组、缺证据、跳过、失败或运行中源码变化均返回非零。
+每次运行在所选构建目录的 `acceptance/chat-reference-loop/` 下保留报告、原始证据和归档。
+报告逐例核对 CTest 发现清单、JUnit 与 GTest 原文，并按用例和服务实例检查日志及应采集的
+HTTP 指标。缺项、重复、跳过、失败或运行中源码与配置变化均返回非零。
+下载后在归档所在目录执行 `shasum -a 256 -c <运行编号>.tar.gz.sha256` 即可校验。
 macOS/Linux CI 还会将报告、归档及校验文件持久上传为
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact；configure 失败也会先写入已登记 binaryDir，
 未有登记时退到 `.local/acceptance/chat-reference-loop/`，不会只留临时日志。
