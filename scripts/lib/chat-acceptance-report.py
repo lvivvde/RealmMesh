@@ -99,6 +99,14 @@ METRICS = {
 }
 OUTCOME_METRICS = {"chat_send_total", "realm_chat_send_total"}
 OUTCOMES = {"accepted", "rejected", "unknown"}
+LATENCY_METRICS = {
+    "chat_": ("chat_send_duration_seconds", "outcome"),
+    "realm_chat_": ("realm_chat_operation_seconds", "operation"),
+}
+LATENCY_BOUNDS = (
+    "0.005", "0.01", "0.025", "0.05", "0.075", "0.1", "0.25", "0.5",
+    "0.75", "1", "2.5", "5", "7.5", "10", "+Inf",
+)
 HTTP_SAMPLES = {
     LOGIN: {"chat-dev-01", "realm-dev-01"},
     ORDERING: {"chat-dev-01"},
@@ -278,26 +286,73 @@ def read_cases(output, errors):
     return cases
 
 
+def send_latency(prefix, counts, samples, relative, errors):
+    metric, label = LATENCY_METRICS[prefix]
+    expected = {"send": None} if prefix == "realm_chat_" else counts
+    series = {}
+    for name, labels, value in samples:
+        if not name.startswith(metric + "_"):
+            continue
+        part = name[len(metric) + 1:]
+        match = re.fullmatch(label + r'="([^"]+)"(?:,le="([^"]+)")?', labels)
+        if not match:
+            errors.append(f"{relative} 无效的延迟标签 {name}")
+            continue
+        key, bound = match.groups()
+        if prefix == "realm_chat_" and key != "send":
+            continue
+        fields = series.setdefault(key, {})
+        field = bound if part == "bucket" else part
+        if (key not in expected or part not in {"bucket", "count", "sum"}
+                or (part == "bucket") != (bound is not None)
+                or field in fields or value < 0 or (part != "sum" and not value.is_integer())):
+            errors.append(f"{relative} 无效或重复的延迟样本 {name} {key}")
+            continue
+        fields[field] = value
+
+    evidence = {}
+    for key, total in sorted(expected.items()):
+        if total == 0 and key not in series:
+            continue
+        fields = series.get(key, {})
+        if fields.keys() != {"count", "sum", *LATENCY_BOUNDS}:
+            errors.append(f"{relative} 延迟直方图不完整 {metric} {key}")
+            continue
+        count = fields["count"]
+        buckets = [fields[bound] for bound in LATENCY_BOUNDS]
+        if (buckets != sorted(buckets) or buckets[-1] != count
+                or (total is None and count == 0)
+                or (total is not None and count != total)
+                or (count == 0 and fields["sum"] != 0)):
+            errors.append(f"{relative} 延迟直方图与计数不符 {metric} {key}")
+            continue
+        evidence[key] = {"count": int(count), "sum_seconds": fields["sum"]}
+    return evidence
+
+
 def metric_evidence(output, errors):
     observed = set()
     outcomes = {name: set() for name in OUTCOME_METRICS}
     required = {name.partition(".")[2]: instances for name, instances in HTTP_SAMPLES.items()}
     samples = {}
+    latency = {}
     metric_pattern = re.compile(
-        r"([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([^\s]+)$"
+        r"([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([^\s]+)$"
     )
     services = output / "services"
     for path in sorted(services.glob("*/*.prom")):
         relative = str(path.relative_to(output))
         instances = set()
         metrics = set()
-        results = {name: set() for name in OUTCOME_METRICS}
+        results = {name: {} for name in OUTCOME_METRICS}
+        durations = []
         for line in require_log(path, output, errors, "HTTP 指标样本").splitlines():
             if not line or line.startswith("#"):
                 continue
             match = metric_pattern.match(line)
             try:
-                valid = match is not None and math.isfinite(float(match[2]))
+                value = float(match[3]) if match else math.nan
+                valid = math.isfinite(value)
             except ValueError:
                 valid = False
             if not valid:
@@ -307,9 +362,14 @@ def metric_evidence(output, errors):
             metrics.add(name)
             instances.update(re.findall(r'\bservice_instance="([^"]+)"', line))
             if name in results:
-                outcome = re.search(r'\boutcome="([^"]+)"', line)
-                if outcome:
-                    results[name].add(outcome[1])
+                outcome = re.fullmatch(r'outcome="([^"]+)"', match[2] or "")
+                if (not outcome or outcome[1] not in OUTCOMES or outcome[1] in results[name]
+                        or value < 0 or not value.is_integer()):
+                    errors.append(f"{relative} 无效或重复的结果计数 {name}")
+                else:
+                    results[name][outcome[1]] = int(value)
+            if any(name.startswith(metric + "_") for metric, _ in LATENCY_METRICS.values()):
+                durations.append((name, match[2] or "", value))
         if len(instances) != 1 or not instances <= required.get(path.parent.name, set()):
             errors.append("HTTP 指标样本没有对应的服务实例：" + relative)
             continue
@@ -323,9 +383,10 @@ def metric_evidence(output, errors):
         if missing:
             errors.append(f"{relative} 缺少实际 HTTP 指标（含零值）：" + ", ".join(sorted(missing)))
         send = prefix + "send_total"
-        missing = OUTCOMES - results[send]
+        missing = OUTCOMES - results[send].keys()
         if missing:
             errors.append(f"{relative} 缺少实际结果指标 {send}：" + ", ".join(sorted(missing)))
+        latency[relative] = send_latency(prefix, results[send], durations, relative, errors)
         outcomes[send].update(results[send])
         observed.update(metrics)
     for test, instances in required.items():
@@ -334,9 +395,13 @@ def metric_evidence(output, errors):
     return {
         "samples": sorted(path for values in samples.values() for path in values.values()),
         "samples_by_instance": samples,
+        "send_latency": latency,
         "observed_names": sorted(observed),
         "outcomes": {name: sorted(values) for name, values in outcomes.items()},
-        "required_names": sorted(METRICS | OUTCOME_METRICS),
+        "required_names": sorted(METRICS | OUTCOME_METRICS | {
+            f"{metric}_{part}" for metric, _ in LATENCY_METRICS.values()
+            for part in ("bucket", "sum", "count")
+        }),
     }
 
 
@@ -522,6 +587,16 @@ def finish(root, output, value):
     lines += ["## 故障矩阵", "", "| 边界 | 必须通过的用例 |", "|---|---|"]
     lines += [
         f"| {axis} | {'、'.join(required)} |" for axis, required in MATRIX.items()
+    ]
+    lines += [
+        "", "## 发送延迟", "",
+        "Chat 按结果统计。Realm 的 send 只计入已入队的发送操作。",
+        "", "| HTTP 样本 | 结果或操作 | 次数 | 总耗时（秒） |", "|---|---|---:|---:|",
+    ]
+    lines += [
+        f"| {path} | {key} | {series['count']} | {series['sum_seconds']} |"
+        for path, latencies in metrics["send_latency"].items()
+        for key, series in latencies.items()
     ]
     lines += ["", "## 逐例结果", "", "| 用例 | 秒 | 结果 |", "|---|---:|---|"]
     lines += [
