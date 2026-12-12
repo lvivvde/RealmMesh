@@ -138,5 +138,5 @@ TEST_F(MutualTlsTest, WrongAlpnCannotReachService) {
     EXPECT_EQ(opened_, 0);
     EXPECT_EQ(messages_, 0);
 }
-}  // namespace
-}  // namespace realm::network
+}
+}

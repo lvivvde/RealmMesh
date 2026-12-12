@@ -27,8 +27,6 @@
 namespace realm::service_host {
 namespace {
 
-/// TLS 证书/会话票据环境变量守护:指向 CMake 预生成的自签证书与固定
-/// 测试密钥,析构时还原。
 class ScopedTlsEnvironment final {
 public:
     ScopedTlsEnvironment() {
@@ -81,7 +79,6 @@ public:
     }
 };
 
-/// TCP 探活:能连上 127.0.0.1:<port> 即视为监听中。
 [[nodiscard]] bool tcp_port_accepts_connections(std::uint16_t port) {
     const int descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) return false;
@@ -120,8 +117,6 @@ public:
     return contents;
 }
 
-/// 同时打开 count 个监听套接字后再取端口,保证返回的端口互不相同:逐个
-/// 取端口时操作系统可能把刚释放的同一个临时端口再分回来。
 [[nodiscard]] std::vector<std::uint16_t> unused_tcp_ports(std::size_t count) {
     std::vector<std::unique_ptr<network::TcpListener>> listeners;
     std::vector<std::uint16_t> ports;
@@ -135,9 +130,6 @@ public:
     return ports;
 }
 
-/// 把服务配置里的固定端口改写成一组空闲端口。两处静态下游指向(realm →
-/// gateway、gateway → realm)必须随监听端口同步改写,否则按配置直连的
-/// 路径会落到别的进程或空端口。
 void use_free_ports(
     const std::filesystem::path& root,
     std::uint16_t realm_port,
@@ -149,8 +141,6 @@ void use_free_ports(
     realm = replace_all(realm, "metrics_port = 9102", "metrics_port = 0");
     ASSERT_TRUE(write_file(realm_path, realm));
 
-    // gateway.lua 里 listen_port = 8000 出现两次(TCP 与其伴随传输),
-    // 两处都要指向同一个空闲端口。
     const auto gateway_path = root / "services" / "gateway.lua";
     auto gateway = read_file(gateway_path);
     gateway = replace_all(gateway, "listen_port = 8000",
@@ -161,11 +151,6 @@ void use_free_ports(
     ASSERT_TRUE(write_file(gateway_path, gateway));
 }
 
-/// 拷贝真实 configs 到临时目录后确保服务发现关闭:
-/// - LayeredConfigLoader 会把日志写进 <root>/logs/,拷贝避免污染源码树;
-/// - 本环境无 etcd,而发现开启时 ServiceHost 的 ready 语义要求注册成功
-///   (Task 4 契约),start_all 会整体失败;源配置默认 enabled = false,
-///   替换仅为幂等兜底。端口由调用方随后改写成空闲端口(见 use_free_ports)。
 [[nodiscard]] bool copy_configs_with_discovery_disabled(
     const std::filesystem::path& source, const std::filesystem::path& target) {
     std::error_code error;
@@ -201,7 +186,6 @@ void use_free_ports(
     output << contents;
     if (!output) return false;
 
-    // realm/gateway 启动即连 Player Data Store:改指本进程共享的 mongod。
     realm::test_support::point_player_data_at(
         target,
         realm::test_support::MongodProcess::shared(),
@@ -209,17 +193,12 @@ void use_free_ports(
     return true;
 }
 
-/// 模式 1(全拓扑一体)E2E:真实配置起 realm → gateway,
-/// entry 放行、依赖端口可连、整体关停后全部停止。
 TEST(MeshHostE2ETest, AllInOneStartsAndStopsCleanly) {
     const ScopedTlsEnvironment tls_environment;
     const std::filesystem::path source = REALMMESH_SOURCE_DIR "/configs";
     const test_support::TemporaryDirectory scratch("mesh-host-e2e-");
     ASSERT_TRUE(copy_configs_with_discovery_disabled(source, scratch.path()));
 
-    // 配置里的固定端口在本机可能被占用(macOS ControlCenter 的 AirPlay
-    // Receiver 就常占 7000 附近),所以改用一组当前空闲的端口,而不是依赖
-    // 配置里的默认值。
     const auto ports = unused_tcp_ports(2);
     const auto realm_port = ports.at(0);
     const auto gateway_port = ports.at(1);
@@ -232,12 +211,8 @@ TEST(MeshHostE2ETest, AllInOneStartsAndStopsCleanly) {
     MeshHost mesh(scratch.path(), specs, mesh_host::game_service_modules());
     ASSERT_TRUE(mesh.start_all());
     EXPECT_TRUE(mesh.entry_ready());
-    // 依赖服务端口可连:realm 的监听端口 TCP 探活成功。
     EXPECT_TRUE(tcp_port_accepts_connections(realm_port));
 
-    // /metrics 组装(#47):帧尾发布依赖 tick 节拍(MeshHost 不自转
-    // 线程,由外部驱动),注册表渲染的 edge_* 段落先于既有 service_ready
-    // gauge(拼接顺序不变)。
     std::string metrics_text;
     for (int attempt = 0; attempt < 1000; ++attempt) {
         mesh.tick();
@@ -261,5 +236,5 @@ TEST(MeshHostE2ETest, AllInOneStartsAndStopsCleanly) {
     EXPECT_FALSE(test_modules::edge_runtime(mesh.service("realm")).running());
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

@@ -2,7 +2,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
-#include <openssl/x509v3.h>
+#include "client_identity.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -45,21 +45,12 @@ int verify_client(X509_STORE_CTX* store, void* argument) {
     const auto& identities =
         *static_cast<const std::vector<std::string>*>(argument);
     auto* certificate = X509_STORE_CTX_get0_cert(store);
-    for (const auto& identity : identities) {
-        if (X509_check_host(
-                certificate,
-                identity.c_str(),
-                identity.size(),
-                X509_CHECK_FLAG_NEVER_CHECK_SUBJECT |
-                    X509_CHECK_FLAG_NO_WILDCARDS,
-                nullptr) == 1)
-            return 1;
-    }
+    if (!match_client_identity(certificate, identities).empty()) return 1;
     X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
     return 0;
 }
 
-}  // namespace
+}
 
 TlsServerContext::TlsServerContext(
     const TransportConfig::TlsServerIdentity& identity) {
@@ -134,4 +125,4 @@ SSL_CTX* TlsServerContext::native_handle() const noexcept {
     return context_.get();
 }
 
-}  // namespace realm::network
+}

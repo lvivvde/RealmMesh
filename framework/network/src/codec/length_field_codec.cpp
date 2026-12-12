@@ -18,7 +18,7 @@ std::uint32_t decode_length(std::span<const std::byte> header) noexcept {
     return length;
 }
 
-}  // namespace
+}
 
 LengthFieldCodec::LengthFieldCodec(std::size_t max_payload_size)
     : max_payload_size_(max_payload_size) {}
@@ -64,4 +64,4 @@ DecodeResult LengthFieldCodec::try_decode(ByteBuffer& buffer) const {
     return {DecodeStatus::FrameReady, std::move(payload)};
 }
 
-}  // namespace realm::network
+}

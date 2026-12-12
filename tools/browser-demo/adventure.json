@@ -1,0 +1,84 @@
+{
+  "scenes": [
+    {
+      "id": 1,
+      "name": "松风营地",
+      "description": "松林间的旅人营地。沿小径寻找教官，或搭船前往遗迹。"
+    },
+    {
+      "id": 2,
+      "name": "星落遗迹",
+      "description": "散落着古老星石的遗址。守卫在石阵边传授战技。"
+    }
+  ],
+  "npcs": [
+    {
+      "id": "guide",
+      "sceneId": 1,
+      "x": 1,
+      "y": 1,
+      "name": "阿岚",
+      "role": "营地向导",
+      "label": "交谈",
+      "action": "talk",
+      "dialogue": "沿路往东走，到木桩前找林教官练习。想探访星落遗迹，就去南面的渡口。"
+    },
+    {
+      "id": "trainer",
+      "sceneId": 1,
+      "x": 4,
+      "y": 2,
+      "name": "林教官",
+      "role": "战技教官",
+      "label": "训练",
+      "action": "train",
+      "dialogue": "脚下站稳，再出一剑。很好，这次训练完成了！"
+    },
+    {
+      "id": "boatman",
+      "sceneId": 1,
+      "x": 2,
+      "y": 5,
+      "name": "老舟",
+      "role": "渡船人",
+      "label": "渡往遗迹",
+      "action": "travel",
+      "dialogue": "坐稳了，前面就是星落遗迹。",
+      "target": 2
+    },
+    {
+      "id": "keeper",
+      "sceneId": 2,
+      "x": 1,
+      "y": 2,
+      "name": "绫星",
+      "role": "遗迹学者",
+      "label": "交谈",
+      "action": "talk",
+      "dialogue": "星石上的刻痕是守卫留下的练剑记录。往东去找石卫，你也能在这里留下自己的成绩。"
+    },
+    {
+      "id": "sentinel",
+      "sceneId": 2,
+      "x": 4,
+      "y": 3,
+      "name": "石卫",
+      "role": "遗迹守卫",
+      "label": "对练",
+      "action": "train",
+      "dialogue": "你接住了守卫的最后一击。这轮对练结束！"
+    },
+    {
+      "id": "ferryman",
+      "sceneId": 2,
+      "x": 2,
+      "y": 5,
+      "name": "芦笙",
+      "role": "摆渡人",
+      "label": "返回营地",
+      "action": "travel",
+      "dialogue": "船已靠岸，松风营地到了。",
+      "target": 1
+    }
+  ]
+}

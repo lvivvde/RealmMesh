@@ -5,6 +5,7 @@
 #include <sol/sol.hpp>
 
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,7 +24,48 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
-}  // namespace
+[[nodiscard]] std::optional<sol::table> npc_options(
+    const sol::table& realm, const char* feature, bool& enabled) {
+    const auto section = realm.raw_get<sol::object>(feature);
+    if (section == sol::lua_nil) return std::nullopt;
+    const auto path = std::string{"realm."} + feature;
+    if (!section.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
+    const auto options = section.as<sol::table>();
+    const auto flag = options.raw_get<sol::object>("enabled");
+    if (flag != sol::lua_nil) {
+        if (flag.get_type() != sol::type::boolean)
+            throw std::invalid_argument(path + ".enabled must be boolean");
+        enabled = flag.as<bool>();
+    }
+    return options;
+}
+
+[[nodiscard]] common::SceneLocation npc_location(
+    const sol::table& options, const char* feature, const char* npc, common::SceneLocation fallback) {
+    const auto value = options.raw_get<sol::object>(npc);
+    if (value == sol::lua_nil) return fallback;
+    const auto path = std::string{"realm."} + feature + "." + npc;
+    if (!value.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
+    const auto fields = value.as<sol::table>();
+    const auto integer = [&](const char* field, lua_Integer low, lua_Integer high) {
+        const auto item = fields.raw_get<sol::object>(field);
+        // Lua 的数值字符串与小数在转换为 lua_Integer 时可能被隐式转换。
+        auto* lua = item.lua_state();
+        item.push();
+        const bool is_integer = lua_isinteger(lua, -1);
+        const auto number = lua_tointeger(lua, -1);
+        lua_pop(lua, 1);
+        if (!is_integer || number < low || number > high)
+            throw std::invalid_argument(path + "." + field + " must be an integer in range");
+        return number;
+    };
+    return {
+        static_cast<std::uint64_t>(integer("shard_id", 1, common::scene_counter_max)),
+        static_cast<std::int32_t>(integer("x", 0, common::scene_coordinate_max)),
+        static_cast<std::int32_t>(integer("y", 0, common::scene_coordinate_max))};
+}
+
+}
 
 RealmConfig parse_realm_config(const sol::table& root) {
     const sol::object section = root.raw_get<sol::object>("realm");
@@ -53,6 +95,16 @@ RealmConfig parse_realm_config(const sol::table& root) {
             static_cast<std::size_t>(config.retry_after.count())))};
     config.max_events_per_frame = optional_positive(
         root, "max_events_per_frame", config.max_events_per_frame);
+    if (const auto letter = npc_options(table, "expedition_letter", config.expedition_letter_enabled)) {
+        config.expedition_letter_guide = npc_location(
+            *letter, "expedition_letter", "guide", config.expedition_letter_guide);
+        config.expedition_letter_keeper = npc_location(
+            *letter, "expedition_letter", "keeper", config.expedition_letter_keeper);
+    }
+    if (const auto supply = npc_options(table, "camp_supply", config.camp_supply_enabled)) {
+        config.camp_supply_trainer = npc_location(
+            *supply, "camp_supply", "trainer", config.camp_supply_trainer);
+    }
     const sol::object scene = table.raw_get<sol::object>("scene");
     if (scene != sol::lua_nil) {
         if (!scene.is<sol::table>())
@@ -218,4 +270,4 @@ RealmConfig parse_realm_config(const sol::table& root) {
     return config;
 }
 
-}  // namespace realm::game::realm
+}

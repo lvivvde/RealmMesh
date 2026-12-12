@@ -1,12 +1,5 @@
 #pragma once
 
-/// 真实单节点 etcd 的测试夹具。网关的准入消费存储是线性一致存储
-/// (ADR-0009),attach 路径真实依赖它:用自己写的假 CAS 替身去证明外部
-/// 系统的契约,缺陷无法归因,所以跨进程用例自带一个真 etcd 进程。
-///
-/// 二进制由 ./scripts/install-etcd.sh 安装到 .tools/(可用
-/// REALMMESH_ETCD_BINARY 覆盖);缺失即抛错而不是静默跳过 —— 少测一条
-/// 链路应当是一次可见的失败。
 
 #include <arpa/inet.h>
 #include <signal.h>
@@ -29,8 +22,6 @@
 
 namespace realm::test_support {
 
-/// 同时绑定全部探测套接字后再回读端口,保证返回值互不相同:逐个取端口时
-/// 内核可能把刚释放的同一个临时端口再分回来。
 [[nodiscard]] inline std::vector<std::uint16_t> unused_loopback_ports(
     std::size_t count) {
     std::vector<int> descriptors;
@@ -68,7 +59,6 @@ namespace realm::test_support {
     return ports;
 }
 
-/// 裸 connect 探活:端口是否已被监听。
 [[nodiscard]] inline bool loopback_port_open(std::uint16_t port) {
     const int descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) return false;
@@ -85,8 +75,6 @@ namespace realm::test_support {
     return open;
 }
 
-/// etcd 开始监听后仍可能处于首次选举窗口。只有健康端点明确报告
-/// 可用，才能让依赖 fail-closed 持久化存储的服务开始启动。
 [[nodiscard]] inline bool etcd_health_ready(std::uint16_t port) {
     const int descriptor = ::socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) return false;
@@ -215,7 +203,6 @@ public:
         std::filesystem::remove_all(data_dir_, error);
     }
 
-    /// 保留进程和数据目录，只暂停对外服务，用于可恢复依赖故障注入。
     void pause() {
         if (pid_ <= 0 || ::kill(pid_, SIGSTOP) != 0) {
             throw std::runtime_error("cannot pause etcd process");
@@ -234,8 +221,6 @@ public:
         return "http://127.0.0.1:" + std::to_string(client_port_);
     }
 
-    /// 裸端口可连接不代表单节点 etcd 已完成首次选举;等健康端点
-    /// 明确报告可用，避免 fail-closed 服务把启动窗口误判成存储故障。
     void wait_ready(std::chrono::milliseconds timeout =
                         std::chrono::milliseconds{10'000}) {
         using namespace std::chrono_literals;
@@ -253,8 +238,6 @@ private:
         if (override_path != nullptr && *override_path != '\0') {
             return override_path;
         }
-        // 用例目标通常注入 REALMMESH_TEST_SOURCE_DIR 指向仓库根;未注入时
-        // 退回 PATH 上的 etcd,仍找不到就在构造处带安装提示失败。
 #ifdef REALMMESH_TEST_SOURCE_DIR
         const std::filesystem::path in_tree =
             std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) / ".tools" /
@@ -273,4 +256,4 @@ private:
     bool paused_{false};
 };
 
-}  // namespace realm::test_support
+}

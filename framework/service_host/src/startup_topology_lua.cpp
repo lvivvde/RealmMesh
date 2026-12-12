@@ -79,4 +79,4 @@ std::vector<ServiceSpec> load_topology(
     return specs;
 }
 
-}  // namespace realm::service_host
+}

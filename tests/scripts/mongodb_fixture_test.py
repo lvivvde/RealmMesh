@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise fixture initialization through real, isolated MongoDB processes."""
 import argparse
 import contextlib
 import os
@@ -162,7 +161,6 @@ class MongoFixtureContract(unittest.TestCase):
                     self.assertEqual(list(root.glob('realmmesh-mongod-*')), [])
                     reclaimed = True
                 finally:
-                    # Only a failed probe needs emergency cleanup of its own child.
                     if not reclaimed and (root / 'pid').exists():
                         pid = int((root / 'pid').read_text())
                         try:

@@ -46,8 +46,6 @@ struct PipelineSession {
     bool closing{false};
     bool fetch_reserved{false};
     std::uint64_t account_id{0};
-    /// 目前只有一个 Realm;票据只绑账号与 Realm,角色在 Realm 内选择
-    /// (ADR-0013)。
     std::uint32_t realm_id{1};
     std::optional<GatewayAdmissionReservation> admission_reservation;
     unsigned fetch_failures{0};
@@ -103,7 +101,7 @@ struct PipelineSession {
     return std::chrono::milliseconds{count * multiplier};
 }
 
-}  // namespace
+}
 
 class GatewayLoginPipeline::Impl final {
 public:
@@ -202,10 +200,6 @@ private:
                 schedule_close(session);
                 continue;
             }
-            // Keep the pre-ingress envelope guard cheap and bounded. Non-attach
-            // messages (including retired IDs) retain the existing
-            // not-authenticated wire response; only a recognized attach enters
-            // credential normalization/rate limiting.
             if (event.payload.size() >
                 config_.credential_ingress.max_attach_envelope_bytes) {
                 schedule_close(session);
@@ -402,8 +396,6 @@ private:
             }
 
             if (completion.status == AccountFetchStatus::NotEligible) {
-                // 封禁/不在白名单是确定性结果:立即以终态拒绝,
-                // 不重试,也不与数据源故障共用退避路径(#98)。
                 if (logger_ != nullptr) {
                     static_cast<void>(logger_->info(
                         "edge_fetch_not_eligible",
@@ -424,8 +416,6 @@ private:
         }
     }
 
-    /// 单次拉取超过 fetch_timeout 即取消:运行中的查询无法打断,它继续占用
-    /// 端口的工作槽位(真实背压),但会话不再等它,按 Unavailable 计失败。
     void apply_fetch_timeouts(std::chrono::steady_clock::time_point now) {
         for (auto& [session_id, session] : sessions_) {
             if (session.closing || !session.active_attempt.has_value() ||
@@ -474,8 +464,6 @@ private:
                     session_id.value,
                     observability::DataClass::Internal)}));
         }
-        // Admission Grant 已在 accept 时消费:客户端只能重走 Login Verifier,
-        // retry_after 提示它别立刻压回正在故障的数据源。
         schedule_decline(
             session,
             common::edge_error_player_data_unavailable,
@@ -629,8 +617,6 @@ private:
                 session.admission_reservation.reset();
                 if (*admission_transition !=
                     GatewayAdmissionTransitionStatus::Applied) {
-                    // accept 已进入 Primary Transport，存储提交若丢失或
-                    // 结果不确定，绝不继续 Fetching，也绝不补 release。
                     release_fetch_reservation(session);
                     session.closing = true;
                     session.intent = RuntimeIntent{IntentKind::Close, {}};
@@ -941,4 +927,4 @@ GatewayLoginAdvanceResult GatewayLoginPipeline::advance(
     return impl_->advance(std::move(frame));
 }
 
-}  // namespace realm::game::gateway
+}

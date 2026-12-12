@@ -9,7 +9,6 @@
 namespace realm::network::client {
 namespace {
 
-/// 定位 `"name"` 后跳过冒号与空白,返回值起点;找不到返回 nullopt。
 [[nodiscard]] std::optional<std::size_t> value_start(
     std::string_view body,
     std::string_view name) {
@@ -29,7 +28,7 @@ namespace {
     return body.size() - rest.size();
 }
 
-}  // namespace
+}
 
 std::optional<std::string> extract_json_string_field(
     std::string_view body,
@@ -63,4 +62,4 @@ std::optional<std::int64_t> extract_json_int_field(
     return parsed;
 }
 
-}  // namespace realm::network::client
+}

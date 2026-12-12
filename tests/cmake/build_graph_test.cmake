@@ -39,7 +39,6 @@ function(expect_error label error expected)
     message(STATUS "ok: ${label} rejected (${expected})")
 endfunction()
 
-# Writes an executable stand-in for ninja that prints <output> and exits with <status>.
 function(fake_ninja name output status)
     set(path "${work}/bin/${name}")
     file(WRITE "${path}" "#!/bin/sh\necho '${output}'\nexit ${status}\n")
@@ -54,7 +53,6 @@ fake_ninja(ninja-garbage "not a version" 0)
 fake_ninja(ninja-broken "1.13.2" 3)
 set(bin "${work}/bin")
 
-# --- realmmesh_check_ninja ---------------------------------------------------
 realmmesh_check_ninja("Unix Makefiles" "" error)
 expect_ok("Make generator needs no ninja" "${error}")
 
@@ -77,7 +75,6 @@ expect_error("ninja unparseable version" "${error}" "not a version")
 realmmesh_check_ninja("Ninja" "${bin}/ninja-broken" error)
 expect_error("ninja that fails to run" "${error}" "--version")
 
-# --- realmmesh_require_ninja stops before project() ---------------------------
 set(hint_source "${work}/hint-src")
 file(MAKE_DIRECTORY "${hint_source}")
 file(WRITE "${hint_source}/CMakeLists.txt" "
@@ -103,7 +100,6 @@ if(NOT position EQUAL -1)
     message(FATAL_ERROR "realmmesh_require_ninja did not stop the configure:\n${output}")
 endif()
 
-# --- realmmesh_use_ninja_link_pool ---------------------------------------------
 find_program(real_ninja NAMES ninja-build ninja)
 if(NOT real_ninja)
     message(FATAL_ERROR "the link pool case needs a real ninja on PATH")
@@ -145,7 +141,6 @@ string(REGEX MATCH "pool ${REALMMESH_NINJA_LINK_POOL}\n  depth = 1\n" pool_decla
 if(pool_declaration STREQUAL "")
     message(FATAL_ERROR "the generated Ninja files do not declare pool ${REALMMESH_NINJA_LINK_POOL} with depth 1")
 endif()
-# Link comments name the output file (sub/libpool_static.a, pool_main, ...).
 foreach(target pool_main pool_static pool_shared)
     string(REGEX MATCH "# Link the [^\n]*${target}[^\n]*\n[^#]*" link_edge "${build_ninja}")
     string(FIND "${link_edge}" "pool = ${REALMMESH_NINJA_LINK_POOL}" position)
@@ -161,9 +156,6 @@ if(link_edge STREQUAL "" OR NOT position EQUAL -1)
 endif()
 message(STATUS "ok: pool_free links outside the pool")
 
-# --- the project's own build graph ---------------------------------------------
-# Returns the Ninja edge that follows the exact comment <header> (up to the next
-# comment line), or an empty string when the header is absent.
 function(edge_after build_ninja header out_edge)
     string(FIND "${build_ninja}" "${header}\n" start)
     if(start EQUAL -1)
@@ -201,7 +193,6 @@ else()
     message(STATUS "ok: ${header} (outside the pool)")
 endif()
 
-# --- libsodium install manifest ------------------------------------------------
 function(check_sodium_tree label tree out_error)
     execute_process(
         COMMAND "${REALM_MESH_TEST_CMAKE_COMMAND}" "-DREALMMESH_SODIUM_INSTALL_DIR=${tree}"
@@ -221,7 +212,6 @@ set(tree "${work}/sodium-install")
 foreach(file IN LISTS REALMMESH_SODIUM_INSTALLED_FILES)
     file(WRITE "${tree}/${file}" "")
 endforeach()
-# Installed but not consumed: not part of the manifest, never flagged.
 file(WRITE "${tree}/lib/libsodium.la" "")
 file(WRITE "${tree}/lib/pkgconfig/libsodium.pc" "")
 check_sodium_tree("complete tree" "${tree}" error)

@@ -1,7 +1,9 @@
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/game/common/player_data_mongo_uri.hpp"
 
 #include "realmmesh/scripting/lua_runtime.hpp"
 
+#include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/basic/kvp.hpp>
 #include <bsoncxx/document/element.hpp>
@@ -52,12 +54,10 @@ constexpr std::string_view characters_collection = "characters";
 constexpr std::string_view metadata_collection = "store_metadata";
 constexpr std::string_view bootstrap_marker = "legacy_account_bootstrap";
 constexpr std::string_view schema_marker = "schema";
-/// 2:角色带 exp / last_training_seq,(realm_id, name) 唯一(#93)。
 constexpr std::int64_t schema_version = 2;
 constexpr std::size_t character_id_attempts = 8;
 constexpr int duplicate_key_code = 11000;
 
-/// 领域编号是 uint64,库内以 int64 按位存放：取值范围不收窄(ADR-0011)。
 [[nodiscard]] std::int64_t database_id(
     std::uint64_t value, std::string_view field) {
     if (value == 0) {
@@ -75,7 +75,6 @@ constexpr int duplicate_key_code = 11000;
     return std::bit_cast<std::uint64_t>(element.get_int64().value);
 }
 
-/// 经验、训练序号等非负计数;库内同样以 int64 存放。
 [[nodiscard]] std::int64_t database_counter(
     std::uint64_t value, std::string_view field) {
     if (value >
@@ -96,7 +95,7 @@ constexpr int duplicate_key_code = 11000;
 
 [[nodiscard]] bool domain_flag(const bsoncxx::document::element& element) {
     if (!element || element.type() != bsoncxx::type::k_bool) {
-        throw PlayerDataError("database contains an invalid account flag");
+        throw PlayerDataError("database contains an invalid boolean flag");
     }
     return element.get_bool().value;
 }
@@ -109,17 +108,33 @@ constexpr int duplicate_key_code = 11000;
     return std::string(element.get_string().value);
 }
 
+enum class Accessory { TrainingToken, StarChartRubbing };
+
+[[nodiscard]] bool equipped_from(const bsoncxx::document::element& equipped) {
+    return equipped && domain_flag(equipped);
+}
+
 [[nodiscard]] RealmCharacter realm_character_from(
     const bsoncxx::document::view& view) {
+    // 徽记随训练首次增发；旧角色的历史训练不补发。
+    const auto tokens = view["training_tokens"];
+    const auto packs = view["supply_packs"];
+    const auto letter = view["expedition_letter_stage"];
+    const auto stage = letter ? domain_counter(letter) : 0;
+    if (stage > 2) throw PlayerDataError("database contains an invalid expedition letter stage");
     return RealmCharacter{
         .character_id = domain_id(view["_id"]),
         .name = domain_string(view["name"]),
         .exp = domain_counter(view["exp"]),
         .last_training_seq = domain_counter(view["last_training_seq"]),
+        .training_tokens = tokens ? domain_counter(tokens) : 0,
+        .expedition_letter_stage = static_cast<std::uint32_t>(stage),
+        .training_token_equipped = equipped_from(view["training_token_equipped"]),
+        .star_chart_rubbing_equipped = equipped_from(view["star_chart_rubbing_equipped"]),
+        .supply_packs = packs ? domain_counter(packs) : 0,
     };
 }
 
-/// 随机非零 63 位角色编号:最高位恒 0,库内 int64 存放后仍为正数。
 [[nodiscard]] std::uint64_t random_character_id() {
     std::uint64_t value = 0;
     while (value == 0) {
@@ -137,8 +152,6 @@ constexpr int duplicate_key_code = 11000;
     return error.code().value() == duplicate_key_code;
 }
 
-/// 驱动与 BSON 异常统一映射为 PlayerDataError,调用方(Login Verifier 503、
-/// Gateway Unavailable)只需识别这一种数据源故障。
 template <typename Function>
 decltype(auto) translate_driver_errors(Function&& function) {
     try {
@@ -150,8 +163,6 @@ decltype(auto) translate_driver_errors(Function&& function) {
     }
 }
 
-/// 每进程只能存在一个驱动实例；三个服务在同一进程内(测试、all-in-one)
-/// 各自构造存储时共享它。
 void ensure_driver_instance() {
     static const mongocxx::instance instance{};
 }
@@ -167,8 +178,11 @@ void ensure_driver_instance() {
 
 /// 超时只从 player_data 配置进入 URI;URI 自带同名参数会让两处配置
 /// 互相覆盖，直接拒绝。
-[[nodiscard]] mongocxx::uri configured_uri(
+}
+
+std::string player_data_mongo_uri(
     std::string uri, const MongoPlayerDataOptions& options) {
+    ensure_driver_instance();
     if (uri.empty()) throw PlayerDataError("player data uri must not be empty");
     const auto server_selection = timeout_ms(
         options.server_selection_timeout, "server_selection_timeout");
@@ -195,8 +209,10 @@ void ensure_driver_instance() {
     uri += "serverSelectionTimeoutMS=" + std::to_string(server_selection) +
            "&socketTimeoutMS=" + std::to_string(socket) +
            "&waitQueueTimeoutMS=" + std::to_string(pool_wait);
-    return mongocxx::uri{uri};
+    return uri;
 }
+
+namespace {
 
 [[nodiscard]] std::string credential_hash(
     std::string_view credential, CredentialHashCost cost) {
@@ -312,7 +328,7 @@ struct BootstrapAccount final {
     return accounts;
 }
 
-}  // namespace
+}
 
 namespace {
 constexpr std::string_view scenes_collection = "character_scenes";
@@ -582,7 +598,7 @@ SceneWriteOutcome check_scene_transition(
     }
     return SceneWriteOutcome::Committed;
 }
-}  // namespace
+}
 
 namespace {
 bsoncxx::document::value instance_fields(const SceneInstanceState& record) {
@@ -683,9 +699,9 @@ public:
         if (sodium_init() < 0) {
             throw PlayerDataError("failed to initialize credential hashing");
         }
-        ensure_driver_instance();
         translate_driver_errors([&] {
-            pool_.emplace(configured_uri(std::move(uri), options));
+            pool_.emplace(mongocxx::uri{
+                player_data_mongo_uri(std::move(uri), options)});
             auto client = pool_->acquire();
             require_replica_set(*client);
             ensure_schema(*client);
@@ -714,8 +730,6 @@ public:
                 .whitelisted = domain_flag(view["whitelisted"]),
             };
         });
-        // Argon2 校验刻意耗时且占内存，放在连接归还连接池之后执行，避免
-        // 把同一进程的其他查询(含 Realm/Gateway 读路径)挡在口令校验之后。
         if (!record.has_value() || !credential_matches(hash, credential)) {
             return std::nullopt;
         }
@@ -743,6 +757,33 @@ public:
             });
     }
 
+    [[nodiscard]] std::vector<ExperienceRanking> experience_leaderboard(
+        std::uint32_t realm_id) const {
+        const auto realm = database_realm_id(realm_id);
+        return translate_driver_errors([&] {
+            auto client = pool_->acquire();
+            mongocxx::options::find options;
+            options.sort(make_document(kvp("exp", -1), kvp("name", 1)));
+            options.projection(make_document(
+                kvp("name", 1), kvp("exp", 1), kvp("training_token_equipped", 1),
+                kvp("star_chart_rubbing_equipped", 1)));
+            options.limit(20);
+            auto cursor = collection(*client, characters_collection)
+                              .find(make_document(kvp("realm_id", realm)), options);
+            std::vector<ExperienceRanking> rows;
+            for (const auto& document : cursor) {
+                const auto exp = domain_counter(document["exp"]);
+                const auto rank = !rows.empty() && rows.back().exp == exp
+                    ? rows.back().rank : rows.size() + 1;
+                rows.push_back({rank, domain_id(document["_id"]),
+                                domain_string(document["name"]), exp,
+                                equipped_from(document["training_token_equipped"]),
+                                equipped_from(document["star_chart_rubbing_equipped"])});
+            }
+            return rows;
+        });
+    }
+
     [[nodiscard]] CharacterRoster list_characters(
         std::uint64_t account_id, std::uint32_t realm_id) const {
         const auto account = database_id(account_id, "account_id");
@@ -750,7 +791,6 @@ public:
         return translate_driver_errors([&] {
             auto client = pool_->acquire();
             CharacterRoster roster;
-            // roster_seq 是账号内的创建序;导入/开通的角色没有它,排在前面。
             mongocxx::options::find ordered;
             ordered.sort(make_document(kvp("roster_seq", 1), kvp("_id", 1)));
             auto cursor = collection(*client, characters_collection)
@@ -813,8 +853,6 @@ public:
                                 const auto& checkpoint) {
                                 result.reset();
                                 missing_account = false;
-                                // 先写账号文档:同账号的并发创建在此写冲突,
-                                // 事务重试后看到对方已提交的角色再计数。
                                 mongocxx::options::find_one_and_update after;
                                 after.return_document(
                                     mongocxx::options::return_document::k_after);
@@ -865,6 +903,11 @@ public:
                                                 kvp("realm_id", realm),
                                                 kvp("name", text(name)),
                                                 kvp("exp", std::int64_t{0}),
+                                                kvp("training_tokens", std::int64_t{0}),
+                                                kvp("expedition_letter_stage", std::int64_t{0}),
+                                                kvp("training_token_equipped", false),
+                                                kvp("star_chart_rubbing_equipped", false),
+                                                kvp("supply_packs", std::int64_t{0}),
                                                 kvp("last_training_seq",
                                                     std::int64_t{0}),
                                                 kvp("revision", std::int64_t{1}),
@@ -879,8 +922,6 @@ public:
                             transaction_options());
                     } catch (const mongocxx::operation_exception& error) {
                         if (!is_duplicate_key(error)) throw;
-                        // 撞名(唯一索引)或撞号(_id):库中已有同名即撞名,
-                        // 否则换一个编号重试。
                         if (collection(*client, characters_collection)
                                 .find_one(make_document(
                                     kvp("realm_id", realm),
@@ -908,7 +949,6 @@ public:
         const auto account = database_id(account_id, "account_id");
         const auto character = realm_character(account_id, realm_id, character_id);
         if (!character.has_value()) return std::nullopt;
-        // 角色既不删除也不改派:归属一经确认,随后写账号没有竞态窗口。
         translate_driver_errors([&] {
             auto client = pool_->acquire();
             const auto result =
@@ -942,6 +982,85 @@ public:
         });
     }
 
+    [[nodiscard]] std::optional<RealmCharacter> update_expedition_letter(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        bool deliver) {
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        if (deliver) {
+            filter.append(kvp("expedition_letter_stage", std::int64_t{1}));
+        } else {
+            // 旧角色的文档没有送信字段，与显式的初始阶段 0 等价。
+            filter.append(kvp("$or", bsoncxx::builder::basic::make_array(
+                make_document(kvp("expedition_letter_stage", std::int64_t{0})),
+                make_document(kvp("expedition_letter_stage",
+                                  make_document(kvp("$exists", false)))))));
+        }
+        const std::int64_t next_stage = deliver ? 2 : 1;
+        const auto update = make_document(
+            kvp("$set", make_document(kvp("expedition_letter_stage", next_stage))),
+            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+        return update_owned_character(owner.view(), filter.view(), update.view());
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> set_accessory_equipped(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        Accessory accessory, bool equipped) {
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        const bool token = accessory == Accessory::TrainingToken;
+        const std::string field = token ? "training_token_equipped" : "star_chart_rubbing_equipped";
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        bsoncxx::builder::basic::document fields;
+        fields.append(kvp(field, equipped));
+        if (equipped) {
+            if (token) {
+                filter.append(kvp("training_tokens", make_document(kvp("$gte", std::int64_t{1}))));
+                fields.append(kvp("star_chart_rubbing_equipped", false));
+            } else {
+                filter.append(kvp("expedition_letter_stage", std::int64_t{2}));
+                fields.append(kvp("training_token_equipped", false));
+            }
+            // $ne 同样匹配尚无佩戴字段的旧角色。
+            filter.append(kvp(field, make_document(kvp("$ne", true))));
+        } else {
+            filter.append(kvp(field, true));
+        }
+        const auto update = make_document(
+            kvp("$set", fields.view()),
+            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+        return update_owned_character(owner.view(), filter.view(), update.view());
+    }
+
+    [[nodiscard]] std::optional<RealmCharacter> redeem_camp_supply(
+        std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+        std::uint64_t target_count) {
+        if (target_count == 0 || target_count > std::numeric_limits<std::int64_t>::max()) {
+            return realm_character(account_id, realm_id, character_id);
+        }
+        using bsoncxx::builder::basic::make_array;
+        const auto owner = owned_character_filter(account_id, realm_id, character_id);
+        bsoncxx::builder::basic::document filter;
+        filter.append(bsoncxx::builder::basic::concatenate(owner.view()));
+        if (target_count == 1) {
+            filter.append(kvp("$or", make_array(
+                make_document(kvp("supply_packs", std::int64_t{0})),
+                make_document(kvp("supply_packs", make_document(kvp("$exists", false)))))));
+        } else {
+            filter.append(kvp("supply_packs", static_cast<std::int64_t>(target_count - 1)));
+        }
+        // 余额恰好两枚时，必须先摘下徽记才能兑换。
+        constexpr std::int64_t price = 2;
+        filter.append(kvp("training_tokens", make_document(kvp("$gte", price))),
+                      kvp("$nor", make_array(make_document(
+                          kvp("training_tokens", price), kvp("training_token_equipped", true)))));
+        const auto update = make_document(kvp("$inc", make_document(
+            kvp("training_tokens", -price), kvp("supply_packs", std::int64_t{1}),
+            kvp("revision", std::int64_t{1}))));
+        return update_owned_character(owner.view(), filter.view(), update.view());
+    }
+
     [[nodiscard]] std::optional<TrainingWriteResult> record_training(
         const TrainingWrite& write) {
         if (write.seq == 0) {
@@ -959,7 +1078,9 @@ public:
                     kvp("exp", database_counter(write.exp, "exp")),
                     kvp("last_training_seq",
                         database_counter(write.seq, "last_training_seq")))),
-            kvp("$inc", make_document(kvp("revision", std::int64_t{1}))));
+            kvp("$inc", make_document(
+                kvp("revision", std::int64_t{1}),
+                kvp("training_tokens", std::int64_t{1}))));
         const auto committed = translate_driver_errors(
             [&]() -> std::optional<RealmCharacter> {
                 auto client = pool_->acquire();
@@ -1024,7 +1145,6 @@ public:
                     return scene_state_from(key, stored->view());
                 } catch (const mongocxx::operation_exception& error) {
                     if (!is_duplicate_key(error)) throw;
-                    // 并发惰性初始化只创建一条记录；回读获胜者，不能覆盖已有状态。
                     const auto stored = collection(*client, scenes_collection)
                                             .find_one(filter.view());
                     if (!stored)
@@ -1338,8 +1458,6 @@ public:
             throw SceneWriteUncertain(
                 std::string("scene committed result invalid: ") + error.what());
         }
-        // CAS
-        // 明确未命中；只接受精确回放，绝不根据一次旧值回读推断另一笔超时写未提交。
         current = scene_state(write.character);
         if (!current) return {.outcome = SceneWriteOutcome::NotOwned};
         const auto conflict = check_scene_transition(*current, write);
@@ -1386,7 +1504,6 @@ public:
             auto client = pool_->acquire();
             mongocxx::options::update upsert;
             upsert.upsert(true);
-            // 只覆盖认证与准入字段；已选角色不受重新开通影响。
             try {
                 if (insert_only) {
                     static_cast<void>(collection(*client, accounts_collection).insert_one(
@@ -1456,8 +1573,6 @@ public:
                      .has_value()) {
                 throw PlayerDataError("account does not exist");
             }
-            // 归属字段放进过滤条件：同一编号已归属别的账号或 Realm 时不匹配，
-            // upsert 转为插入并撞上 _id 唯一约束，从而拒绝改派。
             mongocxx::options::update upsert;
             upsert.upsert(true);
             try {
@@ -1477,6 +1592,11 @@ public:
                                 kvp("$setOnInsert",
                                     make_document(
                                         kvp("exp", std::int64_t{0}),
+                                        kvp("training_tokens", std::int64_t{0}),
+                                        kvp("expedition_letter_stage", std::int64_t{0}),
+                                        kvp("training_token_equipped", false),
+                                        kvp("star_chart_rubbing_equipped", false),
+                                        kvp("supply_packs", std::int64_t{0}),
                                         kvp("last_training_seq",
                                             std::int64_t{0})))),
                             upsert));
@@ -1496,7 +1616,6 @@ public:
         const auto character = database_id(character_id, "character_id");
         translate_driver_errors([&] {
             auto client = pool_->acquire();
-            // 角色既不删除也不改派，先确认归属再写账号即无竞态窗口。
             mongocxx::options::find id_only;
             id_only.projection(make_document(kvp("_id", 1)));
             const auto owned =
@@ -1525,8 +1644,6 @@ public:
 
     [[nodiscard]] bool bootstrap_from_lua(
         const std::filesystem::path& accounts_file) {
-        // 每个服务启动都会进入这里;先做廉价检查，已导入的库不再读取与哈希
-        // Lua 账号。
         const bool pending = translate_driver_errors([&] {
             auto client = pool_->acquire();
             return bootstrap_pending(*client, nullptr);
@@ -1554,6 +1671,11 @@ public:
                 kvp("realm_id", std::int64_t{1}),
                 kvp("name", text(entry.account.account_name)),
                 kvp("exp", std::int64_t{0}),
+                kvp("training_tokens", std::int64_t{0}),
+                kvp("expedition_letter_stage", std::int64_t{0}),
+                kvp("training_token_equipped", false),
+                kvp("star_chart_rubbing_equipped", false),
+                kvp("supply_packs", std::int64_t{0}),
                 kvp("last_training_seq", std::int64_t{0}),
                 kvp("revision", std::int64_t{1})));
         }
@@ -1568,7 +1690,6 @@ public:
                     [&](mongocxx::client_session* transaction,
                         const auto& checkpoint) {
                         imported = false;
-                        // 哈希期间另一服务可能已完成导入，事务内重新确认。
                         if (!bootstrap_pending(*client, transaction)) return;
                         checkpoint();
                         // 先写标记：并发导入者在这里写冲突，事务
@@ -1596,7 +1717,6 @@ public:
                     },
                     transaction_options());
             } catch (const mongocxx::operation_exception& error) {
-                // 对方已提交的标记撞主键不是瞬时错误，不会被自动重试。
                 if (!is_duplicate_key(error) ||
                     bootstrap_pending(*client, nullptr)) {
                     throw;
@@ -1687,6 +1807,21 @@ private:
             kvp("realm_id", database_realm_id(realm_id)));
     }
 
+    [[nodiscard]] std::optional<RealmCharacter> update_owned_character(
+        bsoncxx::document::view owner, bsoncxx::document::view filter,
+        bsoncxx::document::view update) {
+        return translate_driver_errors([&]() -> std::optional<RealmCharacter> {
+            auto client = pool_->acquire();
+            auto characters = collection(*client, characters_collection);
+            mongocxx::options::find_one_and_update after;
+            after.return_document(mongocxx::options::return_document::k_after);
+            auto stored = characters.find_one_and_update(filter, update, after);
+            if (!stored) stored = characters.find_one(owner);
+            if (!stored) return std::nullopt;
+            return realm_character_from(stored->view());
+        });
+    }
+
     [[nodiscard]] mongocxx::collection collection(
         mongocxx::client& client, std::string_view name) const {
         auto database = client[database_name_];
@@ -1736,8 +1871,9 @@ private:
         static_cast<void>(collection(client, characters_collection)
                               .create_index(make_document(
                                   kvp("account_id", 1), kvp("realm_id", 1))));
-        // 角色名在 Realm 内按字节精确唯一(#93);库中已有重名时建索引失败,
-        // 服务拒绝启动,由运维先清理。
+        static_cast<void>(collection(client, characters_collection)
+                              .create_index(make_document(
+                                  kvp("realm_id", 1), kvp("exp", -1), kvp("name", 1))));
         static_cast<void>(collection(client, characters_collection)
                               .create_index(
                                   make_document(
@@ -1768,8 +1904,6 @@ private:
         if (version.get_int64().value < schema_version) migrate_to_v2(client);
     }
 
-    /// schema 1 → 2:给已有角色补经验与训练序号。幂等,几个服务并发
-    /// 启动时各执行一遍也只补一次。
     void migrate_to_v2(mongocxx::client& client) const {
         auto characters = collection(client, characters_collection);
         for (const std::string_view field : {"exp", "last_training_seq"}) {
@@ -1814,7 +1948,6 @@ private:
     std::chrono::milliseconds write_timeout_;
     std::chrono::milliseconds transaction_timeout_;
     CredentialHashCost credential_hash_cost_{CredentialHashCost::Interactive};
-    // mongocxx::pool 本身线程安全；可变状态只有它。
     mutable std::optional<mongocxx::pool> pool_;
 };
 
@@ -1840,6 +1973,11 @@ CharacterRoster MongoPlayerDataStore::list_characters(
     return impl_->list_characters(account_id, realm_id);
 }
 
+std::vector<ExperienceRanking> MongoPlayerDataStore::experience_leaderboard(
+    std::uint32_t realm_id) const {
+    return impl_->experience_leaderboard(realm_id);
+}
+
 CreateCharacterResult MongoPlayerDataStore::create_character(
     std::uint64_t account_id,
     std::uint32_t realm_id,
@@ -1860,6 +1998,32 @@ std::optional<RealmCharacter> MongoPlayerDataStore::realm_character(
     std::uint32_t realm_id,
     std::uint64_t character_id) const {
     return impl_->realm_character(account_id, realm_id, character_id);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::update_expedition_letter(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool deliver) {
+    return impl_->update_expedition_letter(account_id, realm_id, character_id, deliver);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::set_training_token_equipped(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool equipped) {
+    return impl_->set_accessory_equipped(account_id, realm_id, character_id,
+                                         Accessory::TrainingToken, equipped);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::set_star_chart_rubbing_equipped(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    bool equipped) {
+    return impl_->set_accessory_equipped(account_id, realm_id, character_id,
+                                         Accessory::StarChartRubbing, equipped);
+}
+
+std::optional<RealmCharacter> MongoPlayerDataStore::redeem_camp_supply(
+    std::uint64_t account_id, std::uint32_t realm_id, std::uint64_t character_id,
+    std::uint64_t target_count) {
+    return impl_->redeem_camp_supply(account_id, realm_id, character_id, target_count);
 }
 
 std::optional<TrainingWriteResult> MongoPlayerDataStore::record_training(
@@ -1932,4 +2096,4 @@ bool MongoPlayerDataStore::bootstrap_from_lua(
     return impl_->bootstrap_from_lua(accounts_file);
 }
 
-}  // namespace realm::game::common
+}

@@ -42,14 +42,11 @@ using common::JsonValue;
     return response;
 }
 
-/// origin-form 目标去掉 query 部分(先例同 login_verify)。
 [[nodiscard]] std::string_view request_path(std::string_view target) {
     const std::size_t query = target.find('?');
     return query == std::string_view::npos ? target : target.substr(0, query);
 }
 
-/// RFC 6750 Bearer 凭据:Authorization 头缺失、方案不符或凭据为空
-/// 均视为无凭据。
 [[nodiscard]] std::optional<std::string_view> bearer_token(
     const network::Http1Request& request) {
     const std::string* authorization = request.header("Authorization");
@@ -64,9 +61,6 @@ using common::JsonValue;
                               : std::optional<std::string_view>{credential};
 }
 
-/// 放行响应(§5.1):凭据嵌套在 admit_grant 对象内(JsonCodec 只编扁平
-/// 对象,嵌套成员按 login_verify jwks() 先例拼接)。encode 输出键序确
-/// 定且 "admit_grant" 字典序先于响应其余键,首个键前即拼接点。
 [[nodiscard]] network::Http1Response admitted_response(
     std::string_view grant_token,
     std::uint64_t number,
@@ -84,7 +78,7 @@ using common::JsonValue;
     return response;
 }
 
-}  // namespace
+}
 
 QueueHandler::QueueHandler(
     QueueTicketing& ticketing,
@@ -141,7 +135,6 @@ network::Http1Response QueueHandler::handle(
             return error_response(
                 405, error_invalid_request, "method not allowed");
         }
-        // 源站直查量(#34):CDN 卸载失效告警的输入,判定点直写。
         if (metrics_ != nullptr) {
             metrics_->counter_add("progress_requests_total");
         }
@@ -155,7 +148,6 @@ network::Http1Response QueueHandler::handle(
               std::chrono::duration_cast<std::chrono::seconds>(
                   now.time_since_epoch())
                   .count()}});
-        // CDN 卸载契约(ADR-0006):全局单调量,缓存 1s。
         response.headers.emplace_back("Cache-Control", "public, max-age=1");
         return response;
     }
@@ -205,4 +197,4 @@ network::Http1Response QueueHandler::handle(
     return error_response(404, error_invalid_request, "not found");
 }
 
-}  // namespace realm::game::queue
+}

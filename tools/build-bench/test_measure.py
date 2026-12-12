@@ -1,5 +1,3 @@
-"""measure.py 纯函数的单元测试：python3 -m unittest discover tools/build-bench"""
-
 import json
 import os
 import subprocess
@@ -101,7 +99,6 @@ class ParseCtestLogTest(unittest.TestCase):
         ])
 
     def test_all_passed_without_failed_clause(self):
-        # CMake 4.x 的 CTest 全部通过时省略 “N tests failed”。
         got = measure.parse_ctest_log('100% tests passed out of 649\n\nTotal Test time (real) = 364.24 sec\n')
         self.assertEqual((got['tests_total'], got['tests_failed']), (649, 0))
 
@@ -110,7 +107,6 @@ class ParseCtestLogTest(unittest.TestCase):
 
 
 class DelayToNextSecondTest(unittest.TestCase):
-    # GNU Make 3.81（macOS /usr/bin/make）按整秒比较 mtime：改动须落在构建产物之后的整秒里。
     def test_mid_second_waits_past_boundary(self):
         delay = measure.delay_to_next_second(100.4)
         self.assertGreater(100.4 + delay, 101.0)
@@ -166,7 +162,6 @@ class EditedTest(unittest.TestCase):
             with measure.edited(path, self.write) as original:
                 self.write(path, b'int b;\n')
                 self.write(path, original)
-                # A completed reset build has consumed this file timestamp.
                 os.utime(path, ns=(1_000_000_000, 1_000_000_000))
             self.assertEqual(path.read_bytes(), b'int a;\n')
             self.assertEqual(path.stat().st_mtime_ns, 1_000_000_000)
@@ -296,7 +291,6 @@ class SummarizeTest(unittest.TestCase):
         got = measure.summarize(rows)[0]
         self.assertEqual([s['label'] for s in got['steps']], ['configure', 'build', 'test'])
         self.assertEqual(got['steps'][1]['wall_s']['median'], 7.0)
-        # 总墙钟取整次实测的中位数，不是各步中位数之和（1.5 + 7 + 15.5 = 24）。
         self.assertEqual(got['wall_s']['median'], 25.0)
 
 
@@ -395,7 +389,6 @@ class ExportSampleTest(unittest.TestCase):
 
 
 class PresetBinaryDirTest(unittest.TestCase):
-    """--build-dir 缺省按副本的预设文件解析 binaryDir（#123），不从预设名推导，也不需要先配置。"""
 
     def write(self, root, name, presets):
         (Path(root) / name).write_text(json.dumps({'version': 2, 'configurePresets': presets}))

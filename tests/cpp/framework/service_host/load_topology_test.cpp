@@ -12,8 +12,6 @@
 namespace realm::service_host {
 namespace {
 
-/// 每个用例一个临时配置根，只写 main.config;随包配置的装载冒烟在
-/// configs_load_smoke_test。
 class LoadTopologyFileTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -95,5 +93,5 @@ TEST_F(LoadTopologyFileTest, RejectsMalformedEntries) {
     }
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

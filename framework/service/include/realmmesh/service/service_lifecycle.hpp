@@ -32,4 +32,4 @@ private:
     std::atomic<ServiceState> state_{ServiceState::Created};
 };
 
-}  // namespace realm::service
+}

@@ -11,9 +11,7 @@
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-# shellcheck source=../../scripts/lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
-# shellcheck source=../../scripts/lib/build-jobs.sh
 source "${project_root}/scripts/lib/build-jobs.sh"
 
 preset="coverage"
@@ -29,7 +27,6 @@ command -v "${llvm_cov[0]}" >/dev/null || { echo "${llvm_cov[0]} not found; see 
 command -v "${llvm_profdata[0]}" >/dev/null || { echo "${llvm_profdata[0]} not found; see docs/agents/quality-checks.md." >&2; exit 1; }
 
 cd "${project_root}"
-# 配置期检测程序也带插桩；把它们的 profraw 引到构建目录，不落在仓库根。
 mkdir -p "${project_root}/build/coverage"
 export LLVM_PROFILE_FILE="${project_root}/build/coverage/configure-%p.profraw"
 cmake_bin="$(realmmesh_find_cmake "${project_root}")"

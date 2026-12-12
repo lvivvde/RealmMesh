@@ -28,4 +28,4 @@ private:
     int descriptor_{-1};
 };
 
-}  // namespace realm::network
+}

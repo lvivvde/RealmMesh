@@ -13,11 +13,15 @@
 | C++ E2E/占端口用例 | `tests/cpp/`(目标内) | `realm_add_gtest … LABELS integration` | `integration` |
 | CMake 配置期契约(`cmake/*.cmake` 模块的分支，可能拉起子 `cmake` 配置小工程) | `tests/cmake/*_test.cmake` | `tests/cmake/<契约>-contract.cmake` 里 `add_test` 跑 `cmake -P`,由 `tests/cpp/CMakeLists.txt` 引入 | `integration` |
 
-- 分类标签只有两个:`unit` / `integration`,Lua 套件另带的 `lua` 只作筛选;三者定义都在 `test_helpers.cmake` 头注释与根目录 `CONTEXT.md`(Testing 词目)。
+- 分类标签只有两个:`unit` / `integration`,Lua 套件另带的 `lua` 只作筛选;分类约定见根目录 `GLOSSARY.md` 的 Testing 词目，注册逻辑见 `test_helpers.cmake`。
 - 新增测试必须带标签:常规 GTest / Lua 套件用缺省即可;**占用固定端口或拉起 `realm_mesh` 的目标必须显式 `LABELS integration`**,否则会混进快速子集抢端口。
 - 配置脚本不在 Lua 侧测:真实加载路径在 C++(`LuaRuntime` 沙箱 + `LayeredConfigLoader`),由 `configs_load_smoke_test` 覆盖;Lua 测试的火力留给业务逻辑模块(地图 #15 / 调研票 #16 的边界结论)。
 
 ## 运行方式
+
+从仓库根目录运行 `./scripts/test-fast.sh --list-targets`，按当前 CMake 配置列出可传给 `--target` 的 Unit 目标，每行一个。查询只执行配置，配置日志输出到标准错误。使用自定义预设时加 `--preset NAME`。
+
+例如，验收“Lua 热更失败后仍能调用旧模块”可运行 `./scripts/test-fast.sh --target lua_runtime_test --test-regex Reload`。用例中的断言见 [lua_runtime_test.cpp](cpp/framework/scripting/lua_runtime_test.cpp)。
 
 | 场景 | 命令 |
 |---|---|
@@ -37,12 +41,12 @@
 - 测试并行与编译并行分开。`test-fast.sh` 默认 `--test-jobs 4`,可退回 1;`build.sh` 与 CI 显式 `-j 1`,不继承 `CTEST_PARALLEL_LEVEL`。
 - `test-fast.sh` 不是完整验证。阶段完成，或改了公共头、跨模块、网络、协议、存储行为时，跑 `./scripts/build.sh`。
 - P6 重新冻结后的 R0/最终完整合集为 649/667 项，Unit 为 496/504 项，旧项无删除；扩展合集的计时不代表严格同合集验收。双平台配对、恢复检查与完整回退证据见[阶段报告](../docs/research/build-optimization-results.md#p6双平台最终复测与有界后续决策129)。
-- `test-fast.sh` 的退出码:0 通过(有跳过时另行说明，跳过的用例不算验证);1 配置、构建失败或缺二进制，此时不运行旧二进制;2 用例失败或范围内无用例;64 用法错误或非 Unit 目标。
+- `test-fast.sh` 的退出码:0 列出了目标或测试通过(有跳过时另行说明，跳过的用例不算验证);1 配置、构建失败或缺二进制，此时不运行旧二进制;2 用例失败或范围内无用例;64 用法错误或非 Unit 目标。
 - CTest 的 `-L` 是子串匹配的正则，手工筛选要加锚点:不加锚点时，`-L unit` 会命中名字里含 unit 的身份标签，`-L target=foo` 会命中 `target=foo_bar`。
 
 ## 前置条件
 
-Linux 与 macOS CI 在配置前安装网页依赖，全量 CTest 会执行双人 WebSocket 用例。浏览器演示的双人协议验收复用 SceneJourneyTest 的隔离 MongoDB、etcd、服务证书和动态端口。先在 `tools/browser-demo` 运行 `npm ci`，重新配置并构建 `scene_journey_test`，再运行 `ctest --preset dev -R BrowserSockets --output-on-failure`。用例通过两个真实 WebSocket 完成登录、创建角色、进入同一场景与双向移动。设置 `REALMMESH_DEMO_PLAYWRIGHT` 为本机已安装的 playwright-core 包目录、`REALMMESH_DEMO_CHROME` 为 Chromium 可执行文件路径时，还会启动两个浏览器页面，用真实鼠标拖动摇杆，验证松手后两端停在同一位置，并覆盖点地走跑、拖动改向、注册、地图与背包。
+Linux 与 macOS CI 在配置前安装网页依赖，全量 CTest 会执行双人 WebSocket 用例。浏览器演示的双人协议验收复用双分片 SceneTransferJourneyTest 的隔离 MongoDB、etcd、服务证书和动态端口。先在 `tools/browser-demo` 运行 `npm ci`，重新配置并构建 `scene_journey_test`，再运行 `ctest --preset dev -R BrowserSockets --output-on-failure`。用例通过两个真实 WebSocket 完成登录、创建角色、进入同一场景与双向移动，验证同分片移动提醒、跨分片隔离和提醒合并，并核对 NPC 交互距离、训练持久化及另一玩家观察到的经验榜。设置 `REALMMESH_DEMO_PLAYWRIGHT` 为本机已安装的 playwright-core 包目录、`REALMMESH_DEMO_CHROME` 为 Chromium 可执行文件路径时，还会启动两个浏览器页面，用真实鼠标拖动摇杆，验证松手后两端停在同一位置，并覆盖点地走跑、拖动改向、注册、地图、背包和训练徽记穿戴。送信旅程还会换上星图拓片、重新登录、换回训练徽记并摘下饰品。观察窗口通过排行榜独立核对每次换装。补给兑换用例在真实 Realm 和 MongoDB 上核对靠近教官、徽记预留、同一目标的重放和并发请求。浏览器操作覆盖兑换按钮、背包堆叠、重新选角以及另一账号的物品隔离。组队用例还核对成队时的饰品、跨场景换装与摘下、离队后队友资料的清除，以及跨场景会合后双方可见的入口坐标，以及队友换场或队伍解散后旧会合请求被拒时的落点。第三名角色用于检查邀请提醒只发给已订阅的受邀窗口。队友换装用例还分别检查跨场景订阅、关闭面板与离队后的提醒。固定网页时钟用例验证已有请求在途时，应答已携带新饰品便直接更新页面，也能保留会合失败的错误反馈。浏览器夹具还读取自身 Realm 的指标，核对五秒校准到期后的普通移动、有连续事件和无新事件的观察请求，并逐条检查后继请求的应答。
 
 - **etcd 二进制**:跨进程集成用例(`new_chain_flow_test`、`realm_journey_test`、`loadgen_integration_test`、`DevServicesScriptTest.*`)会各自拉起一个**真实单节点 etcd** —— 网关的准入消费存储是线性一致存储,attach 路径真实依赖它(ADR-0009),用假 CAS 替身去证明外部系统契约无法归因缺陷。先跑 `./scripts/install-etcd.sh`(安装到 `.tools/etcd-v3.6.14/`,可用 `REALMMESH_ETCD_BINARY` 覆盖路径);二进制缺失即用例失败并提示安装命令,不静默跳过。用例自带的 etcd 用空闲端口 + 临时数据目录,自起自停,因此**不需要**开发机上长期运行 `./scripts/run-etcd-dev.sh`,也不与它抢 2379。
 - **MongoDB 二进制**:Player Data 用例(`player_data_store_test`、`scene_store_test`、`login_verify_service_test`、`realm_journey_test`、`loadgen_integration_test`、`DevServicesScriptTest.*`)会拉起**真实单节点副本集 `rs0`** —— 准入事实的 majority 读写与事务只有在真副本集上才有意义(ADR-0011),内存替身只用在不涉及存储契约的单元测试(网关拉取口、Realm 角色存储)。Linux 跑 `./scripts/install-mongodb.sh`(安装到 `.tools/`,CI 自动执行);macOS 用 Homebrew 安装 `brew tap mongodb/brew && brew trust mongodb/brew && brew install mongodb-community mongosh`。用例永远不连远程共享开发库:改写配置时会删掉 `uri_environment`,shell 里设置了 `REALMMESH_MONGODB_URI` 也不受影响。夹具按 `REALMMESH_MONGOD_BINARY` / `REALMMESH_MONGOSH_BINARY` → PATH → `.tools/` 的顺序查找,缺失即失败并提示安装命令。完整 CTest 通过夹具依赖共享一个真实 mongod，GTest 与每条 `DevServicesScriptTest.*` 使用独立库名；独立运行时仍自启实例。它们都用空闲端口 + 临时数据目录，自起自停，因此**不需要**运行系统/Homebrew 的 MongoDB 服务或 `./scripts/run-mongodb-dev.sh`,也不与它们抢 27017。
@@ -158,6 +162,10 @@ S3 的 SceneTransferTest 注入准备/CAS/激活/移除响应丢失，验证旧�
 前等待旧注册实际消失；Realm 切换点崩溃用生产 SceneShard 的 mTLS IO 替身暂停激活，证明
 目标已提交而未激活时不会回滚。GTest 原始 XML 保存在专项报告 gtest/，包含数据库核对属性。
 
+转场快照测试分别覆盖三层行为。协议测试核对角色、分片、绑定版本、坐标与事件水位。
+TLS 客户端测试统计目标状态查询次数，检查旧分片通知的清理和目标分片新事件的保留。
+双实例旅程核对目标快照的两名成员，并验证下一次移动从该水位继续。
+
 RealmScenesTest 还覆盖数据库撤销持续失败、移除持续返回 BUSY 时的有界停机，及停机必须
 等待已发出的持久写结算。回归失败时夹具解除注入故障并回收线程，不让失败测试永久挂起。
 
@@ -239,3 +247,7 @@ Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact，且缺文件即失败；configure失败会写入已登记binaryDir，
 没有登记时写`.local/acceptance/chat-reference-loop/`，失败证据同样上传。阶段门禁要求两平台各
 保留三次独立完整运行，不能用报告器合成测试或单次本机通过替代。
+
+## 好友服务
+
+运行 `ctest --preset dev -R "Friend(Journey|Protocol)Test" --output-on-failure`。两个独立 Friend 进程通过 etcd 发布端点，使用每个 Realm 的证书访问隔离的 MongoDB 副本集。用例覆盖离线申请、重启回读、幂等重放、越权、竞争最后一个申请名额、过期释放容量和资料缺失。

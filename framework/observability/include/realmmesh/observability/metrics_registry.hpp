@@ -9,7 +9,6 @@
 
 namespace realm::observability {
 
-/// 标签键值对(键序由注册表规范化,渲染输出确定)。
 using MetricLabel = std::pair<std::string_view, std::string_view>;
 
 /// 极小 Prometheus 指标注册表(#47):线程安全的 counter/gauge/histogram
@@ -23,17 +22,14 @@ public:
     MetricsRegistry(const MetricsRegistry&) = delete;
     MetricsRegistry& operator=(const MetricsRegistry&) = delete;
 
-    /// counter 系列值累计 += value(事件驱动路径)。
     void counter_add(
         std::string_view name,
         double value = 1.0,
         std::initializer_list<MetricLabel> labels = {});
-    /// counter 系列值直接设定(轮询发布累计源路径)。
     void counter_set(
         std::string_view name,
         double value,
         std::initializer_list<MetricLabel> labels = {});
-    /// gauge 系列值直接设定。
     void gauge_set(
         std::string_view name,
         double value,
@@ -45,7 +41,6 @@ public:
         double value,
         std::initializer_list<MetricLabel> labels = {});
 
-    /// Prometheus 文本格式快照(# TYPE 行 + 样本行)。
     [[nodiscard]] std::string render() const;
 
 private:
@@ -53,4 +48,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace realm::observability
+}

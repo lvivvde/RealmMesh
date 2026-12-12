@@ -48,7 +48,6 @@ TEST(ServiceModuleRegistryTest, UnregisteredNameReturnsNull) {
     EXPECT_EQ(registry.find(""), nullptr);
 }
 
-/// 服务名即集群服务类型:非法字符在注册期拒绝，而不是等到发现注册。
 TEST(ServiceModuleRegistryTest, RejectsInvalidServiceName) {
     ServiceModuleRegistry registry;
     EXPECT_THROW(
@@ -74,5 +73,5 @@ TEST(ServiceModuleRegistryTest, RejectsDuplicateNameAndMissingFactory) {
     EXPECT_EQ(registry.find("realm"), nullptr);
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

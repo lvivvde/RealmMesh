@@ -1,6 +1,3 @@
--- 测试基座自检:验证 realm_lua_cli 解释器 + luaunit 注入路径可用。
--- 业务 Lua 模块的套件照本文件的结构编写:定义 TestXxx 表,文件尾
--- os.exit(lu.LuaUnit.run()) 结尾(退出码 = 失败+错误数,0 即通过)。
 local lu = require("luaunit")
 
 TestHarness = {}

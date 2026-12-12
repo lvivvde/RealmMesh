@@ -192,8 +192,6 @@ TEST(ServiceRegistryTest, PublisherRegistersAndUnregistersWithItsLifetime) {
     EXPECT_TRUE(registry.discover("login_verify").empty());
 }
 
-/// ServiceType 是开放字符串(ADR-0014):只接受非空的 [a-z0-9_],
-/// 保证它能安全拼进 etcd key 与日志字段。
 TEST(ServiceRegistryTest, ValidatesServiceTypeCharacters) {
     EXPECT_TRUE(is_valid_service_type("gateway"));
     EXPECT_TRUE(is_valid_service_type("login_verify"));
@@ -205,5 +203,5 @@ TEST(ServiceRegistryTest, ValidatesServiceTypeCharacters) {
     EXPECT_FALSE(is_valid_service_type("queue "));
 }
 
-}  // namespace
-}  // namespace realm::cluster
+}
+}

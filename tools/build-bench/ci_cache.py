@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Measure real GitHub cache transfers around prepared-source cold builds."""
 import argparse
 from collections import Counter
 import hashlib
@@ -371,7 +370,9 @@ def summarize(out):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Measure real GitHub cache transfers around prepared-source cold builds."
+    )
     parser.add_argument('command', choices=['setup', 'seed', 'verified', 'start', 'build', 'mark', 'finish', 'monitor', 'summarize'])
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--source', type=Path)

@@ -41,7 +41,7 @@ constexpr std::size_t kReadChunk = 4096;
     return request;
 }
 
-}  // namespace
+}
 
 ClientDialResult Http1ClientConnection::dial(
     std::string_view host,
@@ -79,8 +79,6 @@ std::optional<network::Http1Response> Http1ClientConnection::request(
         return std::nullopt;
     }
 
-    // 逐块收包直到解析出完整响应;解析器错误与对端断开一并视为网络层
-    // 失败(连接作废,由调用方重建)。
     for (;;) {
         auto parsed = parser_.try_parse(pending_);
         if (parsed.status ==
@@ -100,4 +98,4 @@ std::optional<network::Http1Response> Http1ClientConnection::request(
     }
 }
 
-}  // namespace realm::network::client
+}

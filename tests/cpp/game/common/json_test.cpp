@@ -146,15 +146,12 @@ TEST(JsonCodecTest, RejectsMalformedStrings) {
     EXPECT_FALSE(JsonCodec::decode(R"json({"a"})json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":)json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"})json").has_value());
-    // 未转义的原始控制字符。
     const std::string raw_control = "{\"a\":\"" + std::string(1, '\x01') + "\"}";
     EXPECT_FALSE(JsonCodec::decode(raw_control).has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\q"})json").has_value());
-    // `\/` 不在编码产出集内。
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\/"})json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\u12"})json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\u12G4"})json").has_value());
-    // 大写十六进制与代理区码位:编码器从不产出,解码拒绝。
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\uD83D"})json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\ud800"})json").has_value());
     EXPECT_FALSE(JsonCodec::decode(R"json({"a":"\udc00"})json").has_value());
@@ -174,5 +171,5 @@ TEST(JsonCodecTest, EnforcesInputSizeBound) {
     EXPECT_FALSE(JsonCodec::decode(encoded, encoded.size() - 1).has_value());
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

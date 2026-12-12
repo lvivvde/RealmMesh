@@ -57,7 +57,7 @@ std::string digest(const common::SceneCommand& command) {
     }
     return bytes;
 }
-}  // namespace
+}
 
 class RealmScenes::Worker final {
     struct PeerSlot {
@@ -88,6 +88,12 @@ public:
         Clock::time_point submitted, deadline;
         PeerSlot* budget;
         bool drain_transfer{false};
+        bool include_snapshot{false};
+        std::vector<std::byte> reply{};
+    };
+    struct ActiveBinding {
+        common::SceneLocation location;
+        std::uint64_t binding_epoch;
     };
     struct Session {
         edge::EdgeConnectionId id;
@@ -96,10 +102,11 @@ public:
         std::atomic_bool alive{true};
         std::atomic_uint64_t routed_shard{1};
         std::size_t outstanding{0};
-        std::shared_ptr<const RealmScenes::ChatBinding> chat_binding;
+        std::shared_ptr<const ActiveBinding> binding_view;
+        // 分片或转场可见性发生变化时置位；帧尾合并后读取最新绑定。
+        std::atomic_bool shard_changed{false};
         std::atomic_size_t transfers{0};
-        std::vector<std::shared_ptr<Control>> pending;  // 仅帧线程。
-        // 以下只由场景编排线程访问；同一会话一次只恢复一个指令协程。
+        std::vector<std::shared_ptr<Control>> pending;
         Clock::time_point retire_after{Clock::now()};
         std::uint64_t peer_generation{0};
         bool busy{false}, cleaning{false}, reclaimed{false}, retiring{false};
@@ -215,6 +222,7 @@ public:
         const auto found = sessions_.find(id);
         if (found == sessions_.end()) return false;
         std::optional<common::SceneCommand> command;
+        bool include_snapshot = false;
         if (const auto enter = common::decode_enter_scene(payload))
             command = common::SceneCommand{
                 common::SceneCommandType::Enter, enter->scene_seq()};
@@ -224,14 +232,15 @@ public:
                 move->scene_seq(),
                 move->x(),
                 move->y()};
-        else if (const auto transfer = common::decode_transfer_scene(payload))
+        else if (const auto transfer = common::decode_transfer_scene(payload)) {
             command = common::SceneCommand{
                 common::SceneCommandType::Transfer,
                 transfer->scene_seq(),
                 0,
                 0,
                 transfer->target_shard_id()};
-        else if (!common::decode_get_scene_state(payload))
+            include_snapshot = transfer->include_snapshot();
+        } else if (!common::decode_get_scene_state(payload))
             return false;
         const auto request_id = common::scene_request_id(payload).value_or(0);
         const auto session = found->second;
@@ -266,24 +275,30 @@ public:
                  command,
                  now,
                  control->deadline,
-                 budget})) {
+                 budget,
+                 false,
+                 include_snapshot})) {
             --budget->in_flight;
             outbox_.send(id, error(request_id, common::edge_error_throttled));
             metrics_.counter_add("scene_queue_rejections_total");
             return true;
         }
-        if (command && command->type == common::SceneCommandType::Transfer)
+        if (control->transfer) {
             ++session->transfers;
+            session->shard_changed = true;
+        }
         ++session->outstanding;
         session->pending.push_back(std::move(control));
         return true;
     }
-    void complete(std::size_t max) {
+    std::vector<edge::EdgeConnectionId> complete(std::size_t max) {
         for (auto& output : outputs_.drain(max)) {
             if (output.done) {
                 --output.session->outstanding;
-                if (output.control && output.control->transfer)
+                if (output.control && output.control->transfer) {
                     --output.session->transfers;
+                    output.session->shard_changed = true;
+                }
                 --output.budget->in_flight;
                 std::erase(output.session->pending, output.control);
             }
@@ -293,6 +308,7 @@ public:
                 (!output.control || !output.control->timed_out))
                 outbox_.send(output.session->id, std::move(output.payload));
         }
+        std::vector<edge::EdgeConnectionId> changed;
         for (auto it = sessions_.begin(); it != sessions_.end();) {
             for (const auto& pending : it->second->pending) {
                 if (pending->timed_out || Clock::now() < pending->deadline)
@@ -313,11 +329,17 @@ public:
                             : common::scene_error_unavailable));
             }
             if (!it->second->alive) {
+                changed.push_back(it->first);
                 outbox_.close(it->first);
                 it = sessions_.erase(it);
-            } else
+            } else {
+                auto& dirty = it->second->shard_changed;
+                if (dirty.load(std::memory_order_relaxed) && dirty.exchange(false))
+                    changed.push_back(it->first);
                 ++it;
+            }
         }
+        return changed;
     }
     void endpoint(
         const std::optional<network::TransportEndpoint>& value,
@@ -329,13 +351,14 @@ public:
         }
     }
     void discovery_ready(bool ready) { discovery_ready_ = ready; }
-    std::optional<RealmScenes::ChatBinding> chat_binding(
-        edge::EdgeConnectionId id) const {
+    std::optional<ActiveBinding> active_binding(
+        edge::EdgeConnectionId id, bool require_idle) const {
         const auto found = sessions_.find(id);
         if (found == sessions_.end() || !found->second->alive ||
-            found->second->transfers != 0)
+            found->second->transfers != 0 ||
+            (require_idle && found->second->outstanding != 0))
             return {};
-        const auto value = std::atomic_load(&found->second->chat_binding);
+        const auto value = std::atomic_load(&found->second->binding_view);
         if (!value) return {};
         return *value;
     }
@@ -408,11 +431,17 @@ private:
                session.record->owner->realm_incarnation == incarnation_ &&
                session.record->owner->session_binding == session.binding;
     }
+    static void publish_binding(
+        Session& session, std::shared_ptr<const ActiveBinding> next) {
+        const auto shard = next ? next->location.shard_id : 0;
+        const auto previous =
+            std::atomic_exchange(&session.binding_view, std::move(next));
+        if ((previous ? previous->location.shard_id : 0) != shard)
+            session.shard_changed = true;
+    }
     void unavailable(const std::shared_ptr<Session>& session) {
         if (!session->active) return;
-        std::atomic_store(
-            &session->chat_binding,
-            std::shared_ptr<const RealmScenes::ChatBinding>{});
+        publish_binding(*session, nullptr);
         session->active = false;
         common::SceneUnavailable notice;
         notice.set_shard_id(session->record->confirmed_location->shard_id);
@@ -515,12 +544,10 @@ private:
         session.snapshot =
             (co_await exchange(slot, std::move(activate), deadline)).snapshot();
         session.active = true;
-        std::atomic_store(
-            &session.chat_binding,
-            std::make_shared<const RealmScenes::ChatBinding>(
-                RealmScenes::ChatBinding{
-                    session.record->confirmed_location->shard_id,
-                    session.record->binding_epoch}));
+        publish_binding(
+            session,
+            std::make_shared<const ActiveBinding>(ActiveBinding{
+                *session.record->confirmed_location, session.record->binding_epoch}));
         session.peer_generation = slot.peer->generation();
         session.resync = false;
     }
@@ -569,8 +596,18 @@ private:
         } while (Clock::now() < deadline && session.alive);
         throw Failure{common::scene_error_outcome_unknown};
     }
+    bool can_deliver_snapshot(const Job& job,
+                              const common::SceneCommandResult& receipt) const {
+        const auto& session = *job.session;
+        return session.active && !session.resync && !session.snapshot_required &&
+               owned(session) && session.record->binding_epoch == receipt.binding_epoch() &&
+               receipt.snapshot().shard_incarnation() == session.record->owner->scene_incarnation &&
+               common::valid_transfer_snapshot(receipt, job.command->seq,
+                                               job.command->target_shard_id,
+                                               session.character.character_id);
+    }
     Task<> finish(
-        const Job& job, common::SceneWriteResult value, bool replayed) {
+        Job& job, common::SceneWriteResult value, bool replayed) {
         auto& session = *job.session;
         if (value.outcome != common::SceneWriteOutcome::Committed &&
             value.outcome != common::SceneWriteOutcome::Replayed) {
@@ -594,9 +631,7 @@ private:
                 static_cast<void>(
                     co_await exchange(slot, std::move(confirm), job.deadline));
             } else {
-                std::atomic_store(
-                    &session.chat_binding,
-                    std::shared_ptr<const RealmScenes::ChatBinding>{});
+                publish_binding(session, nullptr);
                 session.active = false;
                 co_await restore(session, job.deadline);
             }
@@ -606,16 +641,21 @@ private:
         }
         session.confirmation_pending = false;
         if (job.drain_transfer) co_return;
-        output(
-            job.session,
-            common::encode(
-                result(
-                    *session.record->last_result,
-                    replayed ||
-                        value.outcome == common::SceneWriteOutcome::Replayed),
-                job.request_id),
-            false,
-            job.control);
+        auto receipt = result(*session.record->last_result,
+                              replayed || value.outcome == common::SceneWriteOutcome::Replayed);
+        if (job.include_snapshot && !receipt.replayed()) {
+            *receipt.mutable_snapshot() = session.snapshot;
+            if (can_deliver_snapshot(job, receipt)) {
+                try {
+                    job.reply = common::encode(receipt, job.request_id);
+                    co_return;
+                } catch (const std::invalid_argument&) {
+                    // 附带快照超过边缘协议上限时仍交付已提交的回执。
+                }
+            }
+            receipt.clear_snapshot();
+        }
+        job.reply = common::encode(receipt, job.request_id);
     }
     Task<> execute(Job& job) {
         auto& session = *job.session;
@@ -676,11 +716,7 @@ private:
             }
             session.snapshot_required = false;
             if (job.drain_transfer) co_return;
-            output(
-                job.session,
-                common::encode(state(session), job.request_id),
-                false,
-                job.control);
+            job.reply = common::encode(state(session), job.request_id);
             co_return;
         }
         const auto command = *job.command;
@@ -706,11 +742,7 @@ private:
                 if (stale) session.confirmation_pending = false;
             }
             if (!job.drain_transfer)
-                output(
-                    job.session,
-                    common::encode(result(*previous, true), job.request_id),
-                    false,
-                    job.control);
+                job.reply = common::encode(result(*previous, true), job.request_id);
             co_return;
         }
         if (session.confirmation_pending) {
@@ -810,9 +842,7 @@ private:
     Task<> process(Job job) {
         if (job.command &&
             job.command->type == common::SceneCommandType::Transfer)
-            std::atomic_store(
-                &job.session->chat_binding,
-                std::shared_ptr<const RealmScenes::ChatBinding>{});
+            publish_binding(*job.session, nullptr);
         int code = 0;
         try {
             co_await execute(job);
@@ -826,16 +856,13 @@ private:
         if (job.session->alive && job.session->active &&
             !job.session->unresolved && !job.session->confirmation_pending &&
             owned(*job.session))
-            std::atomic_store(
-                &job.session->chat_binding,
-                std::make_shared<const RealmScenes::ChatBinding>(
-                    RealmScenes::ChatBinding{
-                        job.session->record->confirmed_location->shard_id,
-                        job.session->record->binding_epoch}));
+            publish_binding(
+                *job.session,
+                std::make_shared<const ActiveBinding>(ActiveBinding{
+                    *job.session->record->confirmed_location,
+                    job.session->record->binding_epoch}));
         else
-            std::atomic_store(
-                &job.session->chat_binding,
-                std::shared_ptr<const RealmScenes::ChatBinding>{});
+            publish_binding(*job.session, nullptr);
         if (code == common::scene_error_stale_binding)
             metrics_.counter_add("scene_stale_rejections_total");
         if (job.drain_transfer) {
@@ -870,13 +897,9 @@ private:
                       code == common::edge_error_throttled ? "capacity"
                                                            : "unavailable"}});
         } else {
-            if (code != 0)
-                output(
-                    job.session,
-                    error(job.request_id, code),
-                    false,
-                    job.control);
-            output(job.session, {}, true, job.control, job.budget);
+            if (code != 0) job.reply = error(job.request_id, code);
+            // 帧线程一次释放在途计数并交付回包，后续请求即可读取已发布的落点。
+            output(job.session, std::move(job.reply), true, job.control, job.budget);
         }
         job.control->stage = Stage::Finished;
         const auto operation =
@@ -924,7 +947,6 @@ private:
                     Clock::now() + scene_operation_timeout));
             finished = true;
         } catch (...) {
-            // 保持同一已认证连接时重试拥塞/暂时拒绝；连接已失效则旧成员随连接回收。
             try {
                 finished = peer(old).peer->incarnation() !=
                            old.owner->scene_incarnation;
@@ -977,8 +999,6 @@ private:
             session->reclaimed = true;
         } catch (...) {
         }
-        // 运行时保留重试；停机时已发出的写均已结算，只尝试一次清理。
-        // 数据源故障时保留旧持久事实，由新 Realm incarnation 重新绑定。
         if (stopping_) session->reclaimed = true;
         session->cleaning = false;
     }
@@ -1362,9 +1382,9 @@ private:
                     output(
                         session,
                         error(job.request_id, common::edge_error_throttled),
-                        false,
-                        job.control);
-                    output(session, {}, true, job.control, job.budget);
+                        true,
+                        job.control,
+                        job.budget);
                     continue;
                 }
                 tracked_[session->binding] = session;
@@ -1435,8 +1455,6 @@ private:
                     session->cleaning = true;
                     scheduler_.spawn(cleanup(session));
                 }
-                // 不再向故障实例续发 REMOVE；等待在途调用结束后，由 Peer
-                // 析构关闭连接，Scene 按连接失效回收可见成员。
                 if (stopping_ && !session->retiring)
                     session->retirements.clear();
             }
@@ -1493,7 +1511,7 @@ private:
     std::map<std::uint64_t, std::shared_ptr<Session>> tracked_;
     scene_detail::Scheduler scheduler_;
     std::unique_ptr<scene_detail::DatabaseJobs> database_;
-    bool stopping_{false};  // 仅编排线程访问。
+    bool stopping_{false};
     std::jthread thread_;
 };
 RealmScenes::RealmScenes(
@@ -1514,10 +1532,24 @@ bool RealmScenes::handle(
     edge::EdgeConnectionId id, std::span<const std::byte> bytes) {
     return worker_->handle(id, bytes);
 }
-void RealmScenes::complete(std::size_t max) { worker_->complete(max); }
+std::vector<edge::EdgeConnectionId> RealmScenes::complete(std::size_t max) {
+    return worker_->complete(max);
+}
+std::uint64_t RealmScenes::confirmed_shard(edge::EdgeConnectionId id) const {
+    const auto binding = worker_->active_binding(id, false);
+    return binding ? binding->location.shard_id : 0;
+}
 std::optional<RealmScenes::ChatBinding> RealmScenes::chat_binding(
     edge::EdgeConnectionId id) const {
-    return worker_->chat_binding(id);
+    const auto binding = worker_->active_binding(id, false);
+    if (!binding) return {};
+    return ChatBinding{binding->location.shard_id, binding->binding_epoch};
+}
+std::optional<common::SceneLocation> RealmScenes::confirmed_location(
+    edge::EdgeConnectionId id) const {
+    const auto binding = worker_->active_binding(id, true);
+    if (!binding) return {};
+    return binding->location;
 }
 void RealmScenes::endpoint(
     const std::optional<network::TransportEndpoint>& value,
@@ -1527,4 +1559,4 @@ void RealmScenes::endpoint(
 void RealmScenes::discovery_ready(bool ready) {
     worker_->discovery_ready(ready);
 }
-}  // namespace realm::game::realm
+}

@@ -31,6 +31,7 @@ flowchart LR
   角色列表、创建、选择与训练（Lua 规则，序号幂等），同账号新会话顶掉旧会话；选角后可显式进入 Scene。
 - **场景服务 `scene`**：独立 mTLS 服务，支持进入、移动互见、双实例转场、动态承载与排空；
   Realm 持久确认后才广播。独立 Chat 已有服务、排序者、Realm 异步路由、双承载转场隔离与 C5 组合故障验收入口；Chat Accepted 不写持久消息。
+- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列和好友名单，支持离线申请和双向删除。
 - **边缘 CDN/WAF**：只定契约（验签放行、DDoS 防护），不在本仓库实现；边缘验签是
   能力分级优化，健全服/排队服/网关的本地验签不可省略。
 - 业务消息为 4 字节大端长度 + Protobuf `Envelope`（上限 64KiB）；不支持裸 TCP/UDP、
@@ -41,7 +42,7 @@ flowchart LR
 [ADR-0005](docs/adr/0005-gateway-login-pipeline-direct-connect.md)、
 [ADR-0006](docs/adr/0006-stateless-queue-number.md)、
 [ADR-0007](docs/adr/0007-self-built-minimal-http1-stack.md)、
-[CONTEXT.md](CONTEXT.md)、[架构文档](docs/architecture.md)、
+[GLOSSARY.md](GLOSSARY.md)、[架构文档](docs/architecture.md)、
 [协议文档](docs/protocol.md)、[分布式日志架构](docs/logging-architecture.md)、
 [observability development stack](deploy/observability/README.md)。
 
@@ -49,7 +50,8 @@ flowchart LR
 
 | 要做的事 | 入口 |
 |---|---|
-| 理解领域词、当前结构与线协议 | [CONTEXT](CONTEXT.md)、[架构](docs/architecture.md)、[协议](docs/protocol.md) |
+| 把开发任务交给 AI，或接手它做了一半的改动 | [协作入口](AGENTS.md)、[任务模板](.github/ISSUE_TEMPLATE/development-task.md)、[公开案例与选用理由](docs/research/ai-collaboration.md) |
+| 理解领域词、当前结构与线协议 | [GLOSSARY](GLOSSARY.md)、[架构](docs/architecture.md)、[协议](docs/protocol.md) |
 | 查阅设计取舍与交付计划 | [ADR](docs/adr/)、[接入与参考业务路线图](docs/plans/2026-09-27-login-chain-roadmap.md) |
 | 构建与启动开发服务 | 下文“构建”“开发证书与密钥”“运行” |
 | 配置共享开发数据库 | [共享 MongoDB](docs/operations/shared-mongodb.md) |
@@ -68,7 +70,7 @@ flowchart LR
 
 | 范围 | 状态 |
 |---|---|
-| 浏览器双人演示：本机账号注册、登录排队、选角、摇杆与点地走跑、附近地图与空背包界面 | 已实现，[本机启动与验收](docs/operations/browser-demo.md) |
+| 浏览器 MMO 客户端：注册、选角、双场景实时移动与切换、NPC 交谈和训练、训练徽记兑换营地补给包、跨场景送信任务、角色背包、训练徽记与星图拓片换装、双人组队、邀请提醒、队友所在场景、实时换装展示与跨场景会合、可实时查看上榜角色换装的 Realm 经验榜 | 已实现，[本机启动与验收](docs/operations/browser-demo.md) |
 | 传输基座：QUIC + TLS 1.3、客户端竞速与降级分类 | 已实现 |
 | 凭据编解码：极小 JSON（#37）、EdDSA JWT 与 JWKS（#38） | 已实现 |
 | HTTPS 服务边：有界 HTTP/1.1 解析与 TLS 传输（#39） | 已实现 |
@@ -96,6 +98,7 @@ flowchart LR
 | 开发 Supervisor 停止信号与进程回收（#143/#129） | 已修复解析竞态及 wait 再次中断后的提前清理；逆序停止与真实进程回收证据见[诊断记录](docs/research/dev-services-signal-stop.md) |
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
+| Friend Service | 已实现跨 Realm 离线申请、收件箱查询、同意、拒绝和双向删除。黑名单与玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
@@ -136,18 +139,18 @@ macOS/Linux CI 还会将报告、归档及校验文件持久上传为
 | 1 | macOS 本机四服务登录闭环 | 可控数据桩下完成取号、放行、Gateway Handoff、Realm 入场、心跳和断开；Queue 重启保号，故障与恢复可重复验收。 |
 | 2 | Linux 登录链接入可靠性与 M1–M4 | 验证 QUIC/TLS、跨进程和跨机器的接入链、故障恢复及分级负载；各级结果有环境、配置和指标报告。 |
 | 3 | 真实账号与角色数据 | 账号与角色有真实持久来源；完成角色列表、创建、选择和归属校验，重启后可恢复；数据故障有明确反馈。 |
-| 4 | 多实例 Scene 参考业务 | 客户端保持 Realm 长连接，Realm 将业务指令路由到独立 Scene 实例；两个玩家移动可互相看到，跨实例转场；实例动态加入、排空，故障隔离后可重新入场并恢复已确认的角色落点。 |
+| 4 | 多实例 Scene 参考业务 | 客户端保持 Realm 长连接，Realm 将业务指令路由到独立 Scene 实例；两个玩家移动可互相看到，跨实例转场可随回执取得目标分片快照；实例动态加入、排空，故障隔离后可重新入场并恢复已确认的角色落点。 |
 | 5 | 独立 Chat 服务 | 场景内和跨场景频道可在线收发；同频道消息顺序与失败反馈有验收；Chat 故障不阻断场景业务。 |
 | 6 | 云端百万登录 M5 | 单独测量百万级瞬时登录的放行、位次、故障恢复和最终 Realm 连接容量；不以此宣称百万玩家移动或聊天容量。 |
 
-**服务与部署边界：** 已接线的 `login_verify`、`queue`、`gateway`、`realm`，以及已接入的 `scene`、`chat`，都应能以独立服务身份、独立进程部署和扩容；开发时允许同机合并运行。
+**服务与部署边界：** 已接线的 `login_verify`、`queue`、`gateway`、`realm`，以及已接入的 `scene`、`chat`、`friend`，都应能以独立服务身份、独立进程部署和扩容；开发时允许同机合并运行。
 `gateway` 只承载登录管线，业务消息由客户端直连 `realm` 后转交 Scene 或 Chat。
 同一种 `scene` 服务可以有多个实例，各自承载场景分片；地图或房间不各占一个服务身份。
 账号、角色与已确认场景落点由相应业务边界持久化，并复用存储接口，不预设通用
 `storage` 服务或具体数据库产品。新增 Scene/Chat 业务链的必做验收范围是**本机多进程**；
 Linux 跨机器 M1–M4 针对登录链接入，二者的验收结论分别记录。
 
-**候选方向，尚非必做：** 好友、邮件、FPS 大厅/匹配/房间，以及聊天历史和离线补投。
+**候选方向，尚非必做：** 邮件、FPS 大厅/匹配/房间，以及聊天历史和离线补投。
 新增独立服务身份应有独立扩缩容、状态归属或故障隔离的真实需求；不为候选功能预建目录或
 注册服务身份。
 
@@ -457,11 +460,13 @@ all-in-one 启动全部服务（`dev` 预设的构建目录即 `build/dev-ninja`
 ```
 
 用法：`realm_mesh [--config <dir>] [--service <name>] [--instance-id <id>]
-[--node-id <id>] [--zone <zone>]`。`--config` 默认当前目录下的 `configs/`；
-已注册的服务名为 `login_verify` / `queue` / `realm` / `gateway` / `scene` / `chat`；默认拓扑只包含前四个。
+[--node-id <id>] [--zone <zone>] [--tick-rate <Hz>]`。`--config` 默认当前目录下的 `configs/`；
+已注册的服务名为 `login_verify` / `queue` / `realm` / `gateway` / `scene` / `chat` / `friend`；默认拓扑只包含前四个。
 Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/operations/scene-reference-loop.md)。
 `--service` 将所选拓扑收窄为单服务进程；`--instance-id` / `--node-id` / `--zone` 覆盖服务发现身份。`SIGINT` / `SIGTERM`
 触发优雅停机。
+
+`--tick-rate` 设置这个宿主进程每秒调度服务的次数，接受 1 到 1000 的整数，默认 20。浏览器试玩启动器为两个游戏宿主选用 60 Hz。
 
 默认监听：
 
@@ -472,12 +477,21 @@ Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/o
 | `gateway` | 8000 | QUIC 优先，TLS/TCP 兜底 | 9103 |
 | `realm` | 7100 | TLS/TCP | 9102 |
 | `scene`（按需启用） | 7200 | 内部 TLS/TCP，双向服务身份校验 | 9106 |
+| `friend`（独立拓扑） | 7400 | 内部 TLS/TCP，双向服务身份校验 | 9108 |
 | `chat`（按需启用） | 7300 | 内部 TLS/TCP，双向服务身份校验 | 9107 |
 
 健全服与排队服在开发配置里以 `listen_port = 0` 由内核分配端口（避免端口冲突），
 部署时显式指定。Gateway 会把两个候选端点一并下发，候选项包含
 `protocol/address/port/priority`；QUIC 与 TLS/TCP 使用相同主机名和数字端口（分别占用
 UDP 与 TCP 端口空间）。
+
+独立运行好友服务时，先配置服务 CA 和好友服务证书、私钥的路径（`REALMMESH_SERVICE_CA_FILE`、`REALMMESH_FRIEND_CERTIFICATE_FILE`、`REALMMESH_FRIEND_PRIVATE_KEY_FILE`）。默认授权 DNS SAN 为 `realm-dev-01.realm.service` 的调用者代表 Realm 1。开发进程经共享 MongoDB 包装脚本启动：
+
+```bash
+./scripts/with-shared-mongodb.sh ./build/dev-ninja/bin/realm_mesh --config deploy/friend --service friend
+```
+
+`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。多机部署为各实例配置独立的 `instance_id`、可达的监听与通告地址，并指向同一个 MongoDB 副本集。调用方按配置核对服务端证书身份。[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)
 
 ## 配置
 
@@ -519,6 +533,7 @@ UDP 与 TCP 端口空间）。
 筛选（`ctest -L '^lua$'`）。
 
 ```bash
+./scripts/test-fast.sh --list-targets  # 按当前预设查询可单独运行的 Unit 目标
 ./scripts/test-fast.sh        # 快速子集：配置 + 只构建 Unit 聚合目标 + 4 路跑 unit 用例
 ./scripts/test-fast.sh --target lua_runtime_test --test-regex Reload   # 聚焦一个 Unit 目标与部分用例
 ./scripts/test-watch.sh       # 保存即重跑快速入口（单跑一轮加 --once）

@@ -19,8 +19,6 @@ enum class EventInterest : std::uint8_t {
         static_cast<std::uint8_t>(left) | static_cast<std::uint8_t>(right));
 }
 
-// Platform-neutral registration key for an IEventLoop. POSIX backends carry a
-// file descriptor; Windows backends will carry a SOCKET. Both widen losslessly.
 using EventLoopHandle = std::uintptr_t;
 
 [[nodiscard]] constexpr EventLoopHandle to_event_loop_handle(
@@ -36,8 +34,6 @@ struct ReadyEvent {
     bool error;
 };
 
-// Platform seam for the Event Loop (see ADR-0001): exactly one backend is
-// compiled into the library and exposed through make_default_event_loop().
 class IEventLoop {
 public:
     virtual ~IEventLoop() = default;
@@ -46,11 +42,10 @@ public:
     virtual void modify(EventLoopHandle handle, EventInterest interest) = 0;
     virtual void remove(EventLoopHandle handle) = 0;
 
-    // A negative timeout blocks until at least one event is ready.
     [[nodiscard]] virtual std::vector<ReadyEvent> wait(
         std::chrono::milliseconds timeout) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IEventLoop> make_default_event_loop();
 
-}  // namespace realm::network
+}

@@ -252,5 +252,5 @@ TEST(AdmissionGrantTest, RejectsUnsafePolicyRingAndTimes) {
         static_cast<void>(issuer().issue(invalid)), std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

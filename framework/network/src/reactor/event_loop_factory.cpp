@@ -22,4 +22,4 @@ std::unique_ptr<IEventLoop> make_default_event_loop() {
 #endif
 }
 
-}  // namespace realm::network
+}

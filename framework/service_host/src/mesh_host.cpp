@@ -74,7 +74,7 @@ namespace {
     });
 }
 
-}  // namespace
+}
 
 std::vector<ServiceSpec> MeshHost::narrow_single_service(
     std::vector<ServiceSpec> specs, std::string_view name) {
@@ -133,8 +133,6 @@ bool MeshHost::start_all() {
                 }
                 hosts_.emplace(name, std::move(host));
             } catch (const std::exception& error) {
-                // 启动失败诊断不能丢:name + what() 经该服务自身 logger 落盘
-                // (构造即失败无 logger 时退到 stderr);fail-fast 回收不变。
                 if (host != nullptr) {
                     static_cast<void>(host->logger().error(
                         "service_start_failed",
@@ -144,7 +142,7 @@ bool MeshHost::start_all() {
                     std::cerr << "realm_mesh: " << name
                               << " failed to start: " << error.what() << '\n';
                 }
-                shutdown();  // 反序回收已启动者
+                shutdown();
                 return false;
             }
         }
@@ -153,8 +151,6 @@ bool MeshHost::start_all() {
 }
 
 bool MeshHost::entry_ready() const noexcept {
-    // 放行条件:拓扑内每个服务都有已启动且 ready 的 host;
-    // 无 entry spec 时该条件同样成立(全员 ready 即 true)。
     for (const auto& name : topology_.all_names()) {
         const auto host = hosts_.find(name);
         if (host == hosts_.end() || !host->second->ready()) {
@@ -223,4 +219,4 @@ bool MeshHost::mode2_dependency_ready(
     return false;
 }
 
-}  // namespace realm::service_host
+}

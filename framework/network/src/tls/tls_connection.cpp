@@ -1,5 +1,7 @@
 #include "realmmesh/network/tls/tls_connection.hpp"
 
+#include "client_identity.hpp"
+
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
@@ -54,6 +56,14 @@ TlsIoState TlsConnection::accept_handshake() {
 
 bool TlsConnection::has_pending_input() const noexcept {
     return SSL_has_pending(ssl_.get()) == 1;
+}
+
+std::string TlsConnection::verified_client_identity(
+    const std::vector<std::string>& allowed) const {
+    if (allowed.empty() || SSL_get_verify_result(ssl_.get()) != X509_V_OK)
+        return {};
+    return std::string(
+        match_client_identity(SSL_get0_peer_certificate(ssl_.get()), allowed));
 }
 
 TlsReceiveBatch TlsConnection::receive_frames(std::size_t max_read_bytes) {
@@ -173,9 +183,6 @@ bool TlsConnection::decode_available(ReceiveBatch& batch) {
     }
 }
 
-// SSL_get_error 先看本线程的 OpenSSL 错误队列:队列里若残留别的连接失败时
-// 留下的条目,健康连接的 WANT_READ 也会被判成致命。故每个 SSL I/O 调用前
-// 都先 ERR_clear_error(),让这里只看到本次调用的结果。
 TlsIoState TlsConnection::classify_result(SSL* ssl, int result) {
     switch (SSL_get_error(ssl, result)) {
     case SSL_ERROR_WANT_READ:
@@ -189,4 +196,4 @@ TlsIoState TlsConnection::classify_result(SSL* ssl, int result) {
     }
 }
 
-}  // namespace realm::network
+}

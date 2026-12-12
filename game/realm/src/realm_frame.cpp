@@ -22,7 +22,6 @@ namespace {
     return common::parse_ticket_key_hex(value);
 }
 
-/// 入场拒绝的统一出口:未建立会话 decline,已建立会话回包后 close。
 void reject_enter_realm(
     edge::EdgeRuntime& runtime,
     edge::EdgeConnectionId session_id,
@@ -42,8 +41,6 @@ void reject_enter_realm(
     }
 }
 
-/// 票据验签通过、但 Realm 不符;此时才可安全记录账号标识(无效/重放时
-/// redeem 不返回可信 claims)。
 void log_claim_mismatch(
     observability::Logger& logger,
     edge::EdgeConnectionId session_id,
@@ -62,7 +59,7 @@ void log_claim_mismatch(
          observability::field("realm_id", claims.realm_id)}));
 }
 
-}  // namespace
+}
 
 RealmFrame::RealmFrame(
     std::size_t max_events_per_frame,
@@ -76,8 +73,6 @@ RealmFrame::RealmFrame(
 RealmFrame::~RealmFrame() = default;
 
 bool RealmFrame::absorb_lifecycle(const edge::EdgeEvent& event) {
-    // 连接计数先于其余分支:ConnectionOpened/ConnectionClosed 不产生业务
-    // 事件,只增减活动连接数(#46 conn_free 快照的容量基准)。
     switch (event.kind) {
     case edge::EdgeEventKind::ConnectionOpened:
         ++conn_active_;
@@ -118,8 +113,6 @@ void RealmFrame::tick(
             continue;
         }
 
-        // 直连入场(#46):1304 是 1303 下发票据的消费端,客户端连接
-        // 后即刻提交,此时会话通常仍在 pending 阶段。
         if (const auto request = common::decode_enter_realm(event.payload);
             request.has_value()) {
             handle_enter_realm(logger, runtime, event, *request);
@@ -129,8 +122,6 @@ void RealmFrame::tick(
         const auto request_id =
             common::edge_request_id(event.payload).value_or(0);
         const auto session = event.connection_id;
-        // 未建立会话只受理 1304 直连入场(#46):其余消息一律按未认证
-        // 拒绝。退役编号在解码层已不可识别,同样落到这里。
         if (!event.established) {
             common::EdgeError error;
             error.set_code(common::edge_error_not_authenticated);
@@ -140,7 +131,6 @@ void RealmFrame::tick(
             continue;
         }
         const bool authenticated = authenticated_.contains(session);
-        // 被顶替的会话已收到 1409、关闭在途:关闭事件到达前的来包直接丢弃。
         if (authenticated && !sessions_->contains(session)) {
             continue;
         }
@@ -151,13 +141,9 @@ void RealmFrame::tick(
                 session, common::encode(heartbeat, request_id)));
             continue;
         }
-        // 选角与训练(1401/1403/1405/1407)交给 RealmSessions;阶段校验、
-        // 数据访问与回包都在那里。
         if (authenticated && sessions_->handle(session, event.payload)) {
             continue;
         }
-        // 已建立会话:未认证的回 2002 后终结;已认证但不认识的消息回 2002
-        // 并保持会话。
         common::EdgeError error;
         error.set_code(common::edge_error_not_authenticated);
         error.set_message("unsupported message");
@@ -168,8 +154,6 @@ void RealmFrame::tick(
         }
     }
     sessions_->complete(max_events_per_frame_);
-    // 帧尾发布额度快照(#46):Realm 仅 conn_free(has_fetch=false),
-    // 写失败不更新已发布状态,后续帧自动重试。
     if (budget_reporter != nullptr) {
         const auto conn_free =
             conn_capacity_ > conn_active_ ? conn_capacity_ - conn_active_ : 0;
@@ -185,7 +169,6 @@ void RealmFrame::handle_enter_realm(
     const common::EnterRealm& request) {
     const auto request_id = common::edge_request_id(event.payload).value_or(0);
     if (authenticated_.contains(event.connection_id)) {
-        // 已入场会话重复提交:协议违例,终结会话(不兑换新票据)。
         reject_enter_realm(
             runtime,
             event.connection_id,
@@ -198,8 +181,6 @@ void RealmFrame::handle_enter_realm(
     const auto redeemed = tickets_.redeem(
         common::protobuf_bytes(request.enter_realm_ticket()),
         common::TicketPurpose::EnterRealm);
-    // 回放保护在 redeem 处烧票。票据只绑定账号与 Realm(ADR-0013),兑换
-    // 不再读数据库;角色归属在选择角色时核对。
     const bool ticket_valid =
         redeemed.status == common::RedeemStatus::Accepted;
     if (!ticket_valid || redeemed.claims.realm_id != RealmSessions::realm_id) {
@@ -235,7 +216,6 @@ void RealmFrame::handle_enter_realm(
     } else {
         static_cast<void>(runtime.try_accept(event.connection_id, response));
     }
-    // 受理回包先于登记:同账号旧会话随后收到 1409 并被关闭。
     sessions_->enter(event.connection_id, redeemed.claims.account_id);
     static_cast<void>(logger.info(
         "player_session_established",
@@ -247,4 +227,4 @@ void RealmFrame::handle_enter_realm(
         observability::EventContext{.request_id = request_id}));
 }
 
-}  // namespace realm::game::realm
+}

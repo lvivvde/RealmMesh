@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 
-# 用途：以分布式开发模式分别管理 realm、gateway 两个服务进程。
-# 用法：./scripts/dev-services.sh [--preset NAME] [start|stop|restart|status]（默认 restart）
-# --preset 选择 realm_mesh 所在的构建目录(默认 dev,取配置期记录的真实 binaryDir,
-# #122);只有启动路径需要它,stop/status 只看 PID 文件。
-
 set -euo pipefail
 
-# pwd -P:macOS 上 /var 是 /private/var 的符号链接,进程 cwd 校验用 lsof
-# 取到的是物理路径,这里必须同样物理化,否则同一目录会被判为不匹配。
 realmmesh_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=lib/dev-process.sh
 source "${realmmesh_root}/scripts/lib/dev-process.sh"
-# shellcheck source=lib/build-dir.sh
 source "${realmmesh_root}/scripts/lib/build-dir.sh"
 realmmesh_script_path="$(realmmesh_realpath "${BASH_SOURCE[0]}")"
 realmmesh_runtime_dir="${realmmesh_root}/.runtime"
@@ -40,10 +31,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 realmmesh_require_preset_name "${realmmesh_preset}" || exit 2
-# 停止/状态顺序(启动序的反转);启动按 realmmesh_start_services 依赖序。
 realmmesh_services=(gateway realm)
 realmmesh_start_services=(realm gateway)
-# 服务进程的 argv[0] 基名;二进制的完整路径在启动时按预设解析。
 realmmesh_mesh_binary_name="realm_mesh"
 realmmesh_mesh_binary=""
 realmmesh_bin_dir=""
@@ -54,7 +43,6 @@ realmmesh_supervisor_shutdown_file="${realmmesh_runtime_dir}/supervisor.shutdown
 realmmesh_supervisor_log_file="${realmmesh_runtime_dir}/logs/supervisor/console.log"
 realmmesh_startup_timeout_seconds="${REALMMESH_STARTUP_TIMEOUT_SECONDS:-10}"
 
-# 按预设解析构建目录,设置 realmmesh_bin_dir 与 realmmesh_mesh_binary。
 resolve_mesh_binary() {
     realmmesh_mesh_binary="$(realmmesh_resolve_built_binary "${realmmesh_root}" \
         "${realmmesh_preset}" "${realmmesh_mesh_binary_name}")" || return 1
@@ -112,7 +100,6 @@ is_expected_service_process() {
     [[ "$(realmmesh_process_cwd "${realmmesh_pid}")" == "${realmmesh_root}" ]] ||
         return 1
 
-    # 两个服务共用 realm_mesh 二进制,以 --service <name> 参数区分。
     realmmesh_process_has_arguments \
         "${realmmesh_pid}" --service "${realmmesh_service}"
 }
@@ -245,9 +232,6 @@ supervise_services() {
     local realmmesh_worker_status=0
     local realmmesh_worker_pid
     rm -f -- "${realmmesh_supervisor_shutdown_file}"
-    # Bash 5.2 会在解析命令替换时执行信号 trap,破坏尚未完成的解析。
-    # 管理进程装好 trap 后只等待工作进程,不执行任何命令替换。
-    # 工作进程没有信号 trap,通过停止文件在启动/巡检的安全点收尾。
     trap 'realmmesh_shutdown_requested=1' INT TERM
     (
         trap - INT TERM
@@ -258,11 +242,8 @@ supervise_services() {
         wait "${realmmesh_worker_pid}" || realmmesh_worker_status=$?
     fi
     if [[ "${realmmesh_shutdown_requested}" -ne 0 ]]; then
-        # wait 被信号打断并不代表子进程退出;只发布一次停止请求,然后真回收。
         trap '' INT TERM
         : > "${realmmesh_supervisor_shutdown_file}"
-        # 已排队的 TERM 仍可能让下一次 wait 返回 143;worker 存活时继续等,
-        # 保留停止请求,直到其真正退出并被回收。
         while :; do
             realmmesh_worker_status=0
             wait "${realmmesh_worker_pid}" || realmmesh_worker_status=$?
@@ -321,8 +302,6 @@ start_supervisor() {
     mkdir -p "${realmmesh_pid_dir}" \
         "$(dirname "${realmmesh_supervisor_log_file}")"
     cd "${realmmesh_root}"
-    # supervise 紧跟脚本路径:is_expected_supervisor_process 按这对连续参数
-    # 识别监督进程,与所选预设无关。
     nohup "${realmmesh_detach}" bash "${realmmesh_script_path}" supervise \
         --preset "${realmmesh_preset}" \
         >> "${realmmesh_supervisor_log_file}" 2>&1 </dev/null &
@@ -444,8 +423,6 @@ start_services() {
     done
 
     mkdir -p "${realmmesh_pid_dir}"
-    # 模式 2 单服务进程:以依赖序 realm → gateway 依次拉起,
-    # cwd 固定为仓库根(is_expected_service_process 的 cwd 校验依赖它)。
     cd "${realmmesh_root}"
     for realmmesh_service in "${realmmesh_start_services[@]}"; do
         local realmmesh_log realmmesh_pid

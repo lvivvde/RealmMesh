@@ -17,4 +17,4 @@ namespace realm::cluster {
     std::span<const network::TransportEndpoint> local_endpoints,
     std::string_view version);
 
-}  // namespace realm::cluster
+}

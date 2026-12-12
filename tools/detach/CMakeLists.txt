@@ -1,4 +1,3 @@
-# 开发脚本在缺少 setsid(1) 的平台(macOS)上用它把服务放进新的会话。
 add_executable(realm_detach main.cpp)
 
 target_compile_features(realm_detach PRIVATE cxx_std_20)

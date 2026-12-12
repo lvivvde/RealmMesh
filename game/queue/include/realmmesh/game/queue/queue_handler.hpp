@@ -13,16 +13,10 @@
 
 namespace realm::observability {
 class MetricsRegistry;
-}  // namespace observability
+}
 
 namespace realm::game::queue {
 
-/// 排队 HTTP 路由(§5.1 行 2/3/4 + /healthz):POST /v1/queue/tickets
-/// (Bearer 身份 Token,同 jti 幂等)、GET /v1/queue/progress(CDN 可
-/// 缓存)、GET /v1/queue/tickets/me(Bearer Queue Number v2,放行即签发
-/// 身份绑定的 Admission Grant)。
-/// 错误模型 {code, message}:1001 身份凭据无效(1xxx 沿用 edge.proto)、
-/// 2001 号牌无效/过期、2002 发号权威存储暂不可用、1000 其余请求性错误。
 class QueueHandler final {
 public:
     using Clock = std::function<std::chrono::system_clock::time_point()>;
@@ -47,8 +41,7 @@ private:
     const common::IdentityTokenCodec* identity_codec_;
     Clock clock_;
     std::string identity_issuer_;
-    /// 指标注册表(#47):progress 判定点直写源站直查量;可空。
     observability::MetricsRegistry* metrics_{nullptr};
 };
 
-}  // namespace realm::game::queue
+}

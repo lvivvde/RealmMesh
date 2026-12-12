@@ -1,5 +1,3 @@
--- 训练规则(configs/services/realm/training.lua)的纯函数套件:
--- 每次 +10 经验,等级 = exp // 100 + 1,封顶 10 级(经验 900),满级拒绝。
 local lu = require("luaunit")
 
 local repository_root = arg[0]:match("^(.*)/tests/lua/realm/[^/]+$")

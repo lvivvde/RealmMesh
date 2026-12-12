@@ -410,5 +410,5 @@ TEST(EtcdAdmissionConsumptionStoreTest, UnavailableTransportRemovesHealth) {
     EXPECT_FALSE(store.available());
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

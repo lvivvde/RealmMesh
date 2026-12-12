@@ -33,15 +33,12 @@ TEST(EdgeAttachProtocolTest, AttachAcceptedRoundTripsAccountId) {
     EXPECT_EQ(decoded->account_id(), 42U);
 }
 
-/// Edge 错误码的稳定编号。#82 起 2001 不再分配给 Edge:排队号牌不再进入
-/// Gateway,「号牌无效」只活在 Queue 的 HTTPS 错误模型里(另一个编号空间)。
 TEST(EdgeAttachProtocolTest, AttachErrorCodesFollowSpec) {
     EXPECT_EQ(edge_error_invalid_credentials, 1001);
     EXPECT_EQ(edge_error_attach_out_of_budget, 1004);
     EXPECT_EQ(edge_error_invalid_enter_realm_ticket, 3002);
 }
 
-/// #46 直连入场:客户端凭 1303 下发的票据向 realm 提交兑换。
 TEST(EdgeAttachProtocolTest, EnterRealmRoundTripsTicket) {
     EnterRealm request;
     request.set_enter_realm_ticket(std::string("\x08", 1));
@@ -54,7 +51,6 @@ TEST(EdgeAttachProtocolTest, EnterRealmRoundTripsTicket) {
     EXPECT_EQ(decoded->enter_realm_ticket(), std::string("\x08", 1));
 }
 
-/// #46 直连入场:realm 兑换成功后的受理回包。
 TEST(EdgeAttachProtocolTest, EnterRealmAcceptedRoundTripsAccountId) {
     EnterRealmAccepted accepted;
     accepted.set_account_id(42);
@@ -68,7 +64,6 @@ TEST(EdgeAttachProtocolTest, EnterRealmAcceptedRoundTripsAccountId) {
     EXPECT_EQ(decoded->account_id(), 42U);
 }
 
-/// #45 handoff:服务器推送的直连凭证(request_id=0)。
 TEST(EdgeAttachProtocolTest, EnterRealmGrantedRoundTripsTicketAndEndpoint) {
     EnterRealmGranted granted;
     granted.set_enter_realm_ticket(std::string("\x07", 1));
@@ -95,5 +90,5 @@ TEST(EdgeAttachProtocolTest, EnterRealmGrantedRoundTripsTicketAndEndpoint) {
         EdgeTransportProtocol::TRANSPORT_PROTOCOL_TLS_TCP);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

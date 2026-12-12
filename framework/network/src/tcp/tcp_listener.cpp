@@ -176,4 +176,4 @@ void TcpListener::close() noexcept {
     local_port_ = 0;
 }
 
-}  // namespace realm::network
+}

@@ -43,4 +43,4 @@ bool ServiceLifecycle::is_valid_transition(
     return false;
 }
 
-}  // namespace realm::service
+}

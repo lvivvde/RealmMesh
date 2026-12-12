@@ -17,11 +17,8 @@
 namespace realm::service_host {
 namespace {
 
-/// 注册到发现中心的服务版本(与原 main 装配一致)。
 constexpr std::string_view service_version = "0.1.0";
 
-/// 转义 Prometheus 标签值中的 \ " 与换行,保证指标输出格式合法
-/// (与 observability 内部 prometheus_label 逻辑一致,该助手未导出)。
 [[nodiscard]] std::string prometheus_label(std::string_view value) {
     std::string escaped;
     escaped.reserve(value.size());
@@ -57,7 +54,7 @@ void register_frame_buckets(
          0.01, 0.025, 0.05, 0.075, 0.1, 0.25});
 }
 
-}  // namespace
+}
 
 ServiceHost::ServiceHost(
     const std::filesystem::path& config_root,
@@ -68,7 +65,6 @@ ServiceHost::ServiceHost(
     register_frame_buckets(metrics_registry_, frame_work_metric);
     register_frame_buckets(metrics_registry_, service_tick_metric);
     metrics_registry_.counter_add(frame_overrun_metric, 0.0);
-    // 纯配置校验先行:未注册服务名在装载配置或触碰 etcd 前即失败。
     const ServiceModuleRegistration* registration = modules.find(service_name);
     if (registration == nullptr) {
         throw std::invalid_argument(
@@ -79,7 +75,6 @@ ServiceHost::ServiceHost(
         LayeredConfigLoader::load(config_root, service_name, overrides);
     const HostConfig& host = config.host();
     discovery_config_ = host.service_discovery;
-    // 实例标识默认值与 LayeredConfigLoader 的日志文件命名保持一致。
     instance_ = discovery_config_.instance_id.empty()
                     ? service_name_ + "-01"
                     : discovery_config_.instance_id;
@@ -111,7 +106,6 @@ bool ServiceHost::start() {
     if (!module_->running()) return false;
     try {
         if (discovery_config_.enabled) {
-            // 重启场景按引用链反序清理旧装配,避免 publisher 悬挂 registry。
             budget_reporter_.reset();
             resolver_.reset();
             publisher_.reset();
@@ -149,7 +143,6 @@ bool ServiceHost::start() {
             }
         }
         module_->started();
-        // 重启场景:成功启动后复位停机标志,允许再次 stop() 写出事件。
         started_ = true;
         stopped_ = false;
         const bool discovery_ready =
@@ -171,16 +164,12 @@ bool ServiceHost::start() {
 bool ServiceHost::ready() const noexcept { return ready_.load(); }
 
 void ServiceHost::stop() {
-    // 幂等:MeshHost::shutdown() 与 ServiceHost 析构双停只生效首次;
-    // 未写过 service_started 的失败启动不补写无配对的 service_stopped。
     if (stopped_) return;
     stopped_ = true;
     if (module_ != nullptr) {
         module_->stop();
         if (started_) module_->stopped();
     }
-    // 注销发现:budget_reporter/publisher/resolver 持有 registry 引用,
-    // 须先行析构。
     budget_reporter_.reset();
     resolver_.reset();
     publisher_.reset();
@@ -219,9 +208,6 @@ void ServiceHost::tick() {
         ready_.store(false);
     }
     if (publisher_ != nullptr && publisher_->tick()) {
-        // 注册成功后装配额度上报器(#43 gateway / #46 realm):required=false
-        // 时首注册可能失败,注册成功后的首个 tick 补齐。上报资格由模块的
-        // 额度策略声明。
         if (budget_reporter_ == nullptr && publisher_->registered()) {
             if (auto policy = module_->budget_policy(); policy.has_value()) {
                 budget_reporter_ =
@@ -261,8 +247,6 @@ void ServiceHost::record_frame(
 
 std::string ServiceHost::prometheus_metrics() const {
     std::string output = logger_->prometheus_metrics();
-    // 领域指标(#47):日志管道指标之后、service_ready 之前,拼接顺序
-    // 既有约定不变。
     output += metrics_registry_.render();
     output += "# TYPE realmmesh_service_ready gauge\n";
     output += "realmmesh_service_ready{service_name=\"";
@@ -275,4 +259,4 @@ std::string ServiceHost::prometheus_metrics() const {
     return output;
 }
 
-}  // namespace realm::service_host
+}

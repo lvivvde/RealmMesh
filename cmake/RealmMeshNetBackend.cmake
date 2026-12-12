@@ -1,17 +1,3 @@
-# Event Loop backend selection (ADR-0001 compile-time selection, ADR-0002
-# support levels).
-#
-# realm_mesh_select_net_backend(<system_name> <requested> <out_variable>)
-#
-# Resolves REALMMESH_NET_BACKEND against the target platform:
-#   * `auto` maps to the platform's backend (Linux -> epoll, Darwin -> kqueue);
-#   * an explicit backend is legal only on the platform it belongs to, so a
-#     mismatch fails with a message naming both sides;
-#   * `iocp` is a recognised value that is not implemented anywhere yet, and
-#     says so while pointing at ADR-0002.
-#
-# This file has no project dependencies on purpose: the probe under
-# tests/cmake exercises every branch in isolation with `cmake -P`.
 function(realm_mesh_select_net_backend system_name requested out_variable)
     set(_valid_backends auto epoll kqueue iocp)
     list(FIND _valid_backends "${requested}" _requested_index)
@@ -50,7 +36,6 @@ function(realm_mesh_select_net_backend system_name requested out_variable)
             "(see ADR-0002).")
     endif()
 
-    # Reached when `auto` lands on a platform whose backend is not implemented.
     if(_resolved STREQUAL "iocp")
         message(FATAL_ERROR
             "realm_network has no Event Loop backend for '${system_name}': iocp "

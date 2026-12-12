@@ -168,8 +168,6 @@ protected:
                     if (request->operation() == internal::OPERATION_SNAPSHOT &&
                         delay > 0)
                         ++delayed_snapshots_completed_;
-                    // 此测试服务不广播;SceneShard
-                    // 单测与多进程旅程验证真实推送。
                     static_cast<void>(shard_.drain_events());
                 }
                 if (inject_gap_.exchange(false) &&
@@ -205,10 +203,11 @@ protected:
         server_.reset();
     }
     template <typename Predicate>
-    void wait(Predicate predicate, std::chrono::seconds timeout = 5s) {
+    void wait(Predicate predicate, std::chrono::seconds timeout = 5s,
+              std::size_t outputs_per_frame = 1024) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (!predicate() && std::chrono::steady_clock::now() < deadline) {
-            scenes_->complete(1024);
+            scenes_->complete(outputs_per_frame);
             std::this_thread::sleep_for(1ms);
         }
         ASSERT_TRUE(predicate());
@@ -245,6 +244,28 @@ protected:
     std::jthread server_thread_;
     std::unique_ptr<RealmScenes> scenes_;
 };
+TEST_F(RealmScenesTest, MoveReplyReleasesConfirmedLocationInTheSameFrame) {
+    enter({1}, 1, 11);
+    wait([&] { return reply(11).has_value(); });
+
+    common::MoveInScene move;
+    move.set_scene_seq(2);
+    move.set_x(3);
+    move.set_y(4);
+    ASSERT_TRUE(scenes_->handle({1}, common::encode(move, 12)));
+    EXPECT_FALSE(scenes_->confirmed_location({1}));
+
+    // 在客户端看到回包的确切帧停下，后面的队列项一条也不取。
+    wait([&] { return reply(12).has_value(); }, 5s, 1);
+    ASSERT_TRUE(reply(12));
+    ASSERT_TRUE(common::decode_scene_command_result(*reply(12)));
+    const auto location = scenes_->confirmed_location({1});
+    ASSERT_TRUE(location);
+    EXPECT_EQ(location->shard_id, 1U);
+    EXPECT_EQ(location->x, 3);
+    EXPECT_EQ(location->y, 4);
+}
+
 TEST_F(
     RealmScenesTest,
     ShutdownFinishesWhenDatabaseRevocationKeepsFailing) {
@@ -262,7 +283,6 @@ TEST_F(
     while (!finished && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     const bool bounded = finished;
-    // 失败实现也能自行回收，避免回归测试把整个 CTest 挂住。
     store_.fail_revoke = false;
     stopper.join();
     EXPECT_TRUE(bounded);
@@ -491,7 +511,6 @@ TEST_F(RealmScenesTest, QueueLimitAndWaitingTimeAreIncludedInCommandDeadline) {
     enter({1}, 1, 20);
     ASSERT_TRUE(reply(20));
     EXPECT_EQ(common::decode_edge_error(*reply(20))->code(), 429);
-    // 已入队指令的三秒期限在阻塞初始化时仍计时。
     wait([&] {
         return reply(19).has_value();
     });
@@ -593,10 +612,14 @@ protected:
         ASSERT_TRUE(common::decode_scene_command_result(*reply(11)));
     }
     void transfer(
-        std::uint64_t seq, std::uint64_t target, std::uint64_t correlation) {
+        std::uint64_t seq,
+        std::uint64_t target,
+        std::uint64_t correlation,
+        bool include_snapshot = false) {
         common::TransferScene request;
         request.set_scene_seq(seq);
         request.set_target_shard_id(target);
+        request.set_include_snapshot(include_snapshot);
         ASSERT_TRUE(scenes_->handle({1}, common::encode(request, correlation)));
     }
     void move(
@@ -631,22 +654,37 @@ protected:
 TEST_F(SceneTransferTest, TransferCommitsNewEpochAndReplayCannotReenterSource) {
     enter_a();
     const auto old = store_.scene_state({7001, 1, 10});
-    transfer(2, 2, 12);
+    transfer(2, 2, 12, true);
     wait([&] {
         return reply(12).has_value();
     });
-    ASSERT_TRUE(common::decode_scene_command_result(*reply(12)));
+    const auto activated = common::decode_scene_command_result(*reply(12));
+    ASSERT_TRUE(activated);
+    ASSERT_TRUE(activated->has_snapshot());
+    const auto& snapshot = activated->snapshot();
+    EXPECT_EQ(snapshot.shard_id(), 2U);
+    EXPECT_EQ(snapshot.shard_incarnation(), "scene-boot-b");
+    EXPECT_GT(snapshot.event_seq(), 0U);
+    ASSERT_EQ(snapshot.members_size(), 1);
+    const auto& self = snapshot.members(0);
+    EXPECT_EQ(self.character_id(), 10U);
+    EXPECT_EQ(self.binding_epoch(), activated->binding_epoch());
+    EXPECT_EQ(
+        self.location().SerializeAsString(),
+        activated->location().SerializeAsString());
     const auto value = store_.scene_state({7001, 1, 10});
     EXPECT_EQ(value->binding_epoch, old->binding_epoch + 1);
     EXPECT_EQ(value->owner->scene_instance_id, "scene-dev-02");
     EXPECT_EQ(value->confirmed_location->shard_id, 2);
     const auto count = store_.commits.load();
-    transfer(2, 2, 14);
+    transfer(2, 2, 14, true);
     wait([&] {
         return reply(14).has_value();
     });
-    ASSERT_TRUE(common::decode_scene_command_result(*reply(14)));
-    EXPECT_TRUE(common::decode_scene_command_result(*reply(14))->replayed());
+    const auto replay = common::decode_scene_command_result(*reply(14));
+    ASSERT_TRUE(replay);
+    EXPECT_TRUE(replay->replayed());
+    EXPECT_FALSE(replay->has_snapshot());
     EXPECT_EQ(store_.commits, count);
     common::SceneWrite stale{
         old->character,
@@ -795,7 +833,10 @@ TEST_F(
     wait([&] {
         return reply(14).has_value();
     });
-    ASSERT_TRUE(common::decode_scene_command_result(*reply(14)));
+    const auto retried = *reply(14);
+    const auto error = common::decode_edge_error(retried);
+    ASSERT_TRUE(common::decode_scene_command_result(retried))
+        << "exact transfer retry error code: " << (error ? error->code() : 0);
     EXPECT_EQ(store_.commits, 2);
     EXPECT_EQ(store_.scene_state({7001, 1, 10})->last_result->command.seq, 2);
 }
@@ -812,11 +853,14 @@ TEST_F(
     EXPECT_EQ(
         store_.scene_state({7001, 1, 10})->confirmed_location->shard_id, 2);
     drop_activation_b_ = false;
-    transfer(2, 2, 14);
+    transfer(2, 2, 14, true);
     wait([&] {
         return reply(14).has_value();
     });
-    ASSERT_TRUE(common::decode_scene_command_result(*reply(14)));
+    const auto replay = common::decode_scene_command_result(*reply(14));
+    ASSERT_TRUE(replay);
+    EXPECT_TRUE(replay->replayed());
+    EXPECT_FALSE(replay->has_snapshot());
     EXPECT_EQ(store_.commits, 2);
     EXPECT_EQ(active_b_, 1);
 }
@@ -891,5 +935,5 @@ TEST_F(
     EXPECT_EQ(value->confirmed_location, old->confirmed_location);
     EXPECT_EQ(value->owner->scene_incarnation, "scene-boot-b-new");
 }
-}  // namespace
-}  // namespace realm::game::realm
+}
+}

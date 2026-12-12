@@ -30,4 +30,4 @@ private:
     std::uint16_t local_port_{0};
 };
 
-}  // namespace realm::network
+}

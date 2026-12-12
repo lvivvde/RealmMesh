@@ -6,11 +6,10 @@ option optimize_for = LITE_RUNTIME;
 
 // Realm Session 业务消息(#93)。与 edge.proto 共用 common.v1.Envelope
 // (protocol_version 不变)与 1999 EdgeError;编号永久,不复用。
-// C2S 请求的 request_id 由回包原样回显;1409 为服务器推送,request_id 为 0。
+// C2S 请求的 request_id 由回包原样回显。1409 和 1416 为服务器推送，request_id 为 0。
 enum MessageId {
   MESSAGE_ID_UNSPECIFIED = 0;
 
-  // 选角阶段:列表 / 创建 / 选择。
   MESSAGE_ID_C2S_LIST_CHARACTERS = 1401;
   MESSAGE_ID_S2C_CHARACTER_LIST = 1402;
   MESSAGE_ID_C2S_CREATE_CHARACTER = 1403;
@@ -18,12 +17,23 @@ enum MessageId {
   MESSAGE_ID_C2S_SELECT_CHARACTER = 1405;
   MESSAGE_ID_S2C_CHARACTER_SELECTED = 1406;
 
-  // 游戏中阶段:训练。
   MESSAGE_ID_C2S_TRAIN = 1407;
   MESSAGE_ID_S2C_TRAIN_RESULT = 1408;
 
-  // 同账号新会话受理后推给旧会话,随后服务器关闭旧会话。
   MESSAGE_ID_S2C_REALM_SESSION_DISPLACED = 1409;
+
+  MESSAGE_ID_C2S_EXPEDITION_LETTER = 1410;
+  MESSAGE_ID_S2C_EXPEDITION_LETTER_RESULT = 1411;
+  MESSAGE_ID_C2S_SET_TRAINING_TOKEN_EQUIPPED = 1412;
+  MESSAGE_ID_S2C_TRAINING_TOKEN_EQUIPMENT_RESULT = 1413;
+  MESSAGE_ID_C2S_PARTY_COMMAND = 1414;
+  MESSAGE_ID_S2C_PARTY_STATE = 1415;
+  // 与 1415 共用 PartyState 载荷。
+  MESSAGE_ID_S2C_PARTY_CHANGED = 1416;
+  MESSAGE_ID_C2S_SET_STAR_CHART_RUBBING_EQUIPPED = 1417;
+  MESSAGE_ID_S2C_STAR_CHART_RUBBING_EQUIPMENT_RESULT = 1418;
+  MESSAGE_ID_C2S_REDEEM_CAMP_SUPPLY = 1419;
+  MESSAGE_ID_S2C_CAMP_SUPPLY_REDEEMED = 1420;
 }
 
 message CharacterSummary {
@@ -31,13 +41,22 @@ message CharacterSummary {
   string name = 2;
   uint64 exp = 3;
   uint32 level = 4;
+  // 已持久化的训练徽记总数，早期角色与早期服务端回包缺省为 0。
+  uint64 training_tokens = 5;
+  // 0 未领取，1 携带中，2 已交付并获得星图拓片。
+  uint32 expedition_letter_stage = 6;
+  // 饰品栏是否佩戴训练徽记。早期角色缺省为未佩戴。
+  bool training_token_equipped = 7;
+  // 星图拓片和训练徽记共用一个饰品槽。旧角色摘要缺省为未佩戴拓片。
+  bool star_chart_rubbing_equipped = 8;
+  // 角色已兑换的营地补给包数量。旧角色缺省为 0。
+  uint64 supply_packs = 9;
 }
 
 message ListCharacters {}
 
 message CharacterList {
   repeated CharacterSummary characters = 1;
-  // 上次选定的角色;0 表示从未选过。
   uint64 last_selected_character_id = 2;
 }
 
@@ -55,7 +74,6 @@ message SelectCharacter {
 
 message CharacterSelected {
   CharacterSummary character = 1;
-  // 该角色已确认的最后一次训练序号;下一次 Train 用 training_seq + 1。
   uint64 training_seq = 2;
 }
 
@@ -68,8 +86,90 @@ message TrainResult {
   uint64 exp = 2;
   uint32 level = 3;
   uint64 seq = 4;
-  // seq 等于已确认序号时为 true:未重复执行规则,只回当前状态。
   bool replayed = 5;
+  // 本次确认后的总数；幂等重放返回相同数量。
+  uint64 training_tokens = 6;
 }
 
 message RealmSessionDisplaced {}
+
+message ExpeditionLetterRequest {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACCEPT = 1;
+    DELIVER = 2;
+  }
+  Action action = 1;
+}
+
+message ExpeditionLetterResult {
+  CharacterSummary character = 1;
+}
+
+message SetTrainingTokenEquipped {
+  // 必填。true 佩戴，false 摘下；重复请求同一状态不消耗徽记。
+  optional bool equipped = 1;
+}
+
+message TrainingTokenEquipmentResult {
+  CharacterSummary character = 1;
+}
+
+message SetStarChartRubbingEquipped {
+  // 必填。true 佩戴已获得的拓片，false 摘下拓片。
+  optional bool equipped = 1;
+}
+
+message StarChartRubbingEquipmentResult {
+  CharacterSummary character = 1;
+}
+
+message RedeemCampSupply {
+  // 本次兑换后的目标数量，首包为 1，重试时沿用同一目标。
+  uint64 target_count = 1;
+}
+
+message CampSupplyRedeemed {
+  CharacterSummary character = 1;
+}
+
+message PartyCommand {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    GET = 1;
+    INVITE = 2;
+    ACCEPT = 3;
+    DECLINE = 4;
+    CANCEL = 5;
+    LEAVE = 6;
+  }
+  Action action = 1;
+  // INVITE 指定受邀角色。GET 不需要任何编号。
+  uint64 target_character_id = 2;
+  // ACCEPT、DECLINE、CANCEL、LEAVE 指定最近一次确认的关系编号。
+  uint64 relation_id = 3;
+}
+
+message PartyState {
+  enum Status {
+    SOLO = 0;
+    OUTGOING = 1;
+    INCOMING = 2;
+    GROUPED = 3;
+  }
+  enum PeerAccessory {
+    ACCESSORY_UNSPECIFIED = 0;
+    ACCESSORY_NONE = 1;
+    TRAINING_TOKEN = 2;
+    STAR_CHART_RUBBING = 3;
+  }
+  // 从接收者自己的角色视角描述邀请或队伍。
+  Status status = 1;
+  uint64 relation_id = 2;
+  uint64 peer_character_id = 3;
+  string peer_name = 4;
+  // 仅成队后可见。0 表示队友当前没有可确认的场景绑定。
+  uint64 peer_shard_id = 5;
+  // 成队后才报告队友饰品。旧服务端省略本字段，已确认的空槽使用 ACCESSORY_NONE。
+  PeerAccessory peer_accessory = 6;
+}

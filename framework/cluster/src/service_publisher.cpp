@@ -50,4 +50,4 @@ RegistryStatus ServicePublisher::last_status() const noexcept {
     return last_status_;
 }
 
-}  // namespace realm::cluster
+}

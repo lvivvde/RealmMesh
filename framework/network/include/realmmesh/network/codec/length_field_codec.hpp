@@ -33,4 +33,4 @@ private:
     std::size_t max_payload_size_;
 };
 
-}  // namespace realm::network
+}

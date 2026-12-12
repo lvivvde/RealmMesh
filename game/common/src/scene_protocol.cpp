@@ -55,7 +55,28 @@ bool valid(const SceneState& m, std::uint64_t id) {
     return m.phase() != scene_v1::PHASE_ACTIVE ||
            (m.has_snapshot() && m.last_scene_seq() != 0);
 }
-}  // namespace
+}
+
+bool valid_transfer_snapshot(
+    const SceneCommandResult& result,
+    std::uint64_t scene_seq,
+    std::uint64_t target_shard_id,
+    std::uint64_t character_id) {
+    if (!detail::valid_scene_result(result) || result.replayed() ||
+        result.kind() != scene_v1::COMMAND_KIND_TRANSFER ||
+        result.scene_seq() != scene_seq ||
+        result.location().shard_id() != target_shard_id || !result.has_snapshot())
+        return false;
+    const auto& snapshot = result.snapshot();
+    if (snapshot.shard_id() != target_shard_id || snapshot.event_seq() == 0 ||
+        !detail::valid_scene_snapshot(snapshot))
+        return false;
+    return std::ranges::any_of(snapshot.members(), [&](const auto& member) {
+        return member.character_id() == character_id &&
+               member.binding_epoch() == result.binding_epoch() &&
+               detail::same_scene_location(member.location(), result.location());
+    });
+}
 
 std::optional<SceneMessageId> scene_message_id(
     std::span<const std::byte> payload) {
@@ -195,4 +216,4 @@ std::optional<SceneUnavailable> decode_scene_unavailable(
             return valid(m, id);
         });
 }
-}  // namespace realm::game::common
+}

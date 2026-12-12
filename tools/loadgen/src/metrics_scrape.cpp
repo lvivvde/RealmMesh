@@ -68,7 +68,6 @@ void parse_metrics_line(std::string_view line, MetricsSnapshot& into) {
     if (line.empty()) {
         return;
     }
-    // 值为 double 文本;畸形数字行忽略(诊断工具,不抛)。
     try {
         std::size_t parsed = 0;
         const double value = std::stod(std::string{line}, &parsed);
@@ -109,4 +108,4 @@ std::optional<MetricsSnapshot> scrape_metrics(
     return snapshot;
 }
 
-}  // namespace realm::loadgen
+}

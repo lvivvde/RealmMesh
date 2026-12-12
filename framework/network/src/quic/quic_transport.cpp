@@ -61,7 +61,7 @@ struct PeerEndpoint {
     return endpoint;
 }
 
-}  // namespace
+}
 
 class QuicTransport::Impl final {
 public:
@@ -704,4 +704,4 @@ bool QuicTransport::close(SessionId session_id) {
 }
 bool QuicTransport::reload_credentials() { return impl_->reload_credentials(); }
 
-}  // namespace realm::network
+}

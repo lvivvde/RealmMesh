@@ -1,14 +1,3 @@
-# External protoc validation for REALMMESH_PROTOC_EXECUTABLE (#121).
-#
-# realmmesh_check_protoc(<executable> <expected_version> <out_error>)
-#
-# Sets <out_error> to an empty string when <executable> is an absolute path to
-# a runnable protoc that reports exactly `libprotoc <expected_version>`, and
-# to a message naming the problem otherwise. The generated code must match
-# the vendored libprotobuf runtime, so any other version is rejected.
-#
-# This file has no project dependencies on purpose: tests/cmake exercises
-# every branch with stand-in executables.
 function(realmmesh_check_protoc executable expected_version out_error)
     set(_hint "REALMMESH_PROTOC_EXECUTABLE='${executable}'")
     if(NOT IS_ABSOLUTE "${executable}")

@@ -23,6 +23,16 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 
 本机双人演示通过回环 WebSocket 把网页操作送到兼容进程。兼容进程使用 HTTPS 登录和排队，再通过 TLS/TCP 向 Gateway 与 Realm 收发上述业务帧。每个窗口独立建立会话。[演示规格](specs/2026-11-18-browser-mmo-demo.md)
 
+协商 `realmmesh-scene-v1` 的网页收到 `{"sceneChanged":true}` 后，可以在下一次 `state` 请求中附上 `"waitForSceneChange":true`。兼容进程若已有完整快照，可为第一条 Scene 推送等待最多 60 毫秒，推送已到时立即处理。若周期校准已到期，兼容进程先短暂检查当前分片的连续新事件。取得新事件时先返回更新后的视图，再在同一会话读取完整快照供后续请求使用。缺少新事件或需要恢复时，先同步读取快照。省略该字段的普通 `state` 请求沿用短轮询。所有成员坐标来自请求方自己的 Scene 会话。
+
+同一 WebSocket 子协议支持在 `select` 请求中显式传入 `"partyHints":true`。选角成功后，受邀窗口可收到 `{"partyChanged":true}`。桥接进程只在原生邀请应答确认目标角色后发出此提醒。网页通过自己的普通 `state` 请求读取 Realm 的组队推送，取得邀请人和关系号。省略该选项的窗口仍可通过原有刷新流程查看邀请。
+
+网页查看队伍时，可在游戏请求上附带 `"partyAccessoryHints":true`。同队角色换装确认后，查看队伍的窗口可收到 `{"partyAccessoryChanged":true}`。提醒只要求提前读取，实际的饰品和队伍关系均来自观察者自己的 C++ 应答。旧版网页继续定时读取。
+
+网页打开经验榜时，通过同一子协议在游戏请求上附带 `"rankHints":true`。上榜角色换装获确认且公开饰品确有变化时，符合条件的观察窗口会收到 `{"leaderboardChanged":true}`。提醒只表示榜单可能过期。窗口通过自己的下一条游戏请求读取最新榜单，已发出的请求仍等待各自的完整应答。旧版网页继续按原有周期刷新。
+
+网页通过本机 WebSocket 发送一次会合请求，例如 `{"op":"meetParty","relationId":"17","peerSceneId":"2"}`。两个编号均为非零的十进制字符串。原生客户端通过当前 Realm Session 的 `PartyCommand.GET` 核对队伍与队友所在分片，并使用 `TransferScene` 前往目标入口。关系或目标已变化时返回错误，网页重新读取状态。
+
 ## 端点候选
 
 `ServiceEndpoint` 包含：
@@ -57,6 +67,17 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1407 | C2S | `Train` |
 | 1408 | S2C | `TrainResult` |
 | 1409 | S2C | `RealmSessionDisplaced` |
+| 1410 | C2S | `ExpeditionLetterRequest` |
+| 1411 | S2C | `ExpeditionLetterResult` |
+| 1412 | C2S | `SetTrainingTokenEquipped` |
+| 1413 | S2C | `TrainingTokenEquipmentResult` |
+| 1414 | C2S | `PartyCommand` |
+| 1415 | S2C | `PartyState`，指令应答 |
+| 1416 | S2C | `PartyChanged`，使用 `PartyState` 载荷推送，`request_id = 0` |
+| 1417 | C2S | `SetStarChartRubbingEquipped` |
+| 1418 | S2C | `StarChartRubbingEquipmentResult` |
+| 1419 | C2S | `RedeemCampSupply` |
+| 1420 | S2C | `CampSupplyRedeemed` |
 | 1501 | C2S | `EnterScene`（已接线） |
 | 1502 | S2C | `SceneCommandResult` |
 | 1503 | C2S | `MoveInScene`（已接线） |
@@ -76,7 +97,7 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1803 | Chat→Realm | `ChatInternalPush`（仅内部线，C2独立监听） |
 | 1999 | S2C | `EdgeError` |
 
-1101–1305 定义在 `edge/v1/edge.proto`，1401–1409 定义在 `realm/v1/realm.proto`；两者共用
+1101–1305 定义在 `edge/v1/edge.proto`，1401–1418 定义在 `realm/v1/realm.proto`。两者共用
 `common/v1/Envelope`（协议版本不变）与 1999 `EdgeError`。
 
 已退役的 ID（1001、1002、1101、1102、1103、1104、1201、1202）永久作废、不得复用：
@@ -124,15 +145,38 @@ Session 进入选角阶段。
 ## Realm Session 业务
 
 Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` / `CreateCharacter` /
-`SelectCharacter`）→ 选定角色后进入**游戏中**（`Train`）。请求按会话串行处理，回包回显
+`SelectCharacter`）→ 选定角色后进入**游戏中**（如训练、送信、穿戴饰品和组队）。请求按会话串行处理，回包回显
 请求的 `request_id`；拒绝统一用 `EdgeError`（1999），除下表注明外会话保持可用。
 
 | 消息 | 成功回包 | 规则 |
 |---|---|---|
 | `ListCharacters` | `CharacterList`：本账号在本 Realm 的角色与 `last_selected_character_id`（0 表示从未选过） | 仅选角阶段 |
-| `CreateCharacter{name}` | `CharacterCreated`：新角色经验 0、等级 1 | 名字为 1–16 个 Unicode 码点、首尾无空白、无控制字符；名字在本 Realm 内唯一；每账号每 Realm 至多 3 个角色 |
+| `CreateCharacter{name}` | `CharacterCreated`：新角色经验 0、等级 1、训练徽记 0 | 名字为 1–16 个 Unicode 码点、首尾无空白、无控制字符；名字在本 Realm 内唯一；每账号每 Realm 至多 3 个角色 |
 | `SelectCharacter{character_id}` | `CharacterSelected`：角色当前状态与已确认的 `training_seq` | 角色须归属本账号与本 Realm；成功即记为上次选择并进入游戏中 |
-| `Train{seq}` | `TrainResult{exp, level, seq, replayed}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
+| `Train{seq}` | `TrainResult{character_id, exp, level, seq, replayed, training_tokens}` | 仅游戏中；`seq == training_seq + 1` 执行一次训练并持久化；`seq == training_seq` 不重复执行，回当前状态且 `replayed = true`；其他序号拒绝 |
+| `ExpeditionLetterRequest{action}` | `ExpeditionLetterResult{character}` | 仅游戏中。1 为领取，2 为交付。Realm 要求角色已在目标 NPC 的分片内激活，且确认位置距其最多两格（曼哈顿距离）。 |
+| `SetTrainingTokenEquipped{equipped}` | `TrainingTokenEquipmentResult{character}` | 仅游戏中。显式传 `true` 穿戴训练徽记，传 `false` 摘下。穿戴要求当前角色至少持有一枚，重复设置同一状态仍返回当前摘要。 |
+| `SetStarChartRubbingEquipped{equipped}` | `StarChartRubbingEquipmentResult{character}` | 仅游戏中。显式传 `true` 佩戴已取得的拓片，传 `false` 摘下。重复设置返回当前角色摘要。 |
+| `RedeemCampSupply{target_count}` | `CampSupplyRedeemed{character}` | 在林教官处用两枚未佩戴的徽记兑换一个营地补给包。目标为本角色兑换后的补给包总数。 |
+
+`CharacterSummary.supply_packs`（字段 9，uint64）记录已持有的补给包数量，旧角色缺省为零。首次兑换传 1，此后每次传上一次确认数量加 1。在可兑换的位置重发已完成的当前目标，会返回当前角色摘要。跳过、回退或传 0 会被拒绝。遇到 `3010` 且写入结果不确定时，可携原目标重试。
+
+`PartyCommand` 仅在选角后受理。双方先各发一次 `GET` 读取当前状态并订阅推送。`INVITE` 只携带非零的 `target_character_id`，目标须为本 Realm 上另一名已订阅、未参与邀请或队伍的在线角色。受邀者可 `ACCEPT` 或 `DECLINE`，邀请者可 `CANCEL`，成队后任一方可 `LEAVE`。这四种操作只携带当前非零的 `relation_id`。`GET` 不带目标或关系号。编号在线格式中为 uint64。
+
+1415 回显请求号。1416 在对方改变关系或结束会话时送达，载荷同样是接收方的完整状态。`SOLO` 的关系号和对端角色号均为 0。`OUTGOING`、`INCOMING` 和 `GROUPED` 携带关系号、对端角色号及名字。每次新邀请分配新关系号，接受时保留此号。转场保留队伍，断开或顶替角色会话会撤销邀请或解散队伍。
+
+`PartyState.peer_shard_id`（字段 5，uint64）表示队友已激活的场景分片。只有 `GROUPED` 可以携带非零值。分片暂时无法确认时字段为 0，旧版本未发送该字段时也按 0 处理。Realm 以当前队伍关系号向另一名成员推送场景变化；同一分片内移动沿用已有的场景同步。
+
+`CharacterSummary.training_token_equipped`（字段 7）和 `star_chart_rubbing_equipped`（字段 8）分别表示训练徽记和星图拓片的佩戴状态。缺省值均为 `false`。角色一次只佩戴一件。佩戴会替换原饰品，摘下指定物品会保留另一件的状态。
+
+`PartyState.peer_accessory`（字段 6）表示已成队队友当前佩戴的饰品。枚举值 1 表示空槽，2 表示训练徽记，3 表示星图拓片。缺省值 0 表示服务端未提供此信息。邀请期间及独自状态均省略该字段。Realm 在接受邀请时填入双方各自看到的状态，换装确认并改变饰品后通过 `PartyChanged` 向当前队友发送新的完整状态。
+
+`CharacterSummary.expedition_letter_stage`（字段 6）在创建、列表、选角和送信确认中表示未领取（0）、携信（1）或已交付（2）。旧版摘要缺省为 0。同一角色在正确地点重复提交已完成的动作，返回当前阶段。处于阶段 1 的背包中有一封营地书信，阶段 2 的背包中有一张星图拓片。
+
+创建、列表和选择角色的 `CharacterSummary.training_tokens`（字段 5）与训练回包的
+`TrainResult.training_tokens`（字段 6）均为该角色当前的训练徽记总数。每次成功提交新训练，
+徽记随经验和序号一并增加 1 枚。重放返回已确认的总数，拒绝训练时数量保持原值。
+旧版回包缺少该字段时，新客户端按 proto3 默认值 0 读取。
 
 训练规则由 Realm 启动时从 `realm.training_rule_file` 加载的 Lua 模块给出（默认
 `configs/services/realm/training.lua`：每次 +10 经验，等级 = `exp / 100 + 1`，10 级即经验
@@ -149,6 +193,10 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 | `3008` | 角色已满级 |
 | `3009` | 训练序号非法（既不是 `training_seq + 1` 也不是 `training_seq`） |
 | `3010` | 玩家数据源不可用，或训练规则执行出错；持久提交结果可能不确定，不能据此认定未生效。训练按原序号重试，建角先按原名字查询已提交角色 |
+| `3011` | 送信动作无效、角色尚未携信就要求交付，或角色没有可用于与目标 NPC 交互的确认位置 |
+| `3012` | 穿戴请求缺少目标状态，或角色尚未获得指定饰品 |
+| `3013` | 组队动作或字段无效、目标当前无法组队、关系号已过期，或当前角色无权执行该动作 |
+| `3014` | 无可用的补给兑换点、位置未确认或距教官过远、可用徽记不足，或兑换目标无效 |
 | `429` | 本会话排队请求过多或 Realm 数据访问满载，带 `retry_after_seconds`，请求未执行 |
 
 同一账号在一个 Realm 内至多一个 Realm Session。新会话兑换成功后，Realm 向旧会话推送
@@ -205,6 +253,7 @@ S3 已接线 1507 转场，目标必须在服务端允许列表（当前允许�
 范围 0..10000；`TransferScene{scene_seq,target_shard_id}` 只能指定非零目标分片。
 场景序号取 1..INT64_MAX，独立于训练序号；`request_id` 不作幂等键。
 `SceneCommandResult` 返回操作类型、序号、落点、绑定版本与回放标志。
+`TransferScene.include_snapshot`（字段 3）允许客户端请求目标分片的激活快照。Realm 可在首次成功转场的 1502 回执中填入 `SceneCommandResult.snapshot`（字段 6）。快照包含接收角色在目标分片的绑定版本、落点和事件水位。此选项只影响回包，重试仍按同一序号和目标分片识别。旧请求、回放或需要重新同步时使用原回执。客户端收到可用快照后从其水位继续消费事件；附件缺省或不匹配时通过 `GetSceneState` 读取当前状态。
 `SceneState` 返回阶段、最后已提交序号/结果、确认落点、当前版本，以及可用时的快照；
 首次进入前序号与版本为 0 且无落点。撤销后保留最后结果但版本可比该结果更新。
 
@@ -301,7 +350,8 @@ Player Data Store 的部署连接，不改变上述客户端消息、HTTP 契约
 
 内部通道先以配置的 shard_id 做 `SNAPSHOT{scene_incarnation="discover"}` 探测：仅在 mTLS
 身份验证成功后返回该 Scene 的新运行 incarnation；所有角色操作必须携带精确 incarnation。
-准备成员与移动候选各保留三秒，同一角色只留一个；同一已提交指令的重复激活/确认不增加事件。
+准备成员与移动候选各保留三秒，同一角色分别只留一个。同一连接按原绑定、序号、摘要与落点
+重发 PREPARE 成功后，准备成员的三秒激活窗口重新计时。重复激活或确认同一已提交指令不会增加事件。
 已提交但候选过期时，Realm 可用权威落点重新 PREPARE/ACTIVATE 同一绑定；不会重新写入或
 重复发布已生效的事件。旧版本 REMOVE 不删除新版本成员。
 
@@ -452,3 +502,30 @@ SEND、每链路1MiB出站及最多64接收者。`ChatBudget`的纯预留检查�
 证明内部mTLS/排序/回执与单帧TLS输出预算拒绝；C5另以生产1MiB上限验证真实慢端积压，且与
 参考客户端第257条通知触发的本地缓存溢出分别留证。两者都不改变Accepted仅表示在线内存受理、
 Chat重启后新Epoch不恢复旧回执的线语义。
+
+## 好友服务内部 RPC
+
+Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。调用端 `realm::game::common::call_friend` 每次调用使用一条连接，截止最长 5 秒。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
+
+请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。名单查询只认操作者，省略目标、修改编号和签发时间。
+
+| operation | 语义 |
+|---|---|
+| 1 APPLY | 发送好友申请。同向重复保留原时间；存在反向有效申请时直接建交 |
+| 2 ACCEPT | 同意收到的有效申请。双方各有名额时建立双向关系，清理双方申请 |
+| 3 REJECT | 移除收到的申请，允许对方再次申请 |
+| 4 REMOVE | 双向解除好友关系。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
+| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和建交时间 |
+| 6 LIST_REQUESTS | 返回完整收到的有效申请，每项另含到期时间 |
+
+时间字段为 Unix 毫秒。申请有效期 7 天，过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失或超出可编码上限时，整次查询返回 UNAVAILABLE。
+
+修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过 30 秒的修改返回 EXPIRED；有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重复返回最初的业务结果。
+
+| status | 含义 |
+|---|---|
+| 1 OK、2 REQUEST_PENDING、3 FRIEND_ADDED、4 ALREADY_FRIENDS | 查询或操作完成、申请待处理、已建交、原已是好友 |
+| 5 INVALID、6 FORBIDDEN、7 CHARACTER_NOT_FOUND | 参数非法、服务授权或角色归属不匹配、目标角色不存在 |
+| 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、名单或申请队列已满 |
+| 10 EXPIRED、11 ID_CONFLICT | 修改编号的时间窗或绑定校验失败 |
+| 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、有界工作池已满 |

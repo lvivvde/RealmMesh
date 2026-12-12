@@ -12,7 +12,6 @@
 namespace realm::game::common {
 namespace {
 
-// 只测 AccountStore 接口外显行为:命中/未命中的查询结果与装载失败报错。
 class AccountStoreTest : public ::testing::Test {
 protected:
     [[nodiscard]] std::filesystem::path write_accounts(
@@ -37,8 +36,6 @@ return {
 }
 )lua";
 
-// 派生规则钉死摘要值:FNV-1a("player"),零值回绕为 1。测试不镜像实现
-// 的算法,实现若改派生规则这里即红。
 
 TEST_F(AccountStoreTest, AuthenticatesValidAccountWithDerivedId) {
     const auto store =
@@ -163,5 +160,5 @@ TEST_F(AccountStoreTest, RejectsRootWithoutAccountsTable) {
         std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

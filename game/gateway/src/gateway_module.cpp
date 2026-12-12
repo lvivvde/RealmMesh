@@ -37,8 +37,6 @@ namespace {
     return value;
 }
 
-/// 成员声明序即析构序的反序:帧 → 登录管线 → 其依赖的 adapters,最后由
-/// 基类回收 runtime。
 class GatewayModule final : public service_host::EdgeServiceModule {
 public:
     GatewayModule(
@@ -58,8 +56,6 @@ public:
                 cluster::make_etcd_http_client(
                     context.config.host().service_discovery.endpoint,
                     std::chrono::milliseconds{500}));
-        // 验证键环逐把装载:轮换重叠期允许活动键与退休键同时存在,未知 kid
-        // 仍由验证器直接拒绝,不试遍全环。
         std::vector<common::AdmissionGrantVerificationKey> admission_keys;
         admission_keys.reserve(login_config.admission_grant_keys.size());
         for (const auto& source : login_config.admission_grant_keys) {
@@ -135,7 +131,7 @@ private:
     std::unique_ptr<GatewayFrame> frame_;
 };
 
-}  // namespace
+}
 
 GatewayConfig load_gateway_config(const service_host::LayeredConfig& config) {
     auto gateway = parse_gateway_config(service_host::lua_root(config));
@@ -151,4 +147,4 @@ std::unique_ptr<service_host::ServiceModule> make_gateway_module(
         context, load_gateway_config(context.config));
 }
 
-}  // namespace realm::game::gateway
+}

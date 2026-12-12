@@ -59,9 +59,6 @@ TEST(CompactJwsTest, DecodeRoundTripsVerifiedPayload) {
     EXPECT_EQ(*payload, test_payload());
 }
 
-// #79 replacement point: the codec has no separate compact-token ceiling. A
-// token over 4 KiB is accepted while its decoded JSON remains under JsonCodec's
-// 4 KiB ceiling. decode() verifies Ed25519 before parsing payload JSON.
 TEST(CompactJwsTest, CurrentDecodeAcceptsTokenOverFourKiB) {
     JsonObject payload = test_payload();
     payload.emplace("padding", std::string(3 * 1024, 'x'));
@@ -145,5 +142,5 @@ TEST(CompactJwsTest, ParseSeedRejectsBadHex) {
         parse_identity_seed_hex("9d61"), std::invalid_argument);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

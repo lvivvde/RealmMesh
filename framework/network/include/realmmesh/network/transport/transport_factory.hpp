@@ -22,4 +22,4 @@ public:
         TransportCapabilities capabilities = platform_transport_capabilities());
 };
 
-}  // namespace realm::network
+}

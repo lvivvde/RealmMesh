@@ -1,6 +1,7 @@
 add_library(realm_game_common
     src/account_store.cpp
     src/chat_protocol.cpp
+    src/friend_rpc.cpp
     src/admission_grant.cpp
     src/admission_security_config.cpp
     src/base64url.cpp
@@ -31,11 +32,9 @@ target_link_libraries(realm_game_common PUBLIC
     RealmMesh::Protocol
     Sodium::Sodium
 )
-# Lua 与 MongoDB 驱动只用在实现(.cpp):私有依赖。公共头里唯一碰 sol2 的
-# 是 Lua 解析入口 player_data_config_lua.hpp(#126),包含它的目标须自行
-# 链接 RealmMesh::Scripting;普通配置头不传递 sol2。
 target_link_libraries(realm_game_common PRIVATE
     RealmMesh::Scripting
+    realm_network
     Mongo::cxx
 )
 target_compile_features(realm_game_common PUBLIC cxx_std_20)

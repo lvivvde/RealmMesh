@@ -78,4 +78,4 @@ private:
     std::deque<T> queue_;
 };
 
-}  // namespace realm::concurrency
+}

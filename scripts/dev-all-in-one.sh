@@ -1,24 +1,14 @@
 #!/usr/bin/env bash
 
-# 用途：以单进程 all-in-one 模式管理完整 RealmMesh 拓扑，并统一保存 PID 和控制台日志。
-# 用法：./scripts/dev-all-in-one.sh [--preset NAME] [start|stop|restart|status]（默认 restart）
-# --preset 选择 realm_mesh 所在的构建目录(默认 dev,取配置期记录的真实 binaryDir,
-# #122);只有启动路径需要它,stop/status 只看 PID 文件。
-
 set -euo pipefail
 
-# pwd -P:macOS 上 /var 是 /private/var 的符号链接,进程 cwd 校验用 lsof
-# 取到的是物理路径,这里必须同样物理化,否则同一目录会被判为不匹配。
 realmmesh_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=lib/dev-process.sh
 source "${realmmesh_root}/scripts/lib/dev-process.sh"
-# shellcheck source=lib/build-dir.sh
 source "${realmmesh_root}/scripts/lib/build-dir.sh"
 realmmesh_runtime_dir="${realmmesh_root}/.runtime"
 realmmesh_pid_file="${realmmesh_runtime_dir}/pids/all-in-one.pid"
 realmmesh_log_file="${realmmesh_runtime_dir}/logs/all-in-one/console.log"
 realmmesh_ticket_key_file="${realmmesh_runtime_dir}/session-ticket-key.hex"
-# 进程的 argv[0] 基名;二进制的完整路径在启动时按预设解析。
 realmmesh_mesh_binary_name="realm_mesh"
 realmmesh_config_root="${realmmesh_root}/configs"
 realmmesh_action="restart"
@@ -67,7 +57,6 @@ is_expected_process() {
     [[ "$(realmmesh_process_cwd "${realmmesh_pid}")" == "${realmmesh_root}" ]] ||
         return 1
 
-    # all-in-one 不带 --service;带了说明这份 PID 属于单服务进程。
     ! realmmesh_process_has_arguments "${realmmesh_pid}" --service
 }
 

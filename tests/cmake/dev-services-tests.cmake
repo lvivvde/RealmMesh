@@ -1,5 +1,3 @@
-# dev-services.sh 的行为测试:通过 bash 驱动真实脚本与真实 realm_mesh 二进制。
-# 这些用例占用真实端口并操作进程组,全部 RUN_SERIAL。
 function(add_dev_services_test name test_case timeout)
     add_test(
         NAME "DevServicesScriptTest.${name}"
@@ -18,14 +16,11 @@ function(add_dev_services_test name test_case timeout)
         FIXTURES_REQUIRED realmmesh_mongodb
         RUN_SERIAL TRUE
         TIMEOUT "${timeout}"
-        # dev-services.sh 用 ps 识别服务进程。受限沙箱里 ps 会被拒绝,那套
-        # 用例既判不了就绪也停不掉服务;此时脚本以 77 退出,ctest 报 Skipped
-        # 并打印原因,而不是给一个看起来像代码缺陷的失败。CI 上 ps 可用,
-        # 用例照常真跑。
         SKIP_RETURN_CODE 77
     )
 endfunction()
 
+add_dev_services_test(TickRateControlsFrameBudget tick_rate_controls_frame_budget 40)
 add_dev_services_test(StartUsesSupervisor start_uses_supervisor 20)
 add_dev_services_test(
     UnreadyRealmBlocksDependents unready_realm_blocks_dependents 20)

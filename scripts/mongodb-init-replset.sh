@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-# 用途：等待指定 mongod 可连接，若尚未初始化则以单成员 rs0 初始化副本集，
-# 并等到它成为 primary。可重复执行。
-# 用法：./scripts/mongodb-init-replset.sh <mongosh 路径> <host:port>
-
 set -euo pipefail
 
 mongosh_bin="$1"

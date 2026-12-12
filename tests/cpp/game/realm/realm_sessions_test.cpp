@@ -85,7 +85,6 @@ protected:
         ASSERT_TRUE(sessions_->handle(session, common::encode(message, request_id)));
     }
 
-    /// 推进帧尾,直到 session 收到第 count 条回包。
     [[nodiscard]] const std::vector<std::byte>& reply(
         EdgeConnectionId session, std::size_t count = 1) {
         const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -115,7 +114,6 @@ protected:
         return error.has_value() ? static_cast<int>(error->code()) : -1;
     }
 
-    /// 入场、创建一个角色并选中,回包计数推进到 2。
     [[nodiscard]] std::uint64_t enter_game(EdgeConnectionId session) {
         sessions_->enter(session, account);
         common::CreateCharacter create;
@@ -264,6 +262,246 @@ TEST_F(RealmSessionsTest, PhaseMismatchKeepsSessionOpen) {
     EXPECT_TRUE(realm.contains(first));
 }
 
+TEST_F(RealmSessionsTest, ExpeditionLetterRequiresAnExplicitActionAndSelectedCharacter) {
+    sessions().enter(first, account);
+    common::ExpeditionLetterRequest letter;
+    request(first, letter, 1);
+    EXPECT_EQ(error_code(reply(first, 1)), common::edge_error_expedition_letter_unavailable);
+    letter.set_action(common::ExpeditionLetterRequest::ACCEPT);
+    request(first, letter, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_phase_mismatch);
+}
+
+TEST_F(RealmSessionsTest, TrainingTokenEquipmentRequiresASelectedCharacter) {
+    sessions().enter(first, account);
+    common::SetTrainingTokenEquipped equipment;
+    equipment.set_equipped(true);
+    request(first, equipment, 1);
+    EXPECT_EQ(error_code(reply(first)), common::edge_error_phase_mismatch);
+    common::SetStarChartRubbingEquipped rubbing;
+    request(first, rubbing, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_equipment_unavailable);
+    rubbing.set_equipped(true);
+    request(first, rubbing, 3);
+    EXPECT_EQ(error_code(reply(first, 3)), common::edge_error_phase_mismatch);
+    EXPECT_EQ(store_.calls(), 0);
+}
+
+TEST_F(RealmSessionsTest, TrainingTokenEquipmentFollowsTrainingAndAcknowledgesStoredState) {
+    static_cast<void>(sessions());
+    const auto id = enter_game(first);
+    common::SetTrainingTokenEquipped equipment;
+    equipment.set_equipped(true);
+    request(first, equipment, 3);
+    EXPECT_EQ(error_code(reply(first, 3)), common::edge_error_equipment_unavailable);
+
+    common::Train train;
+    train.set_seq(1);
+    request(first, train, 4);
+    request(first, equipment, 5);
+    request(first, equipment, 6);
+    for (const auto count : {5U, 6U}) {
+        const auto& payload = reply(first, count);
+        ASSERT_EQ(common::realm_request_id(payload), count);
+        const auto result = common::decode_training_token_equipment_result(payload);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->character().character_id(), id);
+        EXPECT_EQ(result->character().training_tokens(), 1U);
+        EXPECT_TRUE(result->character().training_token_equipped());
+    }
+
+    request(first, common::SetTrainingTokenEquipped{}, 7);
+    EXPECT_EQ(error_code(reply(first, 7)), common::edge_error_equipment_unavailable);
+    EXPECT_TRUE(store_.stored(id)->training_token_equipped);
+
+    equipment.set_equipped(false);
+    store_.set_unavailable(true);
+    request(first, equipment, 8);
+    EXPECT_EQ(error_code(reply(first, 8)), common::edge_error_realm_data_unavailable);
+    EXPECT_TRUE(store_.stored(id)->training_token_equipped);
+    store_.set_unavailable(false);
+    request(first, equipment, 9);
+    const auto removed = common::decode_training_token_equipment_result(reply(first, 9));
+    ASSERT_TRUE(removed);
+    EXPECT_FALSE(removed->character().training_token_equipped());
+    EXPECT_EQ(removed->character().training_tokens(), 1U);
+    EXPECT_FALSE(store_.stored(id)->training_token_equipped);
+}
+
+TEST_F(RealmSessionsTest, StarChartRubbingRequiresDeliveryAndSharesTheAccessorySlot) {
+    constexpr std::uint64_t id = 71;
+    store_.add(account, {.character_id = id, .name = "Courier", .training_tokens = 1,
+                         .expedition_letter_stage = 1, .training_token_equipped = true});
+    sessions().enter(first, account);
+    common::SelectCharacter select;
+    select.set_character_id(id);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first, 1)));
+
+    common::SetStarChartRubbingEquipped rubbing;
+    rubbing.set_equipped(true);
+    request(first, rubbing, 2);
+    EXPECT_EQ(error_code(reply(first, 2)), common::edge_error_equipment_unavailable);
+    ASSERT_TRUE(store_.stored(id)->training_token_equipped);
+    ASSERT_TRUE(store_.update_expedition_letter(account, 1, id, true));
+
+    request(first, rubbing, 3);
+    common::SetTrainingTokenEquipped token;
+    token.set_equipped(false);
+    request(first, token, 4);
+    const auto& equipped_payload = reply(first, 3);
+    EXPECT_EQ(common::realm_request_id(equipped_payload), 3U);
+    const auto equipped = common::decode_star_chart_rubbing_equipment_result(equipped_payload);
+    ASSERT_TRUE(equipped);
+    EXPECT_EQ(equipped->character().character_id(), id);
+    EXPECT_EQ(equipped->character().expedition_letter_stage(), 2U);
+    EXPECT_TRUE(equipped->character().star_chart_rubbing_equipped());
+    EXPECT_FALSE(equipped->character().training_token_equipped());
+    const auto unchanged = common::decode_training_token_equipment_result(reply(first, 4));
+    ASSERT_TRUE(unchanged);
+    EXPECT_TRUE(unchanged->character().star_chart_rubbing_equipped());
+
+    token.set_equipped(true);
+    request(first, token, 5);
+    const auto swapped = common::decode_training_token_equipment_result(reply(first, 5));
+    ASSERT_TRUE(swapped);
+    EXPECT_TRUE(swapped->character().training_token_equipped());
+    EXPECT_FALSE(swapped->character().star_chart_rubbing_equipped());
+}
+
+class RealmPartyTest : public RealmSessionsTest {
+protected:
+    using Command = common::PartyCommand;
+    using State = common::PartyState;
+    static constexpr EdgeConnectionId third{3};
+
+    void SetUp() override {
+        static_cast<void>(sessions());
+        for (const auto connection : {first, second, third}) {
+            const auto owner = 100 + connection.value;
+            const auto character = 200 + connection.value;
+            store_.add(owner, {.character_id = character,
+                               .name = "Hero" + std::to_string(connection.value)});
+            sessions_->enter(connection, owner);
+            common::SelectCharacter select;
+            select.set_character_id(character);
+            request(connection, select, 1);
+        }
+    }
+
+    // 第一次 GET 可与选角流水发送；读取本次请求号，跳过先抵达的选角回包。
+    std::vector<std::byte> act(EdgeConnectionId id, Command::Action action,
+                               std::uint64_t target = 0, std::uint64_t relation = 0) {
+        Command command;
+        command.set_action(action);
+        command.set_target_character_id(target);
+        command.set_relation_id(relation);
+        const auto request_id = ++request_id_;
+        auto count = for_session(id).size();
+        request(id, command, request_id);
+        for (;;) {
+            const auto& result = reply(id, ++count);
+            if (result.empty() || common::realm_request_id(result) == request_id ||
+                common::edge_request_id(result) == request_id) return result;
+        }
+    }
+
+    State state(EdgeConnectionId id, Command::Action action = Command::GET,
+                std::uint64_t target = 0, std::uint64_t relation = 0) {
+        auto response = common::decode_party_state(act(id, action, target, relation));
+        EXPECT_TRUE(response);
+        return response.value_or(State{});
+    }
+
+    State latest_change(EdgeConnectionId id) {
+        const auto messages = for_session(id);
+        EXPECT_FALSE(messages.empty());
+        if (messages.empty()) return {};
+        const auto& last = *messages.back();
+        EXPECT_EQ(common::realm_request_id(last), 0U);
+        const auto update = common::decode_party_changed(last);
+        EXPECT_TRUE(update);
+        return update.value_or(State{});
+    }
+
+private:
+    std::uint64_t request_id_{1};
+};
+
+TEST_F(RealmPartyTest, OnlySubscribedPartnersCanFormAndLeaveTheSameRelation) {
+    constexpr int unavailable = common::edge_error_party_unavailable;
+    EXPECT_EQ(state(first).status(), State::SOLO);
+    static_cast<void>(reply(second));  // 已选角的旧客户端没有订阅组队。
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 202)), unavailable);
+    EXPECT_EQ(for_session(second).size(), 1U);
+    EXPECT_EQ(error_code(act(second, Command::INVITE, 201)), unavailable);
+    EXPECT_EQ(state(second).status(), State::SOLO);
+    EXPECT_EQ(state(third).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(first, Command::GET, 201)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 201)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::INVITE, 202, 7)), unavailable);
+
+    const auto offered = state(first, Command::INVITE, 202);
+    const auto relation = offered.relation_id();
+    ASSERT_NE(relation, 0U);
+    EXPECT_EQ(offered.status(), State::OUTGOING);
+    EXPECT_EQ(offered.peer_character_id(), 202U);
+    EXPECT_EQ(offered.peer_name(), "Hero2");
+    const auto incoming = latest_change(second);
+    EXPECT_EQ(incoming.status(), State::INCOMING);
+    EXPECT_EQ(incoming.relation_id(), relation);
+    EXPECT_EQ(incoming.peer_character_id(), 201U);
+    EXPECT_EQ(incoming.peer_name(), "Hero1");
+    EXPECT_EQ(error_code(act(third, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(third, Command::INVITE, 202)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(second, Command::CANCEL, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(second, Command::ACCEPT, 201, relation)), unavailable);
+    EXPECT_EQ(state(second).status(), State::INCOMING);
+
+    EXPECT_EQ(state(second, Command::ACCEPT, 0, relation).status(), State::GROUPED);
+    EXPECT_EQ(latest_change(first).status(), State::GROUPED);
+    EXPECT_EQ(error_code(act(second, Command::ACCEPT, 0, relation)), unavailable);
+    EXPECT_EQ(error_code(act(first, Command::CANCEL, 0, relation)), unavailable);
+    EXPECT_EQ(state(first, Command::LEAVE, 0, relation).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).peer_character_id(), 0U);
+    EXPECT_EQ(state(second).relation_id(), 0U);
+
+    const auto next = state(second, Command::INVITE, 201).relation_id();
+    ASSERT_NE(next, relation);
+    EXPECT_EQ(error_code(act(first, Command::DECLINE, 0, relation)), unavailable);
+    EXPECT_EQ(state(first, Command::DECLINE, 0, next).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+    const auto cancelled = state(first, Command::INVITE, 202).relation_id();
+    EXPECT_EQ(state(first, Command::CANCEL, 0, cancelled).status(), State::SOLO);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+}
+
+TEST_F(RealmPartyTest, ClosingOrDisplacingEitherMemberClearsOnlyTheOriginalPair) {
+    static_cast<void>(state(first));
+    static_cast<void>(state(second));
+    static_cast<void>(state(third));
+    const auto relation = state(first, Command::INVITE, 202).relation_id();
+    EXPECT_EQ(state(second, Command::ACCEPT, 0, relation).status(), State::GROUPED);
+    const EdgeConnectionId replacement{4};
+    sessions_->enter(replacement, 101);  // 同账号顶替已组队的角色。
+    EXPECT_EQ(outbox_.closed.count(first.value), 1U);
+    EXPECT_EQ(latest_change(second).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(replacement, Command::GET)), common::edge_error_phase_mismatch);
+    common::SelectCharacter select;
+    select.set_character_id(201);
+    request(replacement, select, 20);
+    EXPECT_EQ(state(replacement).status(), State::SOLO);
+
+    const auto next = state(third, Command::INVITE, 202).relation_id();
+    sessions_->closed(first);  // 旧连接的迟到关闭不应解散后来的邀请。
+    EXPECT_EQ(state(second).relation_id(), next);
+    sessions_->closed(second);
+    EXPECT_EQ(latest_change(third).status(), State::SOLO);
+    EXPECT_EQ(error_code(act(replacement, Command::INVITE, 202)),
+              common::edge_error_party_unavailable);
+}
+
 TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);
@@ -280,7 +518,6 @@ TEST_F(RealmSessionsTest, TrainingFollowsTheSeqProtocol) {
     EXPECT_FALSE(result->replayed());
     EXPECT_EQ(store_.stored(id)->exp, 10U);
 
-    // 重放上一个 seq:不再计算,回当前状态并标 replayed。
     request(first, train, 4);
     result = common::decode_train_result(reply(first, 4));
     ASSERT_TRUE(result.has_value());
@@ -348,7 +585,6 @@ TEST_F(RealmSessionsTest, PipelinedRequestsRunInArrivalOrder) {
     select.set_character_id(5);
     common::Train train;
     train.set_seq(1);
-    // 同一帧内连发:训练须等选择完成后才按游戏中阶段处理。
     request(first, select, 1);
     request(first, train, 2);
     EXPECT_TRUE(common::decode_character_selected(reply(first, 1)));
@@ -361,7 +597,6 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     static_cast<void>(sessions());
     const auto id = enter_game(first);
 
-    // 旧会话的训练写停在工作线程里时,新会话入场。
     store_.close_gate();
     common::Train train;
     train.set_seq(1);
@@ -375,7 +610,6 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     EXPECT_EQ(common::realm_request_id(*replies[2]), 0U);
     EXPECT_EQ(sessions_->phase(second), RealmSessionPhase::Selecting);
 
-    // 在途写照常落库,旧会话的回包被丢弃。
     store_.open_gate();
     request(second, common::ListCharacters{}, 1);
     const auto list = common::decode_character_list(reply(second, 1));
@@ -383,6 +617,108 @@ TEST_F(RealmSessionsTest, DisplacementNotifiesAndClosesOldSession) {
     ASSERT_EQ(list->characters_size(), 1);
     EXPECT_EQ(store_.stored(id)->exp, 10U);
     EXPECT_EQ(for_session(first).size(), 3U);
+}
+
+TEST_F(RealmSessionsTest, ReplacementSelectWaitsForTrainingRewardAndSequence) {
+    RealmConfig config;
+    config.data_workers = 2;
+    auto& realm = sessions(config);
+    const auto character_id = enter_game(first);
+
+    common::Train train;
+    train.set_seq(1);
+    store_.pause_next_call();
+    request(first, train, 3);
+    if (!store_.wait_for_paused_call(5s)) {
+        store_.open_gate();
+        FAIL() << "training write did not enter the store";
+    }
+
+    realm.enter(second, account);
+    common::SelectCharacter select;
+    select.set_character_id(character_id);
+    request(second, select, 1);
+    // 让另一账号的读取在空闲 worker 上执行完，确认同角色选角在等旧写。
+    const EdgeConnectionId peer{3};
+    realm.enter(peer, 43);
+    request(peer, common::ListCharacters{}, 1);
+    const auto peer_list = common::decode_character_list(reply(peer));
+    const bool selected_early = !for_session(second).empty();
+    store_.open_gate();
+    ASSERT_TRUE(peer_list);
+    EXPECT_FALSE(selected_early);
+
+    const auto selected = common::decode_character_selected(reply(second));
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->training_seq(), 1U);
+    EXPECT_EQ(selected->character().training_tokens(), 1U);
+    request(second, train, 2);
+    const auto replay = common::decode_train_result(reply(second, 2));
+    ASSERT_TRUE(replay);
+    EXPECT_TRUE(replay->replayed());
+    EXPECT_EQ(replay->training_tokens(), 1U);
+}
+
+TEST_F(RealmSessionsTest, ReplacementSelectSeesPriorEquipmentWriteAndReportsItToParty) {
+    RealmConfig config;
+    config.data_workers = 2;
+    auto& realm = sessions(config);
+    store_.add(account, {.character_id = 5, .name = "Ranger", .training_tokens = 1});
+    store_.add(43, {.character_id = 6, .name = "Scout"});
+    realm.enter(first, account);
+    common::SelectCharacter select;
+    select.set_character_id(5);
+    request(first, select, 1);
+    ASSERT_TRUE(common::decode_character_selected(reply(first)));
+
+    common::SetTrainingTokenEquipped equip;
+    equip.set_equipped(true);
+    store_.pause_next_call();
+    request(first, equip, 2);
+    if (!store_.wait_for_paused_call(5s)) {
+        store_.open_gate();
+        FAIL() << "equipment write did not enter the store";
+    }
+
+    realm.enter(second, account);
+    request(second, select, 3);
+    const EdgeConnectionId replacement{4};
+    realm.enter(replacement, account);
+    request(replacement, select, 4);
+    // 第一条写仍占一个 worker。另一账号选角已由另一个 worker 完成时，
+    // FIFO 中更早的同角色选角若越过旧写，此时就已读到了旧饰品。
+    const EdgeConnectionId peer{3};
+    realm.enter(peer, 43);
+    select.set_character_id(6);
+    request(peer, select, 5);
+    const auto healthy = common::decode_character_selected(reply(peer));
+    const bool selected_early = !for_session(replacement).empty();
+    store_.open_gate();
+    ASSERT_TRUE(healthy);
+    EXPECT_FALSE(selected_early);
+    const auto selected = common::decode_character_selected(reply(replacement));
+    ASSERT_TRUE(selected);
+    EXPECT_TRUE(selected->character().training_token_equipped());
+
+    common::PartyCommand party;
+    party.set_action(common::PartyCommand::GET);
+    request(peer, party, 6);
+    ASSERT_TRUE(common::decode_party_state(reply(peer, 2)));
+    request(replacement, party, 7);
+    ASSERT_TRUE(common::decode_party_state(reply(replacement, 2)));
+    party.set_action(common::PartyCommand::INVITE);
+    party.set_target_character_id(6);
+    request(replacement, party, 8);
+    const auto incoming = common::decode_party_changed(reply(peer, 3));
+    ASSERT_TRUE(incoming);
+    party.set_action(common::PartyCommand::ACCEPT);
+    party.clear_target_character_id();
+    party.set_relation_id(incoming->relation_id());
+    request(peer, party, 9);
+    const auto grouped = common::decode_party_state(reply(peer, 4));
+    ASSERT_TRUE(grouped);
+    EXPECT_EQ(grouped->peer_character_id(), 5U);
+    EXPECT_EQ(grouped->peer_accessory(), common::PartyState::TRAINING_TOKEN);
 }
 
 TEST_F(RealmSessionsTest, UnavailableDataKeepsSessionOpen) {
@@ -421,13 +757,13 @@ TEST_F(RealmSessionsTest, FullDataPoolThrottlesWithRetryAfter) {
 
 TEST_F(RealmSessionsTest, OverlongPerSessionBacklogIsThrottled) {
     RealmConfig config;
-    config.max_pending_per_session = 2;  // 在途 + 排队
+    config.max_pending_per_session = 2;
     auto& realm = sessions(config);
     realm.enter(first, account);
     store_.close_gate();
-    request(first, common::ListCharacters{}, 1);  // 在途
-    request(first, common::ListCharacters{}, 2);  // 排队
-    request(first, common::ListCharacters{}, 3);  // 超出
+    request(first, common::ListCharacters{}, 1);
+    request(first, common::ListCharacters{}, 2);
+    request(first, common::ListCharacters{}, 3);
     EXPECT_EQ(error_code(reply(first, 1)), common::edge_error_throttled);
     EXPECT_EQ(common::edge_request_id(reply(first, 1)), 3U);
     store_.open_gate();
@@ -435,8 +771,6 @@ TEST_F(RealmSessionsTest, OverlongPerSessionBacklogIsThrottled) {
     EXPECT_EQ(common::realm_request_id(reply(first, 3)), 2U);
 }
 
-/// 规则在部分经验区间报错(启动试调发现不了):该请求回 3010,会话与
-/// 阶段保持,其他请求照常。
 TEST_F(RealmSessionsTest, RuleErrorsAnswerUnavailableAndKeepSession) {
     const auto path = std::filesystem::temp_directory_path() /
                       "realm_sessions_faulty_rule.lua";
@@ -458,8 +792,6 @@ return {
     store_.add(account, {.character_id = 5, .name = "Broken", .exp = 500});
     const auto id = enter_game(first);
 
-    // enter_game 已进入游戏中;换新会话从选角开始。选择一个等级算不出来
-    // 的角色:3010,仍在选角阶段。
     realm.enter(second, account);
     common::SelectCharacter select;
     select.set_character_id(5);
@@ -493,4 +825,4 @@ TEST_F(RealmSessionsTest, NonRealmOrServerMessagesAreNotHandled) {
     EXPECT_FALSE(realm.handle(first, garbage));
 }
 
-}  // namespace
+}

@@ -121,7 +121,7 @@ private:
     SceneShard shard_;
     std::unordered_map<edge::EdgeConnectionId, std::string> peers_;
 };
-}  // namespace
+}
 std::unique_ptr<service_host::ServiceModule> make_scene_module(
     const service_host::ServiceModuleContext& context) {
     const auto section =
@@ -136,4 +136,4 @@ std::unique_ptr<service_host::ServiceModule> make_scene_module(
     }
     return std::make_unique<SceneModule>(context);
 }
-}  // namespace realm::game::scene
+}

@@ -5,6 +5,7 @@
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
+#include "realmmesh/test_support/mesh_process.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
 
@@ -30,10 +31,6 @@
 #include <utility>
 #include <variant>
 
-/// Realm 最小业务闭环的端到端旅程(#93):客户端库的生产 wire(Login
-/// Chain + Realm API)对真实 realm_mesh 进程、真 etcd 与隔离 mongod。
-/// 只经公共接口观察;期望值全部来自规格数字(+10 经验、exp/100+1 级、
-/// 10 级封顶、每账号 3 个角色)。
 namespace realm::game::realm {
 namespace {
 
@@ -43,98 +40,13 @@ using client::RealmCallStatus;
 constexpr std::uint64_t journey_account_id = 7001;
 constexpr std::string_view journey_account = "journey";
 constexpr std::string_view journey_credential = "journey-secret";
-/// configs/common/accounts.lua 的 "pinned" 账号:Lua 首次导入给它一个
-/// 同名默认角色,角色 id 即账号 id。
 constexpr std::uint64_t other_account_character_id = 4242;
 constexpr std::string_view other_account_character_name = "pinned";
 
-/// 拉起 realm_mesh --config <root>,析构时 SIGINT 优雅收尾并回收。
-class MeshProcess final {
-public:
-    explicit MeshProcess(const std::filesystem::path& config_root) {
-        pid_ = ::fork();
-        if (pid_ < 0) throw std::runtime_error("fork failed");
-        if (pid_ == 0) {
-            ::execl(
-                REALMMESH_MESH_EXECUTABLE,
-                REALMMESH_MESH_EXECUTABLE,
-                "--config",
-                config_root.c_str(),
-                static_cast<char*>(nullptr));
-            _exit(127);
-        }
-    }
-    ~MeshProcess() { stop(); }
-    MeshProcess(const MeshProcess&) = delete;
-    MeshProcess& operator=(const MeshProcess&) = delete;
-
-    void crash() noexcept {
-        if (pid_ <= 0) return;
-        static_cast<void>(::kill(pid_, SIGKILL));
-        int status = 0;
-        while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
-        }
-        pid_ = -1;
-    }
-
-    void stop() noexcept {
-        if (pid_ <= 0) return;
-        static_cast<void>(::kill(pid_, SIGINT));
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        int status = 0;
-        for (;;) {
-            const auto reaped = ::waitpid(pid_, &status, WNOHANG);
-            if (reaped == pid_ || (reaped < 0 && errno == ECHILD)) break;
-            if (std::chrono::steady_clock::now() >= deadline) {
-                static_cast<void>(::kill(pid_, SIGKILL));
-                while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
-                }
-                break;
-            }
-            std::this_thread::sleep_for(5ms);
-        }
-        pid_ = -1;
-    }
-
-private:
-    pid_t pid_{-1};
-};
-
-[[nodiscard]] std::string read_file(const std::filesystem::path& path) {
-    std::ifstream input(path);
-    return std::string(
-        std::istreambuf_iterator<char>(input),
-        std::istreambuf_iterator<char>());
-}
-
-void rewrite(
-    const std::filesystem::path& path,
-    std::string_view from,
-    const std::string& to) {
-    auto contents = read_file(path);
-    const auto position = contents.find(from);
-    if (position == std::string::npos) {
-        throw std::runtime_error(
-            "missing '" + std::string(from) + "' in " + path.string());
-    }
-    for (auto at = position; at != std::string::npos;
-         at = contents.find(from, at + to.size())) {
-        contents.replace(at, from.size(), to);
-    }
-    std::ofstream output(path, std::ios::trunc);
-    output << contents;
-    if (!output) throw std::runtime_error("cannot rewrite " + path.string());
-}
-
-void copy_configs(
-    const std::filesystem::path& target, std::string_view main_config) {
-    std::filesystem::copy(
-        std::filesystem::path(REALMMESH_TEST_SOURCE_DIR) / "configs",
-        target,
-        std::filesystem::copy_options::recursive);
-    std::ofstream output(target / "main.config", std::ios::trunc);
-    output << main_config;
-}
+using test_support::MeshProcess;
+using test_support::copy_configs;
+using test_support::read_file;
+using test_support::rewrite;
 
 struct Ports final {
     std::uint16_t login_verify{0};
@@ -143,9 +55,6 @@ struct Ports final {
     std::uint16_t realm{0};
 };
 
-/// 两棵配置树指向同一组空闲端口、同一个 etcd 与同一个隔离库:
-/// 入口树跑 login_verify/queue/gateway,Realm 树单独跑 realm,
-/// 这样 Realm 可以独立重启而 Gateway 不受影响。
 void prepare_config(
     const std::filesystem::path& root,
     const Ports& ports,
@@ -202,7 +111,6 @@ void set_environment(const char* name, std::string_view value) {
     }
 }
 
-/// 被拉起进程继承的密钥材料,取值与 new_chain_flow_test 同一组。
 class ScopedServiceEnvironment final {
 public:
     ScopedServiceEnvironment() {
@@ -271,8 +179,6 @@ public:
     return output;
 }
 
-/// 队列按 etcd 里的服务额度放行:没有额度键就一个也不放。给本拓扑的
-/// gateway 与 realm 实例写足额度(取值同 loadgen 集成用例)。
 void seed_admission_budgets(const std::string& endpoint) {
     const auto client = cluster::make_etcd_http_client(endpoint, 500ms);
     const std::pair<std::string_view, std::string_view> budgets[] = {
@@ -314,19 +220,10 @@ void wait_for_port(std::uint16_t port, std::string_view description) {
 
 [[nodiscard]] client::TimePoint soon() { return client::Clock::now() + 5s; }
 
-/// retry_unavailable 单次尝试的截止。共享副本集上服务端最慢的回包是
-/// 一次写关注超时(4.5 秒)后 with_transaction 自动重试提交，或一次读
-/// 卡满套接字超时(7 秒);截止须晚于两者，服务端的 3010 或成功回包才
-/// 先于客户端的 Disconnected 到达。层级见 point_player_data_at。
 [[nodiscard]] client::TimePoint data_call_deadline() {
     return client::Clock::now() + 12s;
 }
 
-/// 3010 表示玩家数据暂不可用、可重试：全量 CTest 下共享 mongod 偶发的
-/// 写关注等待超时不是业务失败。在一个 soon() 窗口内以同一请求重放,
-/// 每次尝试各自拿 data_call_deadline() 作截止。call(deadline) 必须按 seq
-/// 幂等：首次写若已落库，重放命中同一 seq,服务回 replayed 结果而不是再
-/// 推进一次。saw_unavailable 非空时记下是否至少观察到一次 3010。
 template <typename Call>
 [[nodiscard]] auto retry_unavailable(
     Call&& call, bool* saw_unavailable = nullptr) {

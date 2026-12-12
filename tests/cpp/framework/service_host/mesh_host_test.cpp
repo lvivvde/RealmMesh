@@ -19,7 +19,6 @@ namespace {
 
 using test_modules::edge_runtime;
 
-/// TLS 证书环境变量守护:指向 CMake 预生成的自签证书,析构时还原。
 class ScopedTlsEnvironment final {
 public:
     ScopedTlsEnvironment() {
@@ -67,7 +66,6 @@ protected:
         std::filesystem::remove_all(root_, error);
     }
 
-    /// 单个 tls_tcp transport(listen_port = 0 随机,证书走环境变量)。
     static std::string transport_lua() {
         return "transports = { { name = \"client_tls_tcp\", protocol = "
                "\"tls_tcp\", enabled = true, listen_address = "
@@ -78,7 +76,6 @@ protected:
                "\"REALMMESH_TLS_PRIVATE_KEY_FILE\" } }";
     }
 
-    /// 用例里的服务名都挂空转的接入面模块。
     static ServiceModuleRegistry modules() {
         return test_modules::test_service_modules({"a", "b", "entry"});
     }
@@ -93,16 +90,15 @@ protected:
 TEST_F(MeshHostTest, StartsWavesAndGatesEntryUntilAllReady) {
     const ScopedTlsEnvironment tls_environment;
     const std::vector<ServiceSpec> specs{
-        {"a", {}, false}, {"b", {"a"}, true},  // b 为 entry
+        {"a", {}, false}, {"b", {"a"}, true},
     };
     MeshHost mesh(root_, specs, modules());
-    // 启动前门禁关闭。
     EXPECT_FALSE(mesh.entry_ready());
     ASSERT_TRUE(mesh.start_all());
     EXPECT_TRUE(mesh.entry_ready());
     EXPECT_TRUE(edge_runtime(mesh.service("a")).running());
     EXPECT_TRUE(edge_runtime(mesh.service("b")).running());
-    mesh.tick();  // 发现禁用时为无害轮询。
+    mesh.tick();
     mesh.shutdown();
     EXPECT_FALSE(edge_runtime(mesh.service("a")).running());
     EXPECT_FALSE(edge_runtime(mesh.service("b")).running());
@@ -111,7 +107,6 @@ TEST_F(MeshHostTest, StartsWavesAndGatesEntryUntilAllReady) {
 
 TEST_F(MeshHostTest, FailureRecyclesStartedServicesInReverse) {
     const ScopedTlsEnvironment tls_environment;
-    // b 的 runtime 节为非表值,使 LayeredConfigLoader 抛异常。
     write(
         root_ / "services" / "b.lua",
         "return { " + transport_lua() + ", runtime = \"broken\" }");
@@ -121,9 +116,7 @@ TEST_F(MeshHostTest, FailureRecyclesStartedServicesInReverse) {
     };
     MeshHost mesh(root_, specs, modules());
     EXPECT_FALSE(mesh.start_all());
-    // a 已启动但被反序回收。
     EXPECT_FALSE(edge_runtime(mesh.service("a")).running());
-    // b 从未装配成功,不可访问。
     EXPECT_THROW(static_cast<void>(mesh.service("b")), std::out_of_range);
 }
 
@@ -154,5 +147,5 @@ TEST_F(MeshHostTest, ServiceLookupThrowsForUnknownName) {
     EXPECT_NO_THROW(static_cast<void>(mesh.service("a")));
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

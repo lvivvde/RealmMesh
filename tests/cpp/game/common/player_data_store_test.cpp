@@ -212,7 +212,6 @@ return {
     EXPECT_TRUE(store.bootstrap_from_lua(accounts));
     ASSERT_TRUE(store.authenticate("player", "secret").has_value());
     ASSERT_TRUE(store.login_facts(42).has_value());
-    // Lua 首次导入为每个开发账号建一个同号默认角色,并设为上次所选。
     const auto roster = store.list_characters(42, 1);
     ASSERT_EQ(roster.characters.size(), 1U);
     EXPECT_EQ(roster.characters[0].character_id, 42U);
@@ -247,8 +246,6 @@ return {
 }
 )lua");
 
-    // Gateway/Realm 可能先于 Login Verifier 连上空库；任何一方打开都应
-    // 原子完成同一次导入，而不是读到一个永远没有账号的库。
     const auto reader = open_store(
         MongoPlayerDataOptions{.bootstrap_accounts_file = accounts});
     ASSERT_TRUE(reader.login_facts(42).has_value());
@@ -277,7 +274,6 @@ TEST_F(PlayerDataStoreTest, PopulatedDatabaseSkipsBootstrapWithoutReadingTheFile
         .whitelisted = true,
     });
 
-    // 每个服务启动都会走导入入口；库非空时不应再读取并逐个哈希 Lua 账号。
     const auto unreadable = write_accounts("this is not lua");
     EXPECT_FALSE(store.bootstrap_from_lua(unreadable));
     EXPECT_NO_THROW(static_cast<void>(open_store(
@@ -303,7 +299,6 @@ TEST_F(PlayerDataStoreTest, CredentialHashCostIsRecordedInTheStoredHash) {
             .credential = "secret",
             .whitelisted = true,
         });
-        // 校验参数取自哈希串本身：换成默认成本的进程仍能认证旧账号。
         EXPECT_TRUE(store.authenticate("robot", "secret").has_value());
         EXPECT_FALSE(store.authenticate("robot", "wrong").has_value());
     }
@@ -347,7 +342,6 @@ TEST_F(PlayerDataStoreTest, RejectsReassigningCharacterOwnership) {
             .name = "Ranger",
         }),
         PlayerDataError);
-    // 同一归属下重新开通只更新名字与版本。
     store.provision_character(CharacterRecord{
         .character_id = 7001,
         .account_id = 42,
@@ -413,8 +407,6 @@ return {
     },
 }
 )lua");
-    // 三个服务共用同一配置并发启动：只有一方完成导入，其余看到已导入的
-    // 库而正常启动。
     std::vector<std::optional<MongoPlayerDataStore>> stores(3);
     std::vector<std::exception_ptr> errors(stores.size());
     {
@@ -445,7 +437,6 @@ return {
     EXPECT_TRUE(stores.front()->authenticate("other", "secret").has_value());
 }
 
-/// ADR-0013:准入只看封禁与白名单,没有角色的新账号同样可以入场。
 TEST_F(PlayerDataStoreTest, AccountWithoutCharactersIsEligible) {
     provision_player(42, "fresh");
     auto store = open_store();
@@ -486,7 +477,6 @@ TEST_F(PlayerDataStoreTest, CharacterNamesAreUniquePerRealm) {
     EXPECT_EQ(
         store.create_character(43, 1, "Ranger", 3).outcome,
         CreateCharacterOutcome::NameTaken);
-    // 精确匹配:大小写不同即为不同名字;别的 Realm 可以同名。
     EXPECT_EQ(
         store.create_character(43, 1, "ranger", 3).outcome,
         CreateCharacterOutcome::Created);
@@ -512,7 +502,6 @@ TEST_F(PlayerDataStoreTest, CharacterCountIsLimitedPerAccountAndRealm) {
     EXPECT_EQ(store.list_characters(42, 1).characters.size(), 3U);
 }
 
-/// 上限在存储内原子判定:并发创建(如被顶号的旧会话仍在途)不会越界。
 TEST_F(PlayerDataStoreTest, ConcurrentCreatesNeverExceedTheLimit) {
     provision_player(42, "player");
     auto store = open_store();
@@ -537,7 +526,6 @@ TEST_F(PlayerDataStoreTest, ConcurrentCreatesNeverExceedTheLimit) {
     EXPECT_EQ(store.list_characters(42, 1).characters.size(), 3U);
 }
 
-/// 两个账号同时抢同一个名字:只有一人成功,另一人得到 NameTaken。
 TEST_F(PlayerDataStoreTest, ConcurrentSameNameCreatesHaveOneWinner) {
     constexpr int attempts = 4;
     for (int index = 0; index < attempts; ++index) {
@@ -585,9 +573,281 @@ TEST_F(PlayerDataStoreTest, ChoosingVerifiesOwnershipAndRecordsLastSelected) {
     EXPECT_EQ(
         store.list_characters(42, 1).last_selected_character_id,
         mine.character_id);
-    // 上次所选属于别的 Realm 时,本 Realm 的列表不给出它。
     ASSERT_TRUE(store.choose_character(42, 2, elsewhere.character_id));
     EXPECT_EQ(store.list_characters(42, 1).last_selected_character_id, 0U);
+}
+
+TEST_F(PlayerDataStoreTest, RanksCommittedExperienceWithinEachRealm) {
+    provision_player(42, "player");
+    auto writer = open_store();
+    auto reader = open_store();
+    EXPECT_TRUE(reader.experience_leaderboard(1).empty());
+    for (std::uint64_t id = 1; id <= 21; ++id) {
+        writer.provision_character({id, 42, 1, "Hero" + std::to_string(id)});
+    }
+    writer.provision_character({22, 42, 2, "OtherRealm"});
+    for (const auto write : {TrainingWrite{42, 1, 3, 1, 20},
+                             TrainingWrite{42, 1, 2, 1, 20},
+                             TrainingWrite{42, 1, 1, 1, 10},
+                             TrainingWrite{42, 2, 22, 1, 90}}) {
+        const auto result = writer.record_training(write);
+        ASSERT_TRUE(result.has_value());
+        ASSERT_TRUE(result->committed);
+    }
+    const auto rows = reader.experience_leaderboard(1);
+    ASSERT_EQ(rows.size(), 20U);
+    EXPECT_EQ(rows[0].name, "Hero2");
+    EXPECT_EQ(rows[0].character_id, 2U);
+    EXPECT_EQ(rows[0].exp, 20U);
+    EXPECT_EQ(rows[0].rank, 1U);
+    EXPECT_EQ(rows[1].name, "Hero3");
+    EXPECT_EQ(rows[1].rank, 1U);
+    EXPECT_EQ(rows[2].name, "Hero1");
+    EXPECT_EQ(rows[2].rank, 3U);
+    EXPECT_EQ(rows.back().rank, 4U);
+    const auto trained = writer.record_training({42, 1, 1, 2, 30});
+    ASSERT_TRUE(trained && trained->committed);
+    EXPECT_EQ(reader.experience_leaderboard(1).front().name, "Hero1");
+}
+
+TEST_F(PlayerDataStoreTest, ExpeditionLetterAdvancesOncePerOwnedCharacter) {
+    provision_player(42, "messenger");
+    auto store = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    store.provision_character({7002, 42, 1, "Scout"});
+    // 模拟已经存在的角色。旧记录没有任务字段，领取前无需批量迁移。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id: NumberLong(7001)}, {$unset:{expedition_letter_stage:1}})"));
+    EXPECT_FALSE(store.update_expedition_letter(43, 1, 7001, false));
+    EXPECT_FALSE(store.update_expedition_letter(42, 2, 7001, false));
+    const auto early = store.update_expedition_letter(42, 1, 7001, true);
+    ASSERT_TRUE(early);
+    EXPECT_EQ(early->expedition_letter_stage, 0U);
+    const auto accept = store.update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(accept);
+    EXPECT_EQ(accept->expedition_letter_stage, 1U);
+    const auto retry = store.update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(retry->expedition_letter_stage, 1U);
+    auto other = open_store();
+    auto pending = std::async(std::launch::async, [&] {
+        return other.update_expedition_letter(42, 1, 7001, true);
+    });
+    const auto first = store.update_expedition_letter(42, 1, 7001, true);
+    const auto second = pending.get();
+    ASSERT_TRUE(first && second);
+    EXPECT_EQ(first->expedition_letter_stage, 2U);
+    EXPECT_EQ(second->expedition_letter_stage, 2U);
+    const auto completed = open_store().update_expedition_letter(42, 1, 7001, false);
+    ASSERT_TRUE(completed);
+    EXPECT_EQ(completed->expedition_letter_stage, 2U);
+    EXPECT_EQ(completed->exp, 0U);
+    EXPECT_EQ(completed->last_training_seq, 0U);
+    EXPECT_EQ(completed->training_tokens, 0U);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "3");
+    const auto scout = other.realm_character(42, 1, 7002);
+    ASSERT_TRUE(scout);
+    EXPECT_EQ(scout->expedition_letter_stage, 0U);
+}
+
+TEST_F(PlayerDataStoreTest, RedeemsCampSuppliesOnceAndKeepsTheEquippedToken) {
+    provision_player(42, "supplier");
+    auto store = open_store();
+    auto other = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    store.provision_character({7002, 42, 1, "Scout"});
+    // 旧角色已经持有六枚徽记，但还没有补给包字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},"
+        "{$set:{training_tokens:NumberLong(6)},$unset:{supply_packs:1}})"));
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, true));
+    EXPECT_FALSE(store.redeem_camp_supply(43, 1, 7001, 1));
+    EXPECT_FALSE(store.redeem_camp_supply(42, 2, 7001, 1));
+    const auto skipped = store.redeem_camp_supply(42, 1, 7001, 2);
+    ASSERT_TRUE(skipped);
+    EXPECT_EQ(skipped->supply_packs, 0U);
+    EXPECT_EQ(skipped->training_tokens, 6U);
+
+    auto duplicate = std::async(std::launch::async, [&] {
+        return other.redeem_camp_supply(42, 1, 7001, 1);
+    });
+    const auto first = store.redeem_camp_supply(42, 1, 7001, 1);
+    const auto replay = duplicate.get();
+    ASSERT_TRUE(first && replay);
+    for (const auto* character : {&*first, &*replay}) {
+        EXPECT_EQ(character->training_tokens, 4U);
+        EXPECT_EQ(character->supply_packs, 1U);
+        EXPECT_TRUE(character->training_token_equipped);
+    }
+    const auto second = store.redeem_camp_supply(42, 1, 7001, 2);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->supply_packs, 2U);
+    EXPECT_EQ(second->training_tokens, 2U);
+    const auto reserved = store.redeem_camp_supply(42, 1, 7001, 3);
+    ASSERT_TRUE(reserved);
+    EXPECT_EQ(reserved->supply_packs, 2U);
+    EXPECT_EQ(reserved->training_tokens, 2U);
+    EXPECT_TRUE(reserved->training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "4");
+
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, false));
+    const auto third = store.redeem_camp_supply(42, 1, 7001, 3);
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->training_tokens, 0U);
+    EXPECT_EQ(third->supply_packs, 3U);
+    for (const auto target : {0U, 1U, 3U, 4U}) {
+        const auto state = other.redeem_camp_supply(42, 1, 7001, target);
+        ASSERT_TRUE(state);
+        EXPECT_EQ(state->training_tokens, 0U);
+        EXPECT_EQ(state->supply_packs, 3U);
+    }
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+    const auto selected = open_store().choose_character(42, 1, 7001);
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->supply_packs, 3U);
+    const auto scout = other.realm_character(42, 1, 7002);
+    ASSERT_TRUE(scout);
+    EXPECT_EQ(scout->supply_packs, 0U);
+}
+
+TEST_F(PlayerDataStoreTest, EquipsOwnedTrainingTokenAndPublishesCommittedState) {
+    provision_player(42, "player");
+    auto store = open_store();
+    auto reader = open_store();
+    store.provision_character({7001, 42, 1, "Veteran"});
+    // 旧角色可能同时缺少背包和佩戴字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},"
+        "{$unset:{training_tokens:1,training_token_equipped:1}})"));
+    const auto initial_board = reader.experience_leaderboard(1);
+    ASSERT_EQ(initial_board.size(), 1U);
+    EXPECT_FALSE(initial_board.front().training_token_equipped);
+    const auto denied = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(denied);
+    EXPECT_FALSE(denied->training_token_equipped);
+    EXPECT_EQ(denied->training_tokens, 0U);
+    const auto empty_slot = store.set_training_token_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(empty_slot);
+    EXPECT_FALSE(empty_slot->training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "1");
+
+    const auto first = store.record_training({42, 1, 7001, 1, 10});
+    ASSERT_TRUE(first && first->committed);
+    auto training = std::async(std::launch::async, [&] {
+        return reader.record_training({42, 1, 7001, 2, 20});
+    });
+    auto quest = std::async(std::launch::async, [&] {
+        return reader.update_expedition_letter(42, 1, 7001, false);
+    });
+    const auto equipped = store.set_training_token_equipped(42, 1, 7001, true);
+    const auto trained = training.get();
+    const auto accepted = quest.get();
+    ASSERT_TRUE(equipped && equipped->training_token_equipped);
+    ASSERT_TRUE(trained && trained->committed);
+    ASSERT_TRUE(accepted && accepted->expedition_letter_stage == 1U);
+    EXPECT_FALSE(store.set_training_token_equipped(43, 1, 7001, false));
+    EXPECT_FALSE(store.set_training_token_equipped(42, 2, 7001, false));
+    const auto replay = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(replay && replay->training_token_equipped);
+    EXPECT_EQ(replay->training_tokens, 2U);
+    EXPECT_EQ(replay->exp, 20U);
+    EXPECT_EQ(replay->last_training_seq, 2U);
+    EXPECT_EQ(replay->expedition_letter_stage, 1U);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "5");
+
+    const auto roster = open_store().list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_TRUE(roster.characters.front().training_token_equipped);
+    const auto board = reader.experience_leaderboard(1);
+    ASSERT_EQ(board.size(), 1U);
+    EXPECT_TRUE(board.front().training_token_equipped);
+    EXPECT_EQ(board.front().exp, 20U);
+    EXPECT_EQ(board.front().rank, 1U);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto removed = store.set_training_token_equipped(42, 1, 7001, false);
+        ASSERT_TRUE(removed);
+        EXPECT_FALSE(removed->training_token_equipped);
+        EXPECT_EQ(removed->training_tokens, 2U);
+    }
+    const auto final_board = reader.experience_leaderboard(1);
+    ASSERT_EQ(final_board.size(), 1U);
+    EXPECT_FALSE(final_board.front().training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+}
+
+TEST_F(PlayerDataStoreTest, ExchangesOwnedAccessoriesInOnePersistentSlot) {
+    provision_player(42, "courier");
+    auto store = open_store();
+    auto reader = open_store();
+    store.provision_character({7001, 42, 1, "Courier"});
+    const auto trained = store.record_training({42, 1, 7001, 1, 10});
+    ASSERT_TRUE(trained && trained->committed);
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, true));
+    // 已佩戴徽记的旧角色没有拓片装备字段。
+    static_cast<void>(mongod_.eval(database_,
+        "db.characters.updateOne({_id:NumberLong(7001)},{$unset:{star_chart_rubbing_equipped:1}})"));
+    const auto legacy = reader.experience_leaderboard(1);
+    ASSERT_EQ(legacy.size(), 1U);
+    EXPECT_TRUE(legacy.front().training_token_equipped);
+    EXPECT_FALSE(legacy.front().star_chart_rubbing_equipped);
+
+    ASSERT_TRUE(store.update_expedition_letter(42, 1, 7001, false));
+    const auto denied = store.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(denied);
+    EXPECT_TRUE(denied->training_token_equipped);
+    EXPECT_FALSE(denied->star_chart_rubbing_equipped);
+    EXPECT_EQ(denied->expedition_letter_stage, 1U);
+    ASSERT_TRUE(store.update_expedition_letter(42, 1, 7001, true));
+    EXPECT_FALSE(store.set_star_chart_rubbing_equipped(43, 1, 7001, true));
+    EXPECT_FALSE(store.set_star_chart_rubbing_equipped(42, 2, 7001, true));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto chart = store.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+        ASSERT_TRUE(chart);
+        EXPECT_TRUE(chart->star_chart_rubbing_equipped);
+        EXPECT_FALSE(chart->training_token_equipped);
+        EXPECT_EQ(chart->training_tokens, 1U);
+        EXPECT_EQ(chart->expedition_letter_stage, 2U);
+    }
+    const auto stale_remove = store.set_training_token_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(stale_remove && stale_remove->star_chart_rubbing_equipped);
+    const auto roster = reader.list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_TRUE(roster.characters.front().star_chart_rubbing_equipped);
+    const auto board = reader.experience_leaderboard(1);
+    ASSERT_EQ(board.size(), 1U);
+    EXPECT_TRUE(board.front().star_chart_rubbing_equipped);
+    EXPECT_FALSE(board.front().training_token_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "6");
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto removed = store.set_star_chart_rubbing_equipped(42, 1, 7001, false);
+        ASSERT_TRUE(removed);
+        EXPECT_FALSE(removed->star_chart_rubbing_equipped);
+        EXPECT_FALSE(removed->training_token_equipped);
+        EXPECT_EQ(removed->expedition_letter_stage, 2U);
+    }
+    ASSERT_TRUE(store.set_star_chart_rubbing_equipped(42, 1, 7001, true));
+    const auto token = store.set_training_token_equipped(42, 1, 7001, true);
+    ASSERT_TRUE(token && token->training_token_equipped);
+    EXPECT_FALSE(token->star_chart_rubbing_equipped);
+    const auto stale_chart_remove = store.set_star_chart_rubbing_equipped(42, 1, 7001, false);
+    ASSERT_TRUE(stale_chart_remove && stale_chart_remove->training_token_equipped);
+    ASSERT_TRUE(store.set_training_token_equipped(42, 1, 7001, false));
+
+    auto concurrent_chart = std::async(std::launch::async, [&] {
+        return reader.set_star_chart_rubbing_equipped(42, 1, 7001, true);
+    });
+    const auto concurrent_token = store.set_training_token_equipped(42, 1, 7001, true);
+    const auto chart = concurrent_chart.get();
+    ASSERT_TRUE(concurrent_token && chart);
+    EXPECT_TRUE(concurrent_token->training_token_equipped);
+    EXPECT_FALSE(concurrent_token->star_chart_rubbing_equipped);
+    EXPECT_FALSE(chart->training_token_equipped);
+    EXPECT_TRUE(chart->star_chart_rubbing_equipped);
+    const auto current = reader.realm_character(42, 1, 7001);
+    ASSERT_TRUE(current);
+    EXPECT_NE(current->training_token_equipped, current->star_chart_rubbing_equipped);
+    EXPECT_EQ(stored_character_field(7001, "revision"), "12");
 }
 
 TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
@@ -602,20 +862,22 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
     EXPECT_TRUE(first->committed);
     EXPECT_EQ(first->character.exp, 10U);
     EXPECT_EQ(first->character.last_training_seq, 1U);
+    EXPECT_EQ(first->character.training_tokens, 1U);
     EXPECT_EQ(stored_character_field(id, "revision"), "2");
 
-    // 同一 seq 再写一次:条件不满足,不改状态,返回当前已确认状态。
     const auto again = store.record_training(TrainingWrite{
         .account_id = 42, .realm_id = 1, .character_id = id, .seq = 1, .exp = 20});
     ASSERT_TRUE(again.has_value());
     EXPECT_FALSE(again->committed);
     EXPECT_EQ(again->character.exp, 10U);
     EXPECT_EQ(again->character.last_training_seq, 1U);
+    EXPECT_EQ(again->character.training_tokens, 1U);
 
     const auto skipped = store.record_training(TrainingWrite{
         .account_id = 42, .realm_id = 1, .character_id = id, .seq = 3, .exp = 20});
     ASSERT_TRUE(skipped.has_value());
     EXPECT_FALSE(skipped->committed);
+    EXPECT_EQ(skipped->character.training_tokens, 1U);
     EXPECT_EQ(stored_character_field(id, "revision"), "2");
 
     EXPECT_FALSE(store
@@ -626,9 +888,19 @@ TEST_F(PlayerDataStoreTest, TrainingWriteIsConditionalOnThePreviousSeq) {
                          .seq = 2,
                          .exp = 20})
                      .has_value());
+    // 同一训练序号由两个连接同时提交，两个调用都应看到同一份奖励。
+    auto other = open_store();
+    TrainingWrite next{.account_id = 42, .realm_id = 1, .character_id = id,
+                       .seq = 2, .exp = 20};
+    auto pending = std::async(std::launch::async, [&] { return other.record_training(next); });
+    const auto left = store.record_training(next);
+    const auto right = pending.get();
+    ASSERT_TRUE(left && right);
+    EXPECT_NE(left->committed, right->committed);
+    EXPECT_EQ(left->character.training_tokens, 2U);
+    EXPECT_EQ(right->character.training_tokens, 2U);
 }
 
-/// schema 1 的角色没有经验与训练序号;打开 v2 存储时补 0 并升级标记。
 TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
     static_cast<void>(mongod_.eval(
         database_,
@@ -645,6 +917,7 @@ TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
     ASSERT_TRUE(veteran.has_value());
     EXPECT_EQ(veteran->exp, 0U);
     EXPECT_EQ(veteran->last_training_seq, 0U);
+    EXPECT_EQ(veteran->training_tokens, 0U);
     EXPECT_EQ(
         mongod_.eval(
             database_,
@@ -659,6 +932,9 @@ TEST_F(PlayerDataStoreTest, MigratesSchemaOneCharacters) {
                         .seq = 1,
                         .exp = 10})
                     ->committed);
+    const auto roster = open_store().list_characters(42, 1);
+    ASSERT_EQ(roster.characters.size(), 1U);
+    EXPECT_EQ(roster.characters.front().training_tokens, 1U);
 }
 
 TEST_F(PlayerDataStoreTest, RefusesSchemaNewerThanThisBinary) {
@@ -884,7 +1160,6 @@ if (!r.ok) throw new Error(JSON.stringify(r));
 }
 
 TEST_F(PlayerDataStoreTest, RejectsTimeoutsEmbeddedInTheUri) {
-    // 超时只能来自 player_data 配置，URI 自带同名参数直接拒绝。
     EXPECT_THROW(
         static_cast<void>(MongoPlayerDataStore(
             mongod_.uri() + "&socketTimeoutMS=10", database_)),
@@ -894,5 +1169,5 @@ TEST_F(PlayerDataStoreTest, RejectsTimeoutsEmbeddedInTheUri) {
         PlayerDataError);
 }
 
-}  // namespace
-}  // namespace realm::game::common
+}
+}

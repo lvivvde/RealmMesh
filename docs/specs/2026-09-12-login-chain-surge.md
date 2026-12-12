@@ -3,7 +3,7 @@
 - 日期：2026-09-12
 - 来源：[地图：百万洪峰登录链路定型](https://github.com/lvivvde/RealmMesh/issues/23)（11 张决策票全部定案后的汇总）
 - 状态：评审稿（评审通过后本节状态改"定稿"）
-- 术语：见 [CONTEXT.md](../../CONTEXT.md)（Network / Cluster / Gateway / Access / Messaging 各节）
+- 术语：见 [GLOSSARY.md](../../GLOSSARY.md)（Network / Cluster / Gateway / Access / Messaging 各节）
 
 > **修订标注（2026-09-28）**：本规格与已退役服务名 `login` 同为历史决策记录。它描述的
 > "放行＝重签带 `admitted` 的排队号牌、网关验 `admitted`"准入链已被

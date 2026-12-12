@@ -269,5 +269,5 @@ TEST(
     runtime.stop();
 }
 
-}  // namespace
-}  // namespace realm::game::gateway
+}
+}

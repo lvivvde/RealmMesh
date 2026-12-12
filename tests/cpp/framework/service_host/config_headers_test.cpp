@@ -1,10 +1,3 @@
-// 普通配置头只声明配置值，不带 Lua(#126):本文件只包含配置值消费者
-// 会用到的头，任何一个经传递 include 引入 sol2 都在编译期失败。Lua 解析
-// 入口是各模块的 *_config_lua.hpp,由解析实现、分层装载器与解析测试显式选择。
-// 训练规则头只前置声明 LuaRuntime(#127),同样受本守卫约束。
-// Gateway 启动配置单独成头(#128):配置值消费者也不经传递 include 拿到
-// EdgeRuntime 的完整定义(私有队列、线程与锁布局);服务模块、业务帧与通用
-// 宿主头(ADR-0014)同样只前置声明它。
 #include "realmmesh/game/common/player_data_config.hpp"
 #include "realmmesh/game/gateway/gateway_config.hpp"
 #include "realmmesh/game/gateway/gateway_frame.hpp"
@@ -38,7 +31,7 @@
 
 namespace realm::edge {
 class EdgeRuntime;
-}  // namespace realm::edge
+}
 
 namespace realm::service_host {
 namespace {
@@ -79,5 +72,5 @@ TEST(ConfigHeadersTest, ConfigValuesAreUsableWithoutLua) {
         std::filesystem::path("/configs/common/accounts.lua"));
 }
 
-}  // namespace
-}  // namespace realm::service_host
+}
+}

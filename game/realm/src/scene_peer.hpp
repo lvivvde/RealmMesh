@@ -15,7 +15,6 @@ namespace realm::game::realm::scene_detail {
 struct Failure {
     int code;
 };
-/// 一个实例一条独立的有界 IO 执行器。实例故障只终止自己的 stream。
 class Peer {
 public:
     using Clock = std::chrono::steady_clock;
@@ -62,6 +61,6 @@ private:
     network::LengthFieldCodec codec_{common::scene_envelope_max};
     network::ByteBuffer input_;
     std::uint64_t next_id_{1};
-    std::jthread thread_;  // 首次请求才启动；仅编排线程调用 exchange。
+    std::jthread thread_;
 };
-}  // namespace realm::game::realm::scene_detail
+}

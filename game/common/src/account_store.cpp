@@ -10,11 +10,7 @@
 namespace realm::game::common {
 namespace {
 
-// 统一使用 sol::lua_nil 而非 sol::nil:sol2 在 macOS 上会因 nil 宏已定义
-// (version.hpp)导致 sol::nil 在同一工程的不同翻译单元里时有时无。
-// 两者是同一个 lua_nil_t 值。与 gateway_config_lua.cpp 同一处理。
 
-// 开发桩既有的派生规则:FNV-1a,零值回绕为 1(账号 id 不得为零)。
 [[nodiscard]] std::uint64_t derive_account_id(std::string_view account) {
     std::uint64_t hash = 14695981039346656037ULL;
     for (const char character : account) {
@@ -45,7 +41,6 @@ namespace {
     return value.as<bool>();
 }
 
-/// 缺省返回 0,由派生规则补齐;显式给出时必须为正整数。
 [[nodiscard]] std::uint64_t optional_account_id(const sol::table& table) {
     const sol::object value = table.raw_get<sol::object>("account_id");
     if (value == sol::lua_nil) return 0;
@@ -56,7 +51,7 @@ namespace {
     return static_cast<std::uint64_t>(value.as<lua_Integer>());
 }
 
-}  // namespace
+}
 
 ConfigAccountStore ConfigAccountStore::load(
     const std::filesystem::path& path) {
@@ -67,7 +62,6 @@ ConfigAccountStore ConfigAccountStore::load(
     }
     const sol::table root = runtime.module("account_store_config");
 
-    // 字段级报错统一带上配置路径,排障时一眼定位来源文件。
     ConfigAccountStore store;
     try {
         const sol::object accounts_value = root.raw_get<sol::object>("accounts");
@@ -119,4 +113,4 @@ std::optional<AccountRecord> ConfigAccountStore::authenticate(
     return entry->second.record;
 }
 
-}  // namespace realm::game::common
+}

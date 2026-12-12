@@ -11,8 +11,6 @@
 
 namespace realm::game::queue {
 
-/// QueueStateStore 的确定性测试适配器。它在公共存取缝上模拟原子
-/// 发号，不暴露 QueueCore 或生产 etcd 实现细节。
 class TestQueueStateStore final : public QueueStateStore {
 public:
     void set_issue_available(bool value) {
@@ -113,4 +111,4 @@ private:
     bool save_success_{true};
 };
 
-}  // namespace realm::game::queue
+}

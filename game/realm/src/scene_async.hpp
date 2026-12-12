@@ -1,6 +1,4 @@
 #pragma once
-// Scene 编排的实现细节：协程只在同一个编排线程恢复，IO/数据库线程只完成
-// future。
 #include <coroutine>
 #include <exception>
 #include <functional>
@@ -158,4 +156,4 @@ private:
     concurrency::BoundedWorkPool<bool> pool_{4, 256};
     std::uint64_t next_id_{1};
 };
-}  // namespace realm::game::realm::scene_detail
+}

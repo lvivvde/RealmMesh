@@ -33,12 +33,6 @@ env:
   REALMMESH_CI_BUILD_JOBS: 2
 
 jobs:
-  # Two explicit jobs rather than a matrix: only the dependency steps differ
-  # (Homebrew's keg-only OpenSSL here, apt plus the pinned libmsquic package on
-  # Linux), while configure/build/test are identical. This job installs no
-  # libmsquic, so it builds TLS/TCP only and the QUIC paths are covered by the
-  # linux job alone; developer Macs with Homebrew libmsquic build QUIC locally
-  # (ADR-0012).
   macos:
     name: macOS (clang, kqueue backend)
     runs-on: macos-latest
@@ -49,28 +43,15 @@ jobs:
       - name: Check out
         uses: actions/checkout@v5
 
-      # openssl@3 is keg-only on Homebrew. cmake/RealmMeshOpenSSL.cmake would
-      # default to its prefix, but CI names the root explicitly (#121); the CLI
-      # is put first on PATH because the TLS test identity is generated with
-      # `openssl req -addext`.
       - name: Install dependencies
         run: |
           brew install openssl@3 ninja ccache
           echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
 
-      # 跨进程集成用例自带单节点真实 etcd(网关的准入消费存储是线性一致
-      # 存储,attach 路径真实依赖它,见 ADR-0009),所以这一步是全量 ctest 的
-      # 硬前置:二进制缺失时那些用例会明确失败而不是跳过。安装脚本同时验证
-      # 固定版本 + 校验和在 runner 上可用。
       - name: Install etcd
         run: ./scripts/install-etcd.sh
 
-      # Player Data 的权威来源是 MongoDB 副本集(ADR-0011):存储层与跨进程
-      # 集成用例使用真实单节点 rs0:完整 CTest 经夹具共享一个副本集，每例
-      # 独立数据库，单独运行时自启自停。macOS 与开发机一致，用 Homebrew 安装;
-      # 夹具与脚本从 PATH 找 mongod/mongosh,缺失即失败而不是跳过。
-      # 新版 Homebrew 拒绝加载未信任第三方 tap 的公式，须先 brew trust。
       - name: Install MongoDB
         run: |
           brew tap mongodb/brew
@@ -161,9 +142,6 @@ jobs:
         continue-on-error: true
         run: ccache --show-stats --verbose
 
-      # Only successful main pushes/maintenance dispatches publish. PRs restore
-      # and compile normally, but never save a shared snapshot. Weekly immutable
-      # keys limit archive churn; restore cannot cross the compatibility prefix.
       - name: Start cache save timer
         id: ccache-save-time
         if: success() && inputs.ccache_acceptance != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.ccache-restore.outputs.cache-hit != 'true'
@@ -182,15 +160,8 @@ jobs:
         if: always() && steps.ccache-save-time.outcome == 'success'
         run: echo "cache save outcome=${{ steps.ccache-save.outcome }}, seconds=$(( $(date +%s) - ${{ steps.ccache-save-time.outputs.start }} ))"
 
-  # Linux is the production and behaviour baseline (ADR-0002), and the only job
-  # where QUIC runs. It is not merely "also built here": on Linux
-  # third_party/msquic/CMakeLists.txt fails the configure outright when
-  # libmsquic is missing, so a green run proves the QUIC transport was built
-  # and its tests executed rather than silently skipped.
   linux:
     name: Linux (gcc, epoll backend, QUIC)
-    # Pinned to 24.04 on purpose: scripts/install-msquic-dev.sh verifies the
-    # SHA-256 of the official libmsquic 2.6.1 package built for 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -199,20 +170,15 @@ jobs:
       - name: Check out
         uses: actions/checkout@v5
 
-      # libnuma is libmsquic's only runtime dependency beyond OpenSSL; the
-      # project looks it up by soname, so the runtime package is sufficient.
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev libnuma1 ninja-build ccache
           ./scripts/install-msquic-dev.sh
 
-      # 同 macOS:跨进程集成用例要拉起真实 etcd,缺失即失败(不跳过)。
       - name: Install etcd
         run: ./scripts/install-etcd.sh
 
-      # 同 macOS:Player Data 用例要拉起真实 MongoDB 副本集。Linux 装固定
-      # 版本 + 校验和到 .tools/,夹具与脚本在 PATH 之后退回那里查找。
       - name: Install MongoDB
         run: ./scripts/install-mongodb.sh
 
@@ -315,9 +281,6 @@ jobs:
         continue-on-error: true
         run: ccache --show-stats --verbose
 
-      # Only successful main pushes/maintenance dispatches publish. PRs restore
-      # and compile normally, but never save a shared snapshot. Weekly immutable
-      # keys limit archive churn; restore cannot cross the compatibility prefix.
       - name: Start cache save timer
         id: ccache-save-time
         if: success() && inputs.ccache_acceptance != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.ccache-restore.outputs.cache-hit != 'true'

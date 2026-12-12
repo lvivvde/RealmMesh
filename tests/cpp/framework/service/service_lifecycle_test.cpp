@@ -52,5 +52,5 @@ TEST(ServiceLifecycleTest, StoppedStateIsTerminal) {
     EXPECT_EQ(lifecycle.state(), ServiceState::Stopped);
 }
 
-}  // namespace
-}  // namespace realm::service
+}
+}

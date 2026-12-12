@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 
-# 用途：按所选 CMake 预设配置并构建 ALL,随后运行完整 CTest 测试集(完整验证)。
-# 用法:./scripts/build.sh [--preset NAME] [--jobs N]
-# configure / build / test 用同一个预设名，派生的用户预设(CMakeUserPresets.json)
-# 同样适用；构建目录取配置期记录的真实 binaryDir(scripts/build-dir.sh)。
-# 编译并行按资源预算(scripts/lib/build-jobs.sh);完整 CTest 固定 -j 1,不继承
-# CTEST_PARALLEL_LEVEL(#125)。日常编辑循环用 ./scripts/test-fast.sh。
-
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=lib/build-dir.sh
 source "${project_root}/scripts/lib/build-dir.sh"
-# shellcheck source=lib/build-jobs.sh
 source "${project_root}/scripts/lib/build-jobs.sh"
 
 usage() {

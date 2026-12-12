@@ -13,7 +13,7 @@ namespace {
     return left.count() <= 0 ? std::chrono::milliseconds{0} : left;
 }
 
-}  // namespace
+}
 
 PortStatus PortStatus::success() {
     PortStatus status;
@@ -195,8 +195,6 @@ LoginChain::Action LoginChain::poll_until_admitted(TimePoint deadline) {
             poller_.record_success();
             if (!me.value.admission_grant.empty()) {
                 credentials_.admission_grant = me.value.admission_grant;
-                // 窗口只用服务端下发的值:它由该 Grant 自身的 exp 派生,
-                // 客户端不再自带一个可能与签发方漂移的常量。
                 admission_grant_ttl_ = me.value.admission_grant_ttl;
                 admitted_at_ = Clock::now();
                 failure_ = ChainFailure::None;
@@ -304,7 +302,6 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
             failure_ = ChainFailure::TicketRejected;
             failure_detail_ = "Admission Grant 无效,重新验证身份";
             if (restart_after > std::chrono::seconds::zero()) {
-                // 1008:玩家数据暂不可用,按服务端建议退避后再重头登录。
                 failure_detail_ = "玩家数据暂不可用,退避后重新验证身份";
                 wait_for(std::min(restart_after, std::chrono::seconds{5}),
                          deadline);
@@ -394,7 +391,6 @@ LoginResult LoginChain::run(LoginRun request) {
             verified.status.recovery == PortRecovery::Retry &&
             verified.status.retry_after > std::chrono::seconds::zero() &&
             Clock::now() + verified.status.retry_after < deadline) {
-            // 1005 健全服繁忙:按建议退避后重验,其余 verify 失败照旧终止。
             wait_for(std::min(verified.status.retry_after,
                               std::chrono::seconds{5}),
                      deadline);
@@ -468,7 +464,6 @@ LoginResult LoginChain::run(LoginRun request) {
                     std::move(handoff), credentials_.number, eta_, held_until}}};
             }
 
-            // Full 的 Realm 段独立竞速；Gateway 票据到手后即可释放。
             gateway_session.reset();
             std::unique_ptr<RealmSession> realm_session;
             const auto realm = redeem_realm(deadline, realm_session);
@@ -495,4 +490,4 @@ LoginResult LoginChain::run(LoginRun request) {
     }
 }
 
-}  // namespace realm::game::client
+}
