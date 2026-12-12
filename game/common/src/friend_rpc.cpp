@@ -79,6 +79,7 @@ bool resolves_mutation(friend_wire::Status status) {
     case friend_wire::CHARACTER_NOT_FOUND:
     case friend_wire::REQUEST_NOT_FOUND:
     case friend_wire::LIST_FULL:
+    case friend_wire::BLOCKED:
         return true;
     default:
         return false;

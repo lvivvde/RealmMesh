@@ -1,7 +1,7 @@
 return {
     friend = {
         realm_ids = { ["realm-dev-01.realm.service"] = 1 },
-        max_friends = 200, max_requests = 100,
+        max_friends = 200, max_requests = 100, max_blocklist = 200,
         requests_per_round = 64,
         request_lifetime_seconds = 604800,
         idempotency_lifetime_seconds = 86400,
