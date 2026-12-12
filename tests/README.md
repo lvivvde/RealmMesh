@@ -297,7 +297,11 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 按用例展开 `services/` 即可核对各服务实例的结构化日志。登录选角、Chat/Realm 重启旅程各保留
 Chat 和 Realm 两份 HTTP 样本。排序回放与真实慢端用例各保留一份 Chat 样本，双承载故障用例
 按实例区分两个动态端口的样本。每份样本独立核对拒绝计数（含零值）及 Accepted、Rejected、
-Unknown 三种结果。其他旅程仍需数据库和回收属性。运行
+Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_duration_seconds` 直方图，
+次数与该结果计数相同。Realm 的 `realm_chat_operation_seconds` 验证已入队的 `send` 操作，
+本地入队前的拒绝只增加结果计数。两者都核对全部默认桶、累计顺序、`+Inf`、总次数和耗时总和，
+缺项、重复或无效均判失败。`report.md` 和 `metadata.json` 列出各份样本的次数与总耗时。
+其他旅程仍需数据库和回收属性。运行
 `ctest --preset dev -R '^ChatAcceptanceReportTest\.FailClosed$' --output-on-failure`
 可单独检查报告器的判定及失败归档。
 

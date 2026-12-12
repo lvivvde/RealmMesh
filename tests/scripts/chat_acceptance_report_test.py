@@ -97,7 +97,16 @@ class ReportContract(unittest.TestCase):
         ]
         lines.extend(metric + " 0" for metric in sorted(report.METRICS) if metric.startswith(prefix))
         for outcome in ("accepted", "rejected", "unknown"):
-            lines.append(f'{prefix}send_total{{outcome="{outcome}"}} 0')
+            count = int(outcome == "accepted" or (service == "realm" and outcome == "rejected"))
+            lines.append(f'{prefix}send_total{{outcome="{outcome}"}} {count}')
+        if service == "chat":
+            duration, label = "chat_send_duration_seconds", 'outcome="accepted"'
+        else:
+            duration, label = "realm_chat_operation_seconds", 'operation="send"'
+        for bound in ("0.005", "0.01", "0.025", "0.05", "0.075", "0.1", "0.25", "0.5",
+                      "0.75", "1", "2.5", "5", "7.5", "10", "+Inf"):
+            lines.append(f'{duration}_bucket{{{label},le="{bound}"}} {int(float(bound) >= 0.01)}')
+        lines.extend((f"{duration}_count{{{label}}} 1", f"{duration}_sum{{{label}}} 0.01"))
         path = self.case_dir(name) / f"metrics-{suffix}.prom"
         path.write_text("\n".join(lines) + "\n")
 
@@ -170,6 +179,18 @@ class ReportContract(unittest.TestCase):
     def test_complete_evidence_passes(self):
         self.assertEqual(self.run_report(), 0)
         self.assertEqual(self.errors, [])
+
+    def test_report_lists_verified_send_latency_for_each_http_sample(self):
+        self.assertEqual(self.run_report(), 0)
+        metrics = self.metadata["metrics_evidence"]
+        latency = metrics["send_latency"]
+        self.assertEqual(latency.keys(), set(metrics["samples"]))
+        summary = (self.output / "report.md").read_text()
+        for service, key in (("chat", "accepted"), ("realm", "send")):
+            path = self.case_dir(self.login) / f"metrics-{service}.prom"
+            relative = str(path.relative_to(self.output))
+            self.assertEqual(latency[relative][key], {"count": 1, "sum_seconds": 0.01})
+            self.assertIn(f"| {relative} | {key} | 1 | 0.01 |", summary)
 
     def test_duplicate_discovery_fails_even_when_all_results_pass(self):
         expected = sorted(self.names)
@@ -268,6 +289,40 @@ class ReportContract(unittest.TestCase):
         sample.write_text(sample.read_text().replace('realm_chat_send_total{outcome="unknown"} 0\n', ""))
         self.assertEqual(self.run_report(), 1)
         self.assertTrue(any("unknown" in error for error in self.errors))
+
+    def test_each_positive_chat_outcome_needs_its_own_latency(self):
+        sample = self.case_dir(self.service) / "metrics-chat.prom"
+        sample.write_text(sample.read_text().replace(
+            'chat_send_total{outcome="rejected"} 0', 'chat_send_total{outcome="rejected"} 1'
+        ))
+        self.assertEqual(self.run_report(), 1)
+        self.assertTrue(any("chat_send_duration_seconds" in error and "rejected" in error
+                            for error in self.errors))
+
+    def test_send_latency_requires_complete_consistent_histograms(self):
+        for service, metric in (
+            ("chat", "chat_send_duration_seconds"),
+            ("realm", "realm_chat_operation_seconds"),
+        ):
+            sample = self.case_dir(self.login) / f"metrics-{service}.prom"
+            original = sample.read_text()
+            lines = [line for line in original.splitlines() if line.startswith(metric)]
+            for component in ("_count", "_sum", 'le="0.005"', 'le="+Inf"'):
+                line = next(row for row in lines if component in row)
+                for replacement in ("", line + "\n" + line, line.split()[0] + " -1"):
+                    with self.subTest(service=service, component=component, replacement=replacement):
+                        sample.write_text(original.replace(line, replacement))
+                        errors = []
+                        report.metric_evidence(self.output, errors)
+                        self.assertTrue(any(metric in error for error in errors), errors)
+            for needle, value in (('le="+Inf"', "2"), ('le="0.005"', "2"), ("_count", "1.5")):
+                with self.subTest(service=service, needle=needle, value=value):
+                    line = next(row for row in lines if needle in row)
+                    sample.write_text(original.replace(line, line.split()[0] + " " + value))
+                    errors = []
+                    report.metric_evidence(self.output, errors)
+                    self.assertTrue(any(metric in error for error in errors), errors)
+            sample.write_text(original)
 
     def test_other_cases_cannot_fill_in_for_missing_http_samples(self):
         self.write_evidence()
