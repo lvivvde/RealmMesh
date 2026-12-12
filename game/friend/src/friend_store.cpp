@@ -255,12 +255,14 @@ FriendReply transact(
     mongocxx::database& db,
     Session& session,
     const FriendRequest& request,
-    std::int64_t now,
     const FriendConfig& settings) {
     const auto actor = key(request.actor());
     const auto target = key(request.target());
     if (!character_exists(db, session, actor, request.account_id()))
         return friend_result(FORBIDDEN);
+    const auto now = now_ms();
+    if (const auto status = validate(request, now, settings); status != OK)
+        return friend_result(status);
     auto own = load(db, session, actor, now);
     if (listing(request.operation())) {
         const bool pending = request.operation() == LIST_REQUESTS;
@@ -346,7 +348,7 @@ FriendReply FriendStore::handle(
             options.max_commit_time_ms(milliseconds{deadline - now});
             session.start_transaction(options);
             auto db = (*client)[database_];
-            auto reply = transact(db, session, request, now, settings);
+            auto reply = transact(db, session, request, settings);
             if (now_ms() >= deadline) break;
             session.commit_transaction();
             return reply;

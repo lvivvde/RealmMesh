@@ -467,6 +467,48 @@ if (!result.ok) throw new Error(JSON.stringify(result));
         test_support::MongodProcess::TestCommands::Enabled};
 };
 
+TEST_F(FriendFaultJourneyTest, ConsentCannotUseARequestExpiredBeforeSnapshot) {
+    a.reset();
+    rewrite(
+        first.path() / "services/friend.lua",
+        "request_lifetime_seconds = 604800",
+        "request_lifetime_seconds = 2");
+    rewrite(
+        first.path() / "common/player_data.lua",
+        "socket_timeout_ms = 2000",
+        "socket_timeout_ms = 5000");
+    a.emplace(first.path());
+    discover_instances();
+    cluster::EtcdServiceRegistry registry(
+        {.endpoint = etcd.endpoint(), .background_maintenance = false});
+    common::FriendClient sender(registry, caller());
+    auto only_a = caller("realm2");
+    only_a.server_identities.erase("friend-b");
+    common::FriendClient receiver(registry, only_a);
+    const auto apply =
+        sender.call(request(APPLY, 1, 2), steady_clock::now() + 4s);
+    ASSERT_EQ(apply.instance_id, "friend-a");
+    ASSERT_EQ(apply.reply.status(), REQUEST_PENDING);
+    const auto inbox =
+        receiver.call(request(LIST_REQUESTS, 2), steady_clock::now() + 4s);
+    ASSERT_EQ(inbox.reply.status(), OK);
+    ASSERT_EQ(inbox.reply.entries_size(), 1);
+    const auto expires = inbox.reply.entries(0).expires_at_ms();
+
+    block_next_read();
+    const auto accept = request(ACCEPT, 2, 1);
+    ASSERT_LT(accept.issued_at_ms(), expires);
+    const auto outcome = receiver.call(accept, steady_clock::now() + 5s);
+    EXPECT_GE(system_clock::now().time_since_epoch(), milliseconds{expires});
+    ASSERT_EQ(outcome.reply.status(), REQUEST_NOT_FOUND);
+    EXPECT_FALSE(outcome.outcome_unknown);
+    const auto list =
+        sender.call(request(LIST_FRIENDS, 1), steady_clock::now() + 4s);
+    ASSERT_EQ(list.instance_id, "friend-b");
+    ASSERT_EQ(list.reply.status(), OK);
+    EXPECT_TRUE(list.reply.entries().empty());
+}
+
 TEST_F(FriendFaultJourneyTest, UnknownCommitCanBeResolvedOnAnotherInstance) {
     cluster::EtcdServiceRegistry registry(
         {.endpoint = etcd.endpoint(), .background_maintenance = false});
