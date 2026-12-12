@@ -156,7 +156,7 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 
 构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。
 每例用独立的 etcd 和隔离的 MongoDB 副本集数据库，10 个账号通过 TLS/TCP 登录。
-先启动 Login Verify、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
+先启动 Login Verifier、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
 零放行。随后启动 Gateway，分别把 Queue 的单批上限、Gateway 拉取额度和 Realm
 连接上限在临时配置中设为 3、4 和 5，其他两项保持开发默认值。
 
@@ -259,7 +259,7 @@ TLS参考客户端边界注入第257条通知，确认256条/256KiB缓存溢出�
 Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有Scene/训练事实。
 Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
 `./scripts/test-fast.sh --target service_registry_test --test-regex RegistrationWaitTest`
-检查查询失败后恢复、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
+检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
 查询失败与目标仍在注册表中两种情况。
 
 Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
@@ -294,7 +294,9 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 
 `RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline` 在独占副本集阻塞真实
 数据库命令，断言 500ms 建角预算加 250ms 调度余量内返回 3010，并用本例 Realm 的直接
-子进程列表确认没有存活/僵尸工作进程。缩短本例后端事务寿命后验证同名重试恢复；不把
+子进程列表确认回包后没有存活或僵尸工作进程。用例在故障清理前检查进程，分别记录
+从服务端受理到本地回收和出站调用的 `deadline_released_us`、`deadline_outbox_us`，
+以及从客户端发起到收到回复的 `deadline_elapsed_us`。缩短本例后端事务寿命后验证同名重试恢复；不把
 本地回收误当作远端回滚，也不改变生产事务寿命。原提交确认失败用例继续验证按名找回。
 `RealmWorkerTest` 黑盒执行真正的 worker CLI，验证过长帧、版本错误、截断帧拒绝，以及
 waitForFailPoint 确认数据库调用阻塞后关闭父通道，进程仍能及时退出并被回收。

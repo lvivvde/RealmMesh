@@ -2,7 +2,7 @@
 
 日期：2026-11-16。基线：`71bc32f19222fe3d0d3efe4eff5c9e7e9e36edb6`。
 平台：macOS ARM64，本机构建启用 QUIC；本探针的 Realm 链路使用 TLS/TCP。
-本记录只证明当前实现与拟定总截止之间的缺口，不是生产修复或完整验收。
+本记录保存当时基线的失败证据。后续的建角实现见 [ADR-0019](../adr/0019-isolated-character-creation.md)。
 
 ## 可重复的失败
 
@@ -33,18 +33,24 @@
 
 ## 复现
 
-在从上述基线创建的隔离工作树中执行，MongoDB/etcd 前提沿用 `tests/README.md`：
+在当前检出目录导出探针和基线快照。MongoDB 与 etcd 的前提见 [测试说明](../../tests/README.md)。
+脚本中的 `ctest` 预期失败，检查 `elapsed < 750ms` 的断言后再撤回探针。下列操作只修改临时快照。
 
 ```sh
-git apply --unidiff-zero docs/research/player-data-request-deadline-186.patch
-cmake --build --preset dev --target realm_journey_test -j 6
+probe_dir="$(mktemp -d)"
+cp docs/research/player-data-request-deadline-186.patch "$probe_dir/probe.patch"
+git archive 71bc32f19222fe3d0d3efe4eff5c9e7e9e36edb6 | tar -x -C "$probe_dir"
+cd "$probe_dir"
+git apply --unidiff-zero --check probe.patch
+git apply --unidiff-zero probe.patch
+cmake --preset dev
+cmake --build --preset dev --target realm_journey_test --parallel 2
 ctest --preset dev -R '^RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline$' --output-on-failure
-# 预期失败：elapsed < 750ms。完成后撤回仅本探针的修改并重新构建。
-git apply --unidiff-zero -R docs/research/player-data-request-deadline-186.patch
-cmake --build --preset dev --target realm_journey_test -j 6
+git apply --unidiff-zero -R probe.patch
+cmake --build --preset dev --target realm_journey_test --parallel 2
 ```
 
-这不是未来正式资源释放测试：单个后续成功不能证明全部工作者和池客户端回收。
+单个后续成功不能证明全部工作者和池客户端回收。
 正式实现须补齐 [设计验收矩阵](../specs/player-data-request-deadline.md#验收矩阵)。
 
 ## 代码与依赖证据
@@ -70,7 +76,10 @@ cmake --build --preset dev --target realm_journey_test -j 6
 实现完整截止前先满足设计中的驱动能力门槛；若需进程隔离或维护驱动扩展，应先单独形成
 可审查的架构决定和生命周期原型。#186 保持打开。
 
-原始日志位于本地 `build/validation-186/`；以下 SHA-256 用于核对，不代表日志已远端归档：
+[失败断言及两端驱动结果](assets/player-data-deadline-186.json)随仓库保存，文件 SHA-256 为 `8a8b46e2cb9dc0efd7abb8b168acee4791d0e4fc631943079778ad6568293c0a`。
+
+原始日志位于实验目录 `build/validation-186/`，其中包含机器路径和运行时信息，保留在本地。
+下面列出六个原始文件的 SHA-256。
 
 - `deadline-probe-red.log`：`e9a24fcc2c31e05cc510b4b02cf38007c8390a7138f100d00e26eec28c08ceb3`。
 - `deadline-probe-red-repeat.log`：`a7ba6fd09f0236cef2767ab0c9402c0048b1951cabceca6d6d6f0b1bdfd03028`。
