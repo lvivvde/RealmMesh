@@ -45,7 +45,7 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 ## Friend Service
 
-`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列和好友名单。Realm 可通过 `game/common` 的 `FriendClient` 调用好友服务。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列、好友名单和好友黑名单。Realm 可通过 `game/common` 的 `FriendClient` 调用好友服务。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
 
 `FriendClient` 通过 Service Resolver 订阅 `friend`。etcd 的每个订阅同时只进行一次刷新，从发起查询到交付完这一批事件为止。初始快照也遵守这一顺序，避免注销事件先于加入事件送达，或迟到的查询把已移除的实例加回缓存。查询与回调都在注册表锁外执行。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。
 
@@ -53,7 +53,13 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 调用在调用方的工作线程同步执行。每个客户端默认最多接受 16 个在途调用，`max_in_flight` 范围为 1 至 64，满额直接返回 `Busy`。客户端没有待执行队列或独立线程，每个在途调用同时最多持有一条连接。最多顺序尝试三个不同实例，每次将剩余时间按剩余尝试数均分，整体上限为 5 秒。`stop()` 关闭入口，中断拨号与读写等待，等在途调用退出后取消订阅。已发送的操作可能仍会提交，调用方按[未知结果处理约定](protocol.md#好友服务内部-rpc)确认。
 
-MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友和收到的申请。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。其他服务通过 RPC 修改好友数据。
+MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友、收到的申请和该角色的好友黑名单。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。其他服务通过 RPC 修改好友数据。
+
+首次拉黑时，服务先检查持有者的黑名单名额，再将目标加入名单，解除双方好友关系并清理两个方向的申请。任意一方仍在屏蔽对方时，双方申请、交叉申请和显式同意都返回 `BLOCKED`。并发修改按事务提交顺序生效。每份黑名单独立，解除一侧的拉黑不影响另一侧，也不会恢复旧关系。重放已提交的修改只返回原结果。
+
+未使用过黑名单的角色沿用 `friend_lists.friends` 数组。首次拉黑成功时，持有者的 `friends` 原子升级为含 `members` 和 `blocklist` 两个数组的文档。`requests` 保持原位置。旧实例要求 `friends` 为数组，遇到新格式会返回 `UNAVAILABLE`，避免在未知屏蔽关系的情况下建交。解除最后一项后仍使用新格式。
+
+启用拉黑前须升级调用端并排空旧实例。已有新格式文档时，只能直接回滚到仍支持该格式和 `BLOCKED` 的版本。退回更早版本须先停写，确认所有黑名单已清空、相关修改已过重放窗口，并将新格式的 `members` 迁回旧数组。服务不会自动降级或丢弃屏蔽记录。
 
 好友服务只读 `characters`。核验操作者时以账号、Realm 和角色编号共同匹配，核验目标时只按 Realm 和角色编号匹配，两种查询都只取回角色编号。展示好友申请队列或名单时，在同一快照中批量读取角色编号、Realm 和当前名字。
 
@@ -61,7 +67,7 @@ MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份�
 
 好友申请沿用首次申请的有效期。采用默认七天的记录沿用原格式，使用较短有效期时在 `requests` 元素保存 `lifetime_ms`。所有实例升级后才能缩短有效期。要退回不识别该字段的版本，须先清理已过期的短期申请，并处理仍有效的短期申请，防止旧实例按七天解释它们。各实例应统一签发时间容差，避免切换后重试得到不同判定。
 
-每实例以四个工作线程执行数据库事务，合计最多 64 个在途操作。每轮先核对调用身份，超过本轮提交额度的请求返回 BUSY。`/metrics` 中 `friend_requests_total` 统计成功解码的请求，`friend_ingress_rejected_total` 统计坏帧或回复无法入队导致的连接拒绝。黑名单是规格中的后续阶段。[好友服务设计](specs/2026-11-07-friend-service.md)
+每实例以四个工作线程执行数据库事务，合计最多 64 个在途操作。每轮先核对调用身份，超过本轮提交额度的请求返回 BUSY。`/metrics` 中 `friend_requests_total` 统计成功解码的请求，`friend_ingress_rejected_total` 统计坏帧或回复无法入队导致的连接拒绝。[好友服务设计](specs/2026-11-07-friend-service.md)
 
 ## Scene 逐步业务拓扑（S1–S5）
 
@@ -488,7 +494,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 | `login_verify` | `game/login_verify` 的 `make_login_verify_module` | 已接线,HTTPS 服务边(端口见服务配置) |
 | `queue` | `game/queue` 的 `make_queue_module` | 已接线,HTTPS 服务边,排队调度(端口见服务配置) |
 | `scene` | `game/scene` 的 `make_scene_module` | 已接线,独立 mTLS 内部服务,静态或动态分片 |
-| `friend` | `game/friend` 的 `make_friend_module` | 独立 mTLS 服务，管理好友申请与好友名单 |
+| `friend` | `game/friend` 的 `make_friend_module` | 独立 mTLS 服务，管理好友申请队列、好友名单和好友黑名单 |
 | `chat` | `game/chat` 的 `make_chat_module` | 独立mTLS服务/频道排序者；Realm异步接线、双承载与C5故障矩阵已实现 |
 
 旧 Login 链路(身份 `login`、端口 7000,以及登录票据与网关重入消息)已整体退役,
