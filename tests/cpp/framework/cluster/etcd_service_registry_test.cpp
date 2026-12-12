@@ -285,6 +285,47 @@ TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     EXPECT_TRUE(http->complete());
 }
 
+TEST(EtcdServiceRegistryTest, InvalidPortsCannotBecomeCandidatesThroughNumericConversion) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    Json entries = Json::array();
+    const auto add = [&](std::string id, Json port) {
+        const Json value{
+            {"type", "friend"}, {"instance_id", id}, {"node_id", "node-01"},
+            {"zone", "development"},
+            {"endpoints", Json::array({{
+                {"name", "friend_rpc"}, {"protocol", "tls_tcp"},
+                {"address", "127.0.0.1"}, {"port", port}}})}};
+        entries.push_back({
+            {"key", base64("/realmmesh/services/friend/" + id)},
+            {"value", base64(value.dump())}});
+    };
+    const auto snapshot = [&] {
+        return Json{{"header", {{"revision", "1"}}},
+                    {"count", std::to_string(entries.size())}, {"kvs", entries}}.dump();
+    };
+    for (const auto& port : Json::array({-58136, 72936, 7400.5, 7400.0, 0, 65536, "7400", true, nullptr}))
+        add("friend-" + std::to_string(entries.size()), port);
+    const auto invalid = snapshot();
+    add("friend-low", 1);
+    add("friend-high", 65535);
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", snapshot(), {}},
+        {"/v3/kv/range", invalid, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    ServiceResolver resolver(registry, "friend", network::TransportProtocol::TlsTcp);
+    const auto mixed = resolver.endpoints();
+    ASSERT_TRUE(mixed);
+    EXPECT_EQ(mixed->size(), 2U);
+    EXPECT_EQ(mixed->at("friend-low").port, 1);
+    EXPECT_EQ(mixed->at("friend-high").port, 65535);
+    registry.poll_once();
+    const auto empty = resolver.endpoints();
+    ASSERT_TRUE(empty);
+    EXPECT_TRUE(empty->empty());
+    EXPECT_TRUE(http->complete());
+}
+
 TEST(EtcdServiceRegistryTest, FailedReadDoesNotHideTheNextEmptySnapshot) {
     using Step = ScriptedEtcdHttpClient::Step;
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{

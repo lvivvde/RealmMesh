@@ -8,6 +8,7 @@
 #include <charconv>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -188,11 +189,15 @@ std::optional<ServiceInstance> decode_instance(const Json& value) {
             const auto protocol = parse_protocol(
                 endpoint_value.at("protocol").get<std::string>());
             if (!protocol.has_value()) return std::nullopt;
+            const auto& port = endpoint_value.at("port");
+            if (!port.is_number_unsigned()) continue;
+            const auto number = port.get<std::uint64_t>();
+            if (!number || number > std::numeric_limits<std::uint16_t>::max()) continue;
             instance.endpoints.push_back({
                 .name = endpoint_value.at("name").get<std::string>(),
                 .protocol = *protocol,
                 .address = endpoint_value.at("address").get<std::string>(),
-                .port = endpoint_value.at("port").get<std::uint16_t>(),
+                .port = static_cast<std::uint16_t>(number),
             });
         }
         if (instance.instance_id.empty() || instance.node_id.empty() ||
