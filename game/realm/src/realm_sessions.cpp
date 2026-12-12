@@ -297,6 +297,14 @@ bool RealmSessions::handle(
     return true;
 }
 
+std::optional<edge::EdgeConnectionId> RealmSessions::replacement_session(
+    const PendingData& data) const {
+    if (data.selected_character_id == 0) return std::nullopt;
+    const auto current = online_.find(data.account_id);
+    if (current == online_.end()) return std::nullopt;
+    return current->second;
+}
+
 void RealmSessions::expire_data_requests() {
     using Clock = std::chrono::steady_clock;
     if (next_data_deadline_ == Clock::time_point::max()) return;
@@ -331,9 +339,8 @@ void RealmSessions::expire_data_requests() {
             found->second.pending_data.reset();
             reject(data.session, data.request);
             ready.push_back(data.session);
-        } else if (data.selected_character_id != 0) {
-            const auto current = online_.find(data.account_id);
-            if (current != online_.end()) ready.push_back(current->second);
+        } else if (const auto current = replacement_session(data)) {
+            ready.push_back(*current);
         }
         it = pending_.erase(it);
     }
@@ -355,9 +362,8 @@ void RealmSessions::complete(std::size_t max_completions) {
 
         const auto found = sessions_.find(data.session);
         if (found == sessions_.end() || found->second.pending_data != completion.id) {
-            if (data.selected_character_id != 0) {
-                const auto current = online_.find(data.account_id);
-                if (current != online_.end()) process_next(current->second, sessions_.at(current->second));
+            if (const auto current = replacement_session(data)) {
+                process_next(*current, sessions_.at(*current));
             }
             continue;
         }

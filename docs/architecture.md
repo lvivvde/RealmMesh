@@ -340,7 +340,9 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 启动时的 schema 初始化、Lua 首次导入、登录链与 Scene 跨服务流程沿用各自预算。
 
 Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-isolated-character-creation.md)。
-进程管理与命令编解码在 `game/common` 中实现。宿主分派专用启动模式，Realm Session 负责业务阶段和请求顺序。
+宿主分派专用启动模式，Realm Session 负责业务阶段和请求顺序。
+在 `game/common` 内，CMake 为 Linux 和 macOS 分别选择进程后端，封装可执行文件定位、通信端点创建、写入信号处理和描述符继承。
+共用的 POSIX 层处理帧传输、父端监视和进程回收。角色命令在同一处分派并校验参数，校验通过后才连接数据库并执行命令。
 已进入游戏的会话再次建角时立即收到 `3003`。对尚在等待选角结果的会话，后续请求仍按顺序检查阶段。
 角色列表、建角、选角、训练、送信、换装与补给兑换从 Realm Session 受理时开始计时。
 `realm.data_request_timeout_ms` 默认 6000，`realm.data_cleanup_reserve_ms` 默认 1000。

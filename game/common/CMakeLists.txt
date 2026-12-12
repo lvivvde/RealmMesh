@@ -1,5 +1,6 @@
 add_library(realm_game_common
     src/isolated_character_data.cpp
+    src/character_worker_ipc_posix.cpp
     src/account_store.cpp
     src/chat_protocol.cpp
     src/friend_rpc.cpp
@@ -20,6 +21,14 @@ add_library(realm_game_common
     src/realm_protocol.cpp
     src/session_ticket.cpp
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(realm_game_common PRIVATE src/character_worker_linux.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(realm_game_common PRIVATE src/character_worker_darwin.cpp)
+else()
+    message(FATAL_ERROR "Character worker requires Linux or macOS (ADR-0002)")
+endif()
 
 add_library(RealmMesh::GameCommon ALIAS realm_game_common)
 

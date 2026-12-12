@@ -24,6 +24,16 @@ namespace {
     return static_cast<std::size_t>(value.as<lua_Integer>());
 }
 
+[[nodiscard]] std::optional<lua_Integer> strict_integer(const sol::object& value) {
+    auto* lua = value.lua_state();
+    value.push();
+    const bool integer = lua_isinteger(lua, -1);
+    const auto number = lua_tointeger(lua, -1);
+    lua_pop(lua, 1);
+    if (!integer) return std::nullopt;
+    return number;
+}
+
 [[nodiscard]] std::chrono::milliseconds data_budget(
     const sol::table& table, const char* field, const char* legacy,
     std::chrono::milliseconds fallback) {
@@ -35,14 +45,10 @@ namespace {
         value = old;
     }
     if (value == sol::lua_nil) return fallback;
-    auto* lua = value.lua_state();
-    value.push();
-    const bool integer = lua_isinteger(lua, -1);
-    const auto amount = lua_tointeger(lua, -1);
-    lua_pop(lua, 1);
-    if (!integer || amount < 1 || amount > 60000)
+    const auto amount = strict_integer(value);
+    if (!amount || *amount < 1 || *amount > 60000)
         throw std::invalid_argument(std::string("realm.") + field + " must be in 1..60000");
-    return std::chrono::milliseconds{amount};
+    return std::chrono::milliseconds{*amount};
 }
 
 [[nodiscard]] std::optional<sol::table> npc_options(
@@ -69,16 +75,10 @@ namespace {
     if (!value.is<sol::table>()) throw std::invalid_argument(path + " must be a table");
     const auto fields = value.as<sol::table>();
     const auto integer = [&](const char* field, lua_Integer low, lua_Integer high) {
-        const auto item = fields.raw_get<sol::object>(field);
-        // Lua 的数值字符串与小数在转换为 lua_Integer 时可能被隐式转换。
-        auto* lua = item.lua_state();
-        item.push();
-        const bool is_integer = lua_isinteger(lua, -1);
-        const auto number = lua_tointeger(lua, -1);
-        lua_pop(lua, 1);
-        if (!is_integer || number < low || number > high)
+        const auto number = strict_integer(fields.raw_get<sol::object>(field));
+        if (!number || *number < low || *number > high)
             throw std::invalid_argument(path + "." + field + " must be an integer in range");
-        return number;
+        return *number;
     };
     return {
         static_cast<std::uint64_t>(integer("shard_id", 1, common::scene_counter_max)),
