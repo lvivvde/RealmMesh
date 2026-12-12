@@ -74,7 +74,7 @@ flowchart LR
 | 传输基座：QUIC + TLS 1.3、客户端竞速与降级分类 | 已实现 |
 | 凭据编解码：极小 JSON（#37）、EdDSA JWT 与 JWKS（#38） | 已实现 |
 | HTTPS 服务边：有界 HTTP/1.1 解析与 TLS 传输（#39） | 已实现 |
-| 集群：etcd v3 注册/发现、实例额度上报（`conn_free`/`fetch_free`） | 已实现 |
+| 集群：etcd v3 注册/发现、实例额度上报（`conn_free`/`fetch_free`） | 已实现。每个订阅按序交付初始快照和后续变化，刷新失败时保留上一次完整快照。 |
 | AccountStore 抽象（#40）；MongoDB 为权威来源，配置账号表仅用于空库首次导入 | 已实现 |
 | 登录健全服 `login_verify`（#41） | 已实现 |
 | 排队调度服 `queue`（#42） | 已实现 |
