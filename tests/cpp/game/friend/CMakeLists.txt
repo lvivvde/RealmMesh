@@ -8,4 +8,4 @@ realm_add_gtest(friend_journey_test SOURCES friend_journey_test.cpp
         REALMMESH_TEST_TLS_CERTIFICATE="${REALMMESH_TEST_TLS_CERTIFICATE}"
     DEPENDS realm_mesh realmmesh_test_service_identities realmmesh_test_tls_identity
     LABELS integration
-    DISCOVER_PROPERTIES TIMEOUT 60)
+    DISCOVER_PROPERTIES TIMEOUT 120)

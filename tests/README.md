@@ -317,6 +317,8 @@ Unknown 三种结果。其他旅程仍需数据库和回收属性。运行
 
 运行 `ctest --preset dev -j1 -R 'FriendJourneyTest[.].*(Blocklist|ConcurrentBlock)|ConfigsLoadSmokeTest[.]Friend' --output-on-failure` 验证好友黑名单。双实例用例覆盖跨 Realm 拉黑、互相拉黑、私有查询、解除后原编号重试和丢回复后的 `BLOCKED` 确认。默认容量用例通过 RPC 拉黑 200 个离线角色，再分别尝试拉黑好友、申请者和申请接收者，核对满额不改变任何已有关系。并发用例验证两个实例竞争最后一个名额，以及拉黑与申请、交叉申请、同意和删除冲突后的两侧名单。隔离库中的并列时间、改名及损坏字段用于验证稳定排序和故障恢复。
 
+运行 `ctest --preset dev -j1 -R 'MaximumCompleteLists|LowerCapacity|FriendProtocolTest|ConfigsLoadSmokeTest[.]Friend'` 验证三类容量。两个好友实例都使用临时配置，复用隔离副本集和真实 etcd。最大名单用例在两个平台都保留 256 项，宿主以 `--tick-rate 100` 运行，好友旅程每例截止 120 秒。257 个离线角色的名字各由 16 个四字节码点组成，互不相同。它们使用最大 Realm 编号和靠近 `UINT64_MAX` 的角色编号。调用端逐个发起申请、同意、拉黑，检查三份完整名单、顺序和第 257 项的拒绝。协议测试另用最大关联号和时间值核对实际编码大小。缩容用例同时填满三类名单，停止两个实例后把上限从 2 调至 1 再重启，逐项核对原名单、满额拒绝、释放名额和恢复写入。
+
 `DefaultQueueRetainsOneHundredOfflineApplicants` 让 101 名离线角色通过调用端向同一角色申请。写入实例用默认容量接收前 100 条并拒绝第 101 条，另一台配置较小容量的实例仍能完整读回前 100 条。名额竞争用例在旧申请过期后重放成功和满额两种结果，再以新编号申请。资料故障用例检查缺失、空名字和含空字符的名字，恢复后再次查询须返回完整队列。
 
 运行 `ctest --preset dev -R StalledHandshakeLeavesTimeForAnotherInstance --output-on-failure` 可单独复查握手超时。用例暂停已注册的好友进程 A，保留 TCP 监听。只允许 A 时，握手超时且修改尚未发出。允许 A 和 B 时，同一请求能在总截止时间内经 B 完成，恢复 A 后能读回申请。
