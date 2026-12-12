@@ -1,4 +1,5 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
+#include "realmmesh/game/common/isolated_character_creator.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
@@ -813,6 +814,34 @@ return {
         error_code(reply(second, 4)), common::edge_error_realm_data_unavailable);
     EXPECT_TRUE(realm.contains(second));
     EXPECT_EQ(store_.stored(id)->exp, 10U);
+}
+
+TEST_F(RealmSessionsTest, ExpiredCreatesLeaveBothQueuesWithoutStartingDatabaseWork) {
+    RealmConfig config;
+    config.data_workers = 1;
+    config.create_timeout = 40ms;
+    config.create_cleanup_reserve = 10ms;
+    common::IsolatedCharacterCreator creator({}, 10ms);
+    sessions_.emplace(
+        store_, rule_, outbox_, config, nullptr, nullptr, nullptr, &creator);
+    auto& realm = *sessions_;
+    realm.enter(first, account);
+    realm.enter(second, 43);
+    store_.close_gate();
+    request(first, common::ListCharacters{}, 1);
+    common::CreateCharacter create;
+    create.set_name("Expired");
+    request(first, create, 2);
+    request(second, create, 3);
+    const auto first_reply = reply(first);
+    const auto second_reply = reply(second);
+    store_.open_gate();
+    EXPECT_EQ(error_code(first_reply), common::edge_error_realm_data_unavailable);
+    EXPECT_EQ(common::edge_request_id(first_reply), 2U);
+    EXPECT_EQ(error_code(second_reply), common::edge_error_realm_data_unavailable);
+    EXPECT_EQ(common::edge_request_id(second_reply), 3U);
+    EXPECT_TRUE(common::decode_character_list(reply(first, 2)));
+    sessions_.reset();
 }
 
 TEST_F(RealmSessionsTest, NonRealmOrServerMessagesAreNotHandled) {

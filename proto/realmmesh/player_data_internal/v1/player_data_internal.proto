@@ -1,0 +1,28 @@
+syntax = "proto3";
+package realmmesh.protocol.player_data_internal.v1;
+option optimize_for = LITE_RUNTIME;
+
+message CreateRequest {
+  uint32 version = 1;
+  string uri = 2;
+  string database = 3;
+  uint32 server_selection_ms = 4;
+  uint32 socket_ms = 5;
+  uint32 write_concern_ms = 6;
+  uint32 transaction_ms = 7;
+  uint32 pool_wait_ms = 8;
+  uint64 account_id = 9;
+  uint32 realm_id = 10;
+  string name = 11;
+  uint32 max_characters = 12;
+  uint32 lifetime_ms = 13;
+}
+message CreateReply {
+  uint32 version = 1;
+  bool ok = 2;
+  uint32 outcome = 3;
+  uint64 character_id = 4;
+  string name = 5;
+  uint64 exp = 6;
+  uint64 last_training_seq = 7;
+}

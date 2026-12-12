@@ -131,7 +131,7 @@ _Avoid_: capacity(容量是规格层面的总量概念)、load(负载是原始�
 _Avoid_: player(玩家是操作客户端的人)、user
 
 **Character**:
-角色：归属于一个账号与一个 Realm 的游戏身份,归属一经创建不可转移,名字在同一 Realm 内唯一;游戏动作的结果持久在角色上。
+角色：归属于一个账号与一个 Realm 的游戏身份,归属一经创建不可转移,名字在同一 Realm 内唯一;游戏动作的结果持久在角色上。创建确认丢失不表示角色不存在，应按原名字查询确认。
 _Avoid_: player、avatar、role
 
 **Realm Session**:

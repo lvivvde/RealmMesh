@@ -1,7 +1,10 @@
 #include "journey_fixture.hpp"
 #include "realmmesh/network/tcp/tcp_listener.hpp"
 
+#include <array>
 #include <cerrno>
+#include <cstdio>
+#include <sstream>
 #include <system_error>
 
 namespace realm::game::realm {
@@ -46,6 +49,20 @@ TEST_F(
     EXPECT_TRUE(session->heartbeat(soon()));
 }
 
+std::size_t child_processes(pid_t parent) {
+    auto* output = ::popen("/bin/ps -axo pid=,ppid=", "r");
+    if (!output) throw std::runtime_error("cannot inspect child processes");
+    std::array<char, 256> line{};
+    std::size_t count = 0;
+    while (::fgets(line.data(), static_cast<int>(line.size()), output)) {
+        std::istringstream fields(line.data());
+        int pid = 0, ppid = 0;
+        if (fields >> pid >> ppid && ppid == parent) ++count;
+    }
+    if (::pclose(output) != 0) throw std::runtime_error("child process inspection failed");
+    return count;
+}
+
 class RealmTransactionFailureTest : public RealmJourneyTest {
 protected:
     const test_support::MongodProcess& player_data() const override {
@@ -54,6 +71,9 @@ protected:
     void prepare_services(const std::string&) override {
         const auto config = realm_root_.path() / "common" / "player_data.lua";
         rewrite(config, "transaction_timeout_ms = 5000", "transaction_timeout_ms = 250");
+        const auto realm = realm_root_.path() / "services" / "realm.lua";
+        rewrite(realm, "create_timeout_ms = 6000", "create_timeout_ms = 500");
+        rewrite(realm, "create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = 100");
     }
     test_support::MongodProcess fault_mongo_{
         test_support::MongodProcess::TestCommands::Enabled};
@@ -86,6 +106,49 @@ if (!r.ok) throw new Error(JSON.stringify(r));
     EXPECT_TRUE(session->select_character(
         roster.value.characters.front().character_id, soon()).ok());
     EXPECT_TRUE(session->heartbeat(soon()));
+}
+
+TEST_F(RealmTransactionFailureTest, InFlightOperationHonorsRequestDeadline) {
+    auto session = login();
+    ASSERT_NE(session, nullptr);
+    static_cast<void>(fault_mongo_.eval("admin", R"js(
+const r = db.runCommand({setParameter: 1, transactionLifetimeLimitSeconds: 1});
+if (!r.ok) throw new Error(JSON.stringify(r));
+)js"));
+    static_cast<void>(fault_mongo_.eval("admin", R"js(
+const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'alwaysOn', data: {
+  failCommands: ['findAndModify'], blockConnection: true, blockTimeMS: 1500
+}});
+if (!r.ok) throw new Error(JSON.stringify(r));
+)js"));
+    const auto started = client::Clock::now();
+    const auto reply = session->create_character("DeadlineHero", started + 3s);
+    const auto elapsed = client::Clock::now() - started;
+    static_cast<void>(fault_mongo_.eval("admin", R"js(
+const entered = db.runCommand({waitForFailPoint: 'failCommand', timesEntered: 1, maxTimeMS: 1000});
+const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
+if (!entered.ok) throw new Error(JSON.stringify(entered));
+if (!r.ok) throw new Error(JSON.stringify(r));
+)js"));
+    expect_rejected(reply, common::edge_error_realm_data_unavailable, "in-flight deadline");
+    EXPECT_LT(elapsed, 750ms);
+    EXPECT_EQ(child_processes(realm_->pid()), 0U);
+    const auto roster = session->list_characters(soon());
+    ASSERT_TRUE(roster.ok());
+    EXPECT_TRUE(roster.value.characters.empty());
+    const auto recovered = retry_unavailable([&](auto deadline) {
+        return session->create_character("DeadlineHero", deadline);
+    });
+    ASSERT_TRUE(recovered.ok()) << "status=" << static_cast<int>(recovered.status)
+        << " code=" << recovered.error_code;
+    const auto final_roster = session->list_characters(soon());
+    ASSERT_TRUE(final_roster.ok());
+    ASSERT_EQ(final_roster.value.characters.size(), 1U);
+    EXPECT_EQ(final_roster.value.characters.front().name, "DeadlineHero");
+    EXPECT_EQ(final_roster.value.characters.front().character_id, recovered.value.character_id);
+    RecordProperty("deadline_elapsed_us",
+        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+    EXPECT_EQ(child_processes(realm_->pid()), 0U);
 }
 
 TEST_F(RealmJourneyTest, CharacterLifecycleSurvivesReloginAndRealmRestart) {

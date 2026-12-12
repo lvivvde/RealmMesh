@@ -1,4 +1,5 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
+#include "realmmesh/game/common/isolated_character_creator.hpp"
 
 #include "realmmesh/edge/edge_runtime.hpp"
 #include "realmmesh/game/common/chat_protocol.hpp"
@@ -52,8 +53,10 @@ RealmSessions::RealmSessions(
     const RealmConfig& config,
     observability::Logger* logger,
     RealmScenes* scenes,
-    RealmChat* chat)
-    : scenes_(scenes),
+    RealmChat* chat,
+    common::IsolatedCharacterCreator* creator)
+    : creator_(creator),
+      scenes_(scenes),
       chat_(chat),
       store_(store),
       rule_(rule),
@@ -247,12 +250,58 @@ bool RealmSessions::handle(
             static_cast<std::uint32_t>(config_.retry_after.count()));
         return true;
     }
+    if (creator_ && std::holds_alternative<CreateRequest>(request->body)) {
+        request->deadline =
+            std::chrono::steady_clock::now() + config_.create_timeout;
+        next_create_deadline_ = std::min(next_create_deadline_, request->deadline);
+    }
     session.waiting.push_back(std::move(*request));
     process_next(id, session);
     return true;
 }
 
+void RealmSessions::expire_creates() {
+    using Clock = std::chrono::steady_clock;
+    if (next_create_deadline_ == Clock::time_point::max()) return;
+    const auto now = Clock::now();
+    if (now < next_create_deadline_) return;
+    next_create_deadline_ = Clock::time_point::max();
+    const auto expired = [&](const Request& request) {
+        if (request.deadline <= now) return true;
+        next_create_deadline_ = std::min(next_create_deadline_, request.deadline);
+        return false;
+    };
+    const auto reject = [&](edge::EdgeConnectionId id, const Request& request) {
+        send_error(id, request.request_id, common::edge_error_realm_data_unavailable,
+                   "character creation deadline exceeded");
+    };
+    for (auto& [id, session] : sessions_) {
+        std::erase_if(session.waiting, [&](const Request& request) {
+            if (!expired(request)) return false;
+            reject(id, request);
+            return true;
+        });
+    }
+    std::vector<edge::EdgeConnectionId> ready;
+    for (auto it = pending_.begin(); it != pending_.end();) {
+        const auto& data = it->second;
+        if (!expired(data.request) || !pool_.try_cancel_queued(it->first)) {
+            ++it;
+            continue;
+        }
+        const auto found = sessions_.find(data.session);
+        if (found != sessions_.end() && found->second.account_id == data.account_id) {
+            found->second.busy = false;
+            reject(data.session, data.request);
+            ready.push_back(data.session);
+        }
+        it = pending_.erase(it);
+    }
+    for (const auto id : ready) process_next(id, sessions_.at(id));
+}
+
 void RealmSessions::complete(std::size_t max_completions) {
+    expire_creates();
     if (scenes_ != nullptr) {
         for (const auto member : scenes_->complete(max_completions))
             publish_party_member(member);
@@ -361,7 +410,14 @@ bool RealmSessions::process(
                     return false;
                 }
                 return submit(
-                    id, session, request, [&store, account_id, name = create.name] {
+                    id, session, request,
+                    [creator = creator_, &store, account_id,
+                     name = create.name, deadline = request.deadline] {
+                        if (creator)
+                            return DataResult{
+                                .ok = true,
+                                .value = creator->create(account_id, realm_id, name,
+                                    max_characters_per_account, deadline)};
                         return DataResult{
                             .ok = true,
                             .value = store.create_character(
