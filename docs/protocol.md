@@ -513,11 +513,11 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 
 | operation | 语义 |
 |---|---|
-| 1 APPLY | 发送好友申请。同向重复保留原时间；存在反向有效申请时直接建交 |
-| 2 ACCEPT | 同意收到的有效申请。双方各有名额时建立双向关系，清理双方申请 |
-| 3 REJECT | 移除收到的申请，允许对方再次申请 |
-| 4 REMOVE | 双向解除好友关系。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
-| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和建交时间 |
+| 1 APPLY | 发送申请后返回 REQUEST_PENDING。同向重复保留首次申请时间。已是好友时返回 ALREADY_FRIENDS。存在有效反向申请时按 ACCEPT 处理，无需新的申请名额 |
+| 2 ACCEPT | 申请不存在或已过期时返回 REQUEST_NOT_FOUND。任一方好友名额已满时返回 LIST_FULL 并保留有效申请。成功时建立双向关系、清理双方申请并返回 FRIEND_ADDED |
+| 3 REJECT | 移除收到的申请，允许对方以新编号再次申请。重放原拒绝不会移除新申请 |
+| 4 REMOVE | 双向解除好友关系。删除后在重放窗口内重试原 APPLY 或 ACCEPT 只返回原结果。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
+| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和双方一致的建立时间 `since_ms`，`expires_at_ms` 为 0 |
 | 6 LIST_REQUESTS | 返回操作者收到的全部有效申请，每项含申请者的角色编号、Realm、当前名字、申请时间 `since_ms` 和到期时间 `expires_at_ms` |
 
 时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失、名字为空、含空字符、UTF-8 无效或回复超出单帧上限时，整次查询返回 UNAVAILABLE，回复不含部分名单。
