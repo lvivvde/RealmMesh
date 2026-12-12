@@ -505,9 +505,11 @@ Chat重启后新Epoch不恢复旧回执的线语义。
 
 ## 好友服务内部 RPC
 
-Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。调用端 `realm::game::common::call_friend` 每次调用使用一条连接，截止最长 5 秒。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
+Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。`realm::game::common::call_friend` 向指定地址尝试一次。`FriendClient::call` 在同一个单调时钟截止时间内完成发现快照读取、连接、收发和切换，最长 5 秒。每次尝试使用一条新连接。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
 
-请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。名单查询只认操作者，省略目标、修改编号和签发时间。
+服务只开放一个名为 `friend_internal` 的监听端点，最多 64 条会话，每连接待发送上限为 1 MiB。`friend.requests_per_round` 控制每轮可提交的请求数，默认 64，允许 1 至 64。上述设置及申请与修改的时间设置位于 [friend.lua](../configs/services/friend.lua)。
+
+请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。调用者配置使用完整的 Realm DNS 名，拒绝前导点、通配符和内嵌的空字符。名单查询只认操作者，省略目标、修改编号和签发时间。
 
 | operation | 语义 |
 |---|---|
@@ -518,9 +520,9 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和建交时间 |
 | 6 LIST_REQUESTS | 返回完整收到的有效申请，每项另含到期时间 |
 
-时间字段为 Unix 毫秒。申请有效期 7 天，过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失或超出可编码上限时，整次查询返回 UNAVAILABLE。
+时间字段为 Unix 毫秒。申请默认 7 天过期。`request_lifetime_seconds` 可设为 1 至 604800，返回的 `expires_at_ms` 由首次申请确定，重复申请与配置变动都不会刷新它。过期项不占容量。查询按 `since_ms` 降序，同毫秒按 `(realm_id, character_id)` 升序。`max_friends`、`max_requests` 默认为 200、100，各可配置 1 至 256。256 项按 Realm 允许的最长角色名（16 个 Unicode 码点）及最大编号仍可装入单帧。角色资料缺失或超出可编码上限时，整次查询返回 UNAVAILABLE。
 
-修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过 30 秒的修改返回 EXPIRED；有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重复返回最初的业务结果。
+修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过容差的修改返回 EXPIRED。`future_tolerance_seconds` 默认为 30，范围为 1 至 30。`idempotency_lifetime_seconds` 控制数据库保留时长，默认和最小值为 86400 秒。延长保留时长不会扩大 24 小时的重放窗口。有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重复返回最初的业务结果。
 
 | status | 含义 |
 |---|---|
@@ -528,4 +530,38 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 5 INVALID、6 FORBIDDEN、7 CHARACTER_NOT_FOUND | 参数非法、服务授权或角色归属不匹配、目标角色不存在 |
 | 8 REQUEST_NOT_FOUND、9 LIST_FULL | 申请不存在或已过期、名单或申请队列已满 |
 | 10 EXPIRED、11 ID_CONFLICT | 修改编号的时间窗或绑定校验失败 |
-| 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、有界工作池已满 |
+| 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、本轮额度耗尽或有界工作池已满 |
+
+`FriendCallResult` 是本地调用结果。`reply.status` 沿用上表，`state`、`attempts`、`instance_id` 和 `outcome_unknown` 只在调用端使用。`instance_id` 指最后尝试的实例，未尝试时为空。
+
+| `state` | 调用端行为 |
+|---|---|
+| `Replied` | 已取得业务结果或参数校验失败。包括 FORBIDDEN、EXPIRED、ID_CONFLICT 和 LIST_FULL，直接交给调用者处理 |
+| `IdentityRejected` | 身份配置无效、证书校验失败、收到明确的 TLS 拒绝或 ALPN 不匹配，停止尝试，检查双方证书和允许列表 |
+| `NoInstance` | 完整快照中没有获准且地址可用的端点，未拨号 |
+| `Unavailable` | 无完整快照，或连接失败、回复缺失、服务返回 UNAVAILABLE。已有快照时，可在预算内换实例 |
+| `Busy` | 客户端满额直接拒绝。若实例返回 BUSY，可在预算内换实例 |
+| `TimedOut` | 单次尝试超时且无法继续，或整次调用截止 |
+| `Stopped` | 客户端已停止，取消在途等待并拒绝新调用 |
+
+首次订阅尚无完整快照或正在交付变更时，调用端返回 `Unavailable`，不拨号。刷新查询失败时可继续使用上次完整快照。只有成功交付的空快照或没有合格端点的快照才会导致 `NoInstance`。
+
+一次调用最多接触三个不同实例。仅遇到暂时故障、BUSY 或结果未知才自动切换。`outcome_unknown` 汇总本次调用内的所有尝试。若只发生握手超时，修改尚未发出，该标志为假。若修改可能已经发出且未取得确定结果，则为真。后续实例繁忙、身份被拒或停止等待均不能证明先前的修改失败。
+
+调用服务须跨调用保留尚未确认的原请求。新一次调用在发送前失败，即使它自己的 `outcome_unknown` 为假，先前操作的结果仍然未知。有效期内须以原编号、原签发时间、账号、操作者、操作和目标重试，取得事务记录中的原业务结果才能解除不确定性。不得自动另发新编号。查询失败时保留原视图，不能把资料读取失败当成空名单。
+
+## 建角工作进程 IPC（#186）
+
+`proto/realmmesh/player_data_internal/v1/player_data_internal.proto` 只用于 Realm 与其
+spawn/exec 子进程继承的 socketpair，不注册网络消息号。帧为 4 字节网络序长度加 protobuf，
+长度必须在 1..65536 字节内；请求/回复 version 均为 1，每个进程只处理一次建角。
+请求携带玩家数据配置、账号/Realm、原名字、角色上限及孤立进程最长寿命，回复只含
+成功状态、创建结果及角色字段，不透传驱动异常。`CreateOutcome` 的 1、2、3 分别代表创建成功、名字占用和角色数达到上限。
+零值、未知值或缺失成功角色编号均按不可用处理。部分帧、EOF、过长帧、版本不符或异常
+退出均作为不可用处理；父进程在 wait 回收之前不对玩家发布结果。
+
+已在游戏中的会话再次建角时立即返回 `3003`，即使上一笔训练写入仍在等待。
+通过阶段检查的建角请求使用 `realm.create_timeout_ms`，包含队列等待。`create_cleanup_reserve_ms`
+在同一预算中预留回收时间。对应客户端错误仍为 `3010`，不意味着数据库已回滚或远端
+事务锁已释放；按原名字查询后再决定是否重试。已过期排队请求可能先于同 Session 中
+仍执行的早先请求返回 `3010`，通过原 request_id 匹配；正常业务执行顺序保持不变。

@@ -34,6 +34,7 @@ target_link_libraries(realm_game_common PUBLIC
 )
 target_link_libraries(realm_game_common PRIVATE
     RealmMesh::Scripting
+    realm_cluster
     realm_network
     Mongo::cxx
 )

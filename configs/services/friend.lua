@@ -2,6 +2,10 @@ return {
     friend = {
         realm_ids = { ["realm-dev-01.realm.service"] = 1 },
         max_friends = 200, max_requests = 100,
+        requests_per_round = 64,
+        request_lifetime_seconds = 604800,
+        idempotency_lifetime_seconds = 86400,
+        future_tolerance_seconds = 30,
     },
     logging = { service_name = "friend", metrics_listen_address = "127.0.0.1", metrics_port = 9108 },
     service_discovery = {

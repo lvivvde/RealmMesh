@@ -1,5 +1,6 @@
 set(realm_protocol_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(realm_protocol_sources
+    realmmesh/player_data_internal/v1/player_data_internal.proto
     realmmesh/common/v1/envelope.proto
     realmmesh/chat/v1/chat.proto
     realmmesh/friends/v1/friends.proto
@@ -9,6 +10,7 @@ set(realm_protocol_sources
     realmmesh/scene_internal/v1/scene_internal.proto
 )
 set(realm_protocol_generated_sources
+    "${realm_protocol_generated_dir}/realmmesh/player_data_internal/v1/player_data_internal.pb.cc"
     "${realm_protocol_generated_dir}/realmmesh/common/v1/envelope.pb.cc"
     "${realm_protocol_generated_dir}/realmmesh/chat/v1/chat.pb.cc"
     "${realm_protocol_generated_dir}/realmmesh/friends/v1/friends.pb.cc"
@@ -18,6 +20,7 @@ set(realm_protocol_generated_sources
     "${realm_protocol_generated_dir}/realmmesh/scene_internal/v1/scene_internal.pb.cc"
 )
 set(realm_protocol_generated_headers
+    "${realm_protocol_generated_dir}/realmmesh/player_data_internal/v1/player_data_internal.pb.h"
     "${realm_protocol_generated_dir}/realmmesh/common/v1/envelope.pb.h"
     "${realm_protocol_generated_dir}/realmmesh/chat/v1/chat.pb.h"
     "${realm_protocol_generated_dir}/realmmesh/friends/v1/friends.pb.h"

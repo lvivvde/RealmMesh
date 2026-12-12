@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import resource
 import secrets
 import shutil
 import signal
@@ -74,6 +75,13 @@ def retain_server_log(directory):
         pass
 
 
+def configure_mongod_file_limit():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 64000 if hard == resource.RLIM_INFINITY else min(64000, hard)
+    if soft != resource.RLIM_INFINITY and soft < target:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+
+
 def daemon(args):
     directory = location(args.root, args.owner)
     server = initializer = reply = registry = None
@@ -94,6 +102,7 @@ def daemon(args):
             '--port', str(port), '--dbpath', str(data),
             '--logpath', str(directory / 'mongod.log'), '--nounixsocket',
             '--wiredTigerCacheSizeGB', '0.25'],
+            preexec_fn=configure_mongod_file_limit if sys.platform == 'linux' else None,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.environ.get('REALMMESH_TEST_MONGODB_OBSERVER_DIRECTORY'):
             observer = Path(os.environ['REALMMESH_TEST_MONGODB_OBSERVER_DIRECTORY'])

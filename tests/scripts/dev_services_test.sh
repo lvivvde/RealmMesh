@@ -21,6 +21,11 @@ realmmesh_script="${realmmesh_test_root}/scripts/dev-services.sh"
 
 cleanup() {
     local realmmesh_status=$?
+    if [[ -n "${realmmesh_loadgen_pid:-}" ]]; then
+        kill -TERM "${realmmesh_loadgen_pid}" 2>/dev/null || true
+        wait "${realmmesh_loadgen_pid}" 2>/dev/null || true
+        cat "${realmmesh_scratch}/loadgen.log" >&2
+    fi
     if [[ "${realmmesh_status}" -ne 0 &&
         -f "${realmmesh_test_root}/.runtime/logs/supervisor/console.log" ]]; then
         printf '%s\n' '--- supervisor log ---' >&2
@@ -339,13 +344,17 @@ export REALMMESH_ADMISSION_CONSUMPTION_DIGEST_KEY="fedcba9876543210fedcba9876543
 export REALMMESH_REALM_METRICS_URL="http://127.0.0.1:${realmmesh_realm_metrics_port}/metrics"
 export REALMMESH_GATEWAY_METRICS_URL="http://127.0.0.1:${realmmesh_gateway_metrics_port}/metrics"
 
-write_acceptance_account() {
-    printf '%s\n' \
-        'return {' \
-        '    accounts = {' \
-        '        { account = "robot-0", credential = "loadgen-credential", whitelisted = true },' \
-        '    },' \
-        '}' > "${realmmesh_test_root}/configs/common/accounts.lua"
+write_acceptance_accounts() {
+    local realmmesh_count="${1:-1}"
+    local realmmesh_index
+    {
+        printf 'return { accounts = {\n'
+        for ((realmmesh_index = 0; realmmesh_index < realmmesh_count; ++realmmesh_index)); do
+            printf '    { account = "robot-%d", credential = "loadgen-credential", whitelisted = true },\n' \
+                "${realmmesh_index}"
+        done
+        printf '} }\n'
+    } > "${realmmesh_test_root}/configs/common/accounts.lua"
 }
 
 standalone_pid_file() {
@@ -480,7 +489,7 @@ queue_released_number() {
 }
 
 start_four_services() {
-    write_acceptance_account
+    write_acceptance_accounts
     local realmmesh_service
     for realmmesh_service in login_verify queue realm gateway; do
         start_standalone_service "${realmmesh_service}"
@@ -490,18 +499,16 @@ start_four_services() {
     done
 }
 
+realmmesh_full_login=(
+    "${realmmesh_loadgen_binary}" --phase full --poll-interval-ms 50
+    --login-verify "127.0.0.1:${realmmesh_login_verify_port}"
+    --queue "127.0.0.1:${realmmesh_queue_port}"
+    --gateway "127.0.0.1:${realmmesh_gateway_port}"
+    --account-prefix robot --credential loadgen-credential
+)
+
 run_full_login() {
-    "${realmmesh_loadgen_binary}" \
-        --phase full \
-        --robots 1 \
-        --concurrency 1 \
-        --duration 8 \
-        --poll-interval-ms 50 \
-        --login-verify "127.0.0.1:${realmmesh_login_verify_port}" \
-        --queue "127.0.0.1:${realmmesh_queue_port}" \
-        --gateway "127.0.0.1:${realmmesh_gateway_port}" \
-        --account-prefix robot \
-        --credential loadgen-credential
+    "${realmmesh_full_login[@]}" --robots 1 --concurrency 1 --duration 8
 }
 
 expect_full_login_failure() {
@@ -740,6 +747,51 @@ PY
             "${realmmesh_new_chain_test}" \
             --gtest_filter=NewChainFlowTest.AttachesToGatewayAndEntersRealm
         bash "${realmmesh_script}" stop >/dev/null
+        ;;
+    four_process_release_step|four_process_release_gateway|four_process_release_realm)
+        realmmesh_robots=10
+        write_acceptance_accounts "${realmmesh_robots}"
+        case "${realmmesh_case}" in
+            four_process_release_step)
+                rewrite_config "${realmmesh_test_root}/configs/services/queue.lua" \
+                    -e 's/release_step = 3000/release_step = 3/'
+                realmmesh_batch=3
+                ;;
+            four_process_release_gateway)
+                rewrite_config "${realmmesh_test_root}/configs/services/gateway.lua" \
+                    -e 's/pipeline_fetch_capacity = 1000/pipeline_fetch_capacity = 4/'
+                realmmesh_batch=4
+                ;;
+            four_process_release_realm)
+                rewrite_config "${realmmesh_test_root}/configs/services/realm.lua" \
+                    -e 's/max_sessions = 10000/max_sessions = 5/'
+                realmmesh_batch=5
+                ;;
+        esac
+        for realmmesh_service in login_verify queue realm; do
+            start_standalone_service "${realmmesh_service}"
+            wait_for_standalone_ready "${realmmesh_service}"
+        done
+        wait_for_etcd_key_state "${realmmesh_realm_budget_range_body}" present
+        "${realmmesh_full_login[@]}" --robots "${realmmesh_robots}" \
+            --concurrency "${realmmesh_robots}" --duration 40 \
+            > "${realmmesh_scratch}/loadgen.log" 2>&1 &
+        realmmesh_loadgen_pid=$!
+        realmmesh_probe=(python3 "${realmmesh_source_root}/tests/scripts/login_release.py"
+            "${realmmesh_queue_metrics_port}" "${realmmesh_robots}")
+        "${realmmesh_probe[@]}" 0
+        start_standalone_service gateway
+        "${realmmesh_probe[@]}" "${realmmesh_batch}"
+        wait "${realmmesh_loadgen_pid}"
+        realmmesh_loadgen_pid=""
+        cat "${realmmesh_scratch}/loadgen.log"
+        grep -q "^robots: ${realmmesh_robots}  completed: ${realmmesh_robots}$" \
+            "${realmmesh_scratch}/loadgen.log"
+        for realmmesh_phase in verify tickets attach handoff realm; do
+            grep -q "^${realmmesh_phase}: attempts=${realmmesh_robots} failures=0 " \
+                "${realmmesh_scratch}/loadgen.log"
+        done
+        grep -Eq '^poll: attempts=[1-9][0-9]* failures=0 ' "${realmmesh_scratch}/loadgen.log"
         ;;
     four_process_full_repeats)
         [[ -x "${realmmesh_loadgen_binary}" ]]

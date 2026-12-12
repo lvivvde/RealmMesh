@@ -3,6 +3,7 @@
 #include "realmmesh/cluster/service_registry.hpp"
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -30,6 +31,8 @@ public:
         const cluster::ServiceType& type,
         cluster::ServiceEventHandler handler) override;
     [[nodiscard]] bool cancel_watch(cluster::WatchId watch_id) override;
+    [[nodiscard]] std::function<void()> pending_delivery(
+        cluster::ServiceEvent event) const;
 
     [[nodiscard]] bool put_leased(
         cluster::RegistrationId registration_id,

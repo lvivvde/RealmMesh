@@ -3,6 +3,7 @@
 #include "realmmesh/cluster/budget_publisher.hpp"
 #include "realmmesh/cluster/service_resolver.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
+#include "realmmesh/game/realm/isolated_character_creator.hpp"
 #include "realmmesh/game/realm/realm_chat.hpp"
 #include "realmmesh/game/realm/realm_config_lua.hpp"
 #include "realmmesh/game/realm/realm_frame.hpp"
@@ -45,6 +46,8 @@ public:
             std::make_unique<TrainingRule>(config.training_rule_file);
         characters_ = std::make_unique<common::MongoPlayerDataStore>(
             player_data.uri, player_data.database, player_data.options);
+        creator_ = std::make_unique<IsolatedCharacterCreator>(
+            player_data, config.create_cleanup_reserve);
         outbox_ = std::make_unique<EdgeRuntimeRealmOutbox>(runtime());
         scenes_ = std::make_unique<RealmScenes>(
             *characters_, *outbox_, config, context.metrics, characters_.get());
@@ -62,7 +65,8 @@ public:
             config,
             &logger(),
             scenes_.get(),
-            chat_.get());
+            chat_.get(),
+            creator_.get());
         frame_ = std::make_unique<RealmFrame>(
             config.max_events_per_frame, conn_capacity, *sessions_);
     }
@@ -106,6 +110,7 @@ private:
     std::vector<std::string> scene_instances_;
     bool dynamic_scene_{false};
     std::unique_ptr<common::MongoPlayerDataStore> characters_;
+    std::unique_ptr<IsolatedCharacterCreator> creator_;
     std::unique_ptr<TrainingRule> training_rule_;
     std::unique_ptr<RealmOutbox> outbox_;
     std::unique_ptr<RealmScenes> scenes_;
