@@ -1,7 +1,7 @@
 # 独立 Chat 与在线频道参考闭环
 
 - 日期：2026-10-23；路线图阶段 5；跟踪父任务 [#175](https://github.com/lvivvde/RealmMesh/issues/175)。
-- 状态：规格PR #181已合并；C1–C4已落地；C5（#180）已实现组合故障矩阵与冻结报告入口。双平台当前源码全量、各三次完整Chat及CI归档仍按阶段门禁记录，本文不声明跨机器或容量验收通过。
+- 规格 PR #181 和 C1–C4 已合并。C5（#180）已实现组合故障矩阵与冻结报告入口。阶段结论以[验收要求](#可观测与验收)列出的证据为准。
 - 前置：Scene S1–S5 已合并，父任务 #160 完成；验收见 [Scene S5 记录](../research/scene-s5-acceptance-2026-10-23.md)。
 - 术语见 [GLOSSARY](../../GLOSSARY.md)，受理与排序边界见 [ADR-0016](../adr/0016-chat-online-channel-order-and-receipt.md)。
 
@@ -111,7 +111,7 @@ SEND 绑定当前资格、预期 Epoch、序号及原始 UTF-8 文本；Chat Rec
 进程在受理后崩溃可能丢失内存状态和部分尚未交付消息，恢复必须暴露新 Epoch，不承诺持久或
 端到端 exactly-once。仍在线且未失效、未报缺口的成员，在同 Epoch 观察到相同频道顺序。
 
-## 线协议与内部认证计划
+## 线协议与内部认证
 
 C1已在`chat/v1/chat.proto`定义以下契约，客户端1701–1706、内部1801–1803；字段、有限原因、
 错误码3201/3202、计数和字节上限以[protocol.md](../protocol.md)及proto为准。C2已实现内部服务监听和排序，C3已实现Realm/客户端接线。
@@ -126,15 +126,15 @@ C1已在`chat/v1/chat.proto`定义以下契约，客户端1701–1706、内部18
 参考客户端复用 `realmmesh-edge/1`、Envelope v1 与现有 Realm 连接，提供窄 Chat 接口；等待
 聊天、Scene、心跳和训练响应时分类保留其他推送，各缓存有界；不能靠只读取当前请求消息吞掉通知。
 
-Realm–Chat 规划使用独立 TLS/TCP、专用 ALPN `realmmesh-chat/1`、服务 CA、双向证书和精确
+Realm–Chat 使用独立 TLS/TCP、专用 ALPN `realmmesh-chat/1`、服务 CA、双向证书和精确
 DNS SAN 允许列表，且校验 realm_id、配置承载与链路代次。etcd 发现或客户端 EnterRealm 票据
 均不能代替服务认证。内部操作至少包含链路握手、JOIN、LEAVE、SEND、STATE 与消息推送；
 每次请求核对资格所属链路，迟到 LEAVE 条件匹配旧资格。未知服务身份、错误 ALPN、证书/
 Realm 不匹配和越权频道均拒绝；密钥、凭据、原始聊天文本不写日志或指标标签。
 
-Chat 在 C2 真正实现时才注册到 apps/mesh_host；game/realm 与 game/chat 只依赖 game/common、
-proto 及 framework，不相互 include/链接，也不依赖 game/client（ADR-0014）。Chat 自己解析配置、
-持有频道状态；不让 framework 知道聊天协议或服务身份。不新增 Chat 的 AccountStore 或通用存储服务。
+C2 在[宿主注册表](../../apps/mesh_host/service_modules.cpp)登记了 `chat`。`game/realm` 与 `game/chat`
+只依赖 `game/common`、`proto` 和 `framework`，不相互包含或链接，也不依赖 `game/client`（ADR-0014）。
+Chat 自己解析配置、持有频道状态。框架不感知聊天协议或服务身份。Chat 不接入玩家数据存储。
 
 ## 有界资源与故障隔离
 
@@ -186,10 +186,14 @@ HTTP指标样本随验收保留。标签仅用操作、频道种类与有限结�
 可用内存数据。故意丢弃内部响应可以使用真实mTLS边界替身，但不能据此宣称真实进程故障或
 真实服务端背压已通过。测试永远不连接共享开发 MongoDB。
 
-C5以所选preset的实际binaryDir生成冻结报告，记录源码/工作树差异、配置SHA256、环境/传输、
-发现清单、逐例结果、数据库/回收属性、HTTP样本、原始日志和排除项。完成条件为macOS/Linux
-当前源码全量、两平台各三次完整Chat多进程验收、既有Scene回归及Linux QUIC/M1–M4门禁全部通过；
-双轴审查与文档状态同步，保留失败证据和可校验持久归档。此时才能关闭阶段5父任务。
+C5 通过 [`scripts/run-chat-acceptance.sh`](../../scripts/run-chat-acceptance.sh) 在所选预设的实际
+`binaryDir` 下生成每轮报告。报告记录源码版本、工作树状态、工作区与配置 SHA256、环境、传输和排除项。
+验收脚本逐例比对发现清单与 JUnit，核对 C++ 用例的原始 GTest 结果、多进程旅程的数据库和回收属性、
+各服务的日志以及指定用例的 HTTP 样本。复现与校验方法见[测试说明](../../tests/README.md#chat-c5-组合故障与阶段总验收)。
+
+macOS 和 Linux 当前源码全量、两平台各三次完整 Chat 多进程验收、既有 Scene 回归、Linux QUIC 与 M1–M4、
+双平台 CI 都必须通过。还须完成 Standards 与 Spec 双轴复审，同步文档，保留包括失败轮次在内的原始证据、
+持久归档位置及 SHA256。上述条件满足且 C5 合并后才能关闭 #175。
 
 ## 分步交付
 
