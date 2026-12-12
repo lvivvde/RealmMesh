@@ -13,6 +13,7 @@
 #include <mongocxx/exception/operation_exception.hpp>
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/transaction.hpp>
+#include <optional>
 #include <thread>
 
 namespace realm::game::friends {
@@ -134,10 +135,20 @@ void save(
         opts);
 }
 
-auto profile_filter(Key character) {
-    return make_document(
+bool character_exists(
+    mongocxx::database& db,
+    Session& session,
+    Key character,
+    std::optional<std::uint64_t> account = std::nullopt) {
+    bsoncxx::builder::basic::document filter;
+    filter.append(
         kvp("_id", std::bit_cast<std::int64_t>(character.second)),
         kvp("realm_id", std::int64_t{character.first}));
+    if (account)
+        filter.append(kvp("account_id", std::bit_cast<std::int64_t>(*account)));
+    mongocxx::options::find id_only;
+    id_only.projection(make_document(kvp("_id", 1)));
+    return db["characters"].find_one(session, filter.view(), id_only).has_value();
 }
 
 FriendReply describe(
@@ -232,12 +243,7 @@ FriendReply transact(
     std::size_t max_requests) {
     const auto actor = key(request.actor());
     const auto target = key(request.target());
-    mongocxx::options::find owner_only;
-    owner_only.projection(make_document(kvp("account_id", 1)));
-    auto profile =
-        db["characters"].find_one(session, profile_filter(actor), owner_only);
-    if (!profile || profile->view()["account_id"].get_int64().value !=
-                        std::bit_cast<std::int64_t>(request.account_id()))
+    if (!character_exists(db, session, actor, request.account_id()))
         return friend_result(FORBIDDEN);
     auto own = load(db, session, actor, now);
     if (listing(request.operation())) {
@@ -261,8 +267,7 @@ FriendReply transact(
             static_cast<Status>(previous->view()["status"].get_int32().value));
     }
     Status status = CHARACTER_NOT_FOUND;
-    if (db["characters"].find_one(
-            session, profile_filter(target), owner_only)) {
+    if (character_exists(db, session, target)) {
         auto other = load(db, session, target, now);
         status = change(
             request.operation(),
