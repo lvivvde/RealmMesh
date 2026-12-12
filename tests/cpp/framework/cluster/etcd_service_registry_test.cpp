@@ -1,5 +1,6 @@
 #include "realmmesh/cluster/etcd_service_registry.hpp"
 #include "realmmesh/cluster/service_resolver.hpp"
+#include "realmmesh/test_support/registration_wait.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -9,8 +10,10 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -151,6 +154,11 @@ std::string encoded_gateway_value() {
                       .dump());
 }
 
+std::string gateway_snapshot() {
+    return Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
+        .dump();
+}
+
 TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
     using Step = ScriptedEtcdHttpClient::Step;
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
@@ -213,6 +221,129 @@ TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     EXPECT_EQ(
         registry.discover("gateway"),
         std::vector<ServiceInstance>{gateway_instance()});
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(EtcdServiceRegistryTest, FailedReadDoesNotHideTheNextEmptySnapshot) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "read timeout"},
+        {"/v3/kv/range", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_FALSE(registry.try_discover("gateway"));
+    const auto recovered = registry.try_discover("gateway");
+    ASSERT_TRUE(recovered);
+    EXPECT_TRUE(recovered->empty());
+}
+
+TEST(RegistrationWaitTest, FailedReadCannotAuthorizeSameNameRestart) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-01"),
+        test_support::RegistrationState::Unknown);
+}
+
+TEST(RegistrationWaitTest, InvalidInstanceValueCannotHideAnOccupiedKey) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto old_key = base64("/realmmesh/services/gateway/gateway-01");
+    const auto broken = Json({
+        {"header", {{"revision", "42"}}},
+        {"count", "1"},
+        {"kvs", Json::array({{{"key", old_key}, {"value", base64("{}")}}})}
+    }).dump();
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", broken, {}},
+        {"/v3/kv/range", R"({"header":{"revision":"42"},"count":"1"})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"44"}})", {}},
+        {"/v3/kv/range", R"({})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"44"},"count":"invalid"})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    EXPECT_TRUE(registry.discover("gateway").empty());
+    const auto state = [&] {
+        return test_support::registration_state(registry, "gateway", "gateway-01");
+    };
+    EXPECT_EQ(state(), test_support::RegistrationState::Present);
+    EXPECT_EQ(state(), test_support::RegistrationState::Absent);
+    EXPECT_EQ(state(), test_support::RegistrationState::Unknown);
+    EXPECT_EQ(state(), test_support::RegistrationState::Unknown);
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    EXPECT_EQ(requests.at(1).at("key"), old_key);
+    EXPECT_FALSE(requests.at(1).contains("range_end"));
+    EXPECT_TRUE(requests.at(1).value("count_only", false));
+}
+
+TEST(RegistrationWaitTest, OnlyTheTargetInstanceMustLeave) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = R"({"header":{"revision":"90"},"count":"1"})";
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", R"({"header":{"revision":"90"},"count":"0"})", {}},
+        {"/v3/kv/range", response, {}},
+        {"/v3/kv/range", response, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-02"),
+        test_support::RegistrationState::Absent);
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway", "gateway-01"),
+        test_support::RegistrationState::Present);
+    EXPECT_EQ(
+        test_support::registration_state(registry, "gateway"),
+        test_support::RegistrationState::Present);
+    const auto requests = http->requests();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[0].at("key"), base64("/realmmesh/services/gateway/gateway-02"));
+    EXPECT_EQ(requests[1].at("key"), base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(requests[2].at("key"), base64("/realmmesh/services/gateway/"));
+    EXPECT_EQ(requests[2].at("range_end"), base64("/realmmesh/services/gateway0"));
+}
+
+TEST(RegistrationWaitTest, RecoversFromTransientReadWhileOldInstanceIsAlive) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = R"({"header":{"revision":"90"},"count":"1"})";
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "timeout"},
+        {"/v3/kv/range", response, {}},
+        {"/v3/kv/range", R"({"header":{"revision":"91"}})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    EXPECT_NO_THROW(test_support::wait_for_registration_expiry(
+        registry, "gateway", "gateway-01", 1s, 1ms));
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(RegistrationWaitTest, TimeoutDistinguishesUnknownFromStillRegistered) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    const auto response = R"({"header":{"revision":"90"},"count":"1"})";
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", std::nullopt, "read timeout"},
+        {"/v3/kv/range", response, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+
+    for (const auto* reason : {"registration lookup failed: gateway/gateway-01",
+                               "old registration did not expire: gateway/gateway-01"}) {
+        try {
+            test_support::wait_for_registration_expiry(
+                registry, "gateway", "gateway-01", 1ms, 1ms);
+            FAIL() << "restart without a confirmed expiry";
+        } catch (const std::runtime_error& error) {
+            EXPECT_TRUE(std::string_view(error.what()).starts_with(reason));
+        }
+    }
     EXPECT_TRUE(http->complete());
 }
 
@@ -302,9 +433,7 @@ TEST(
     EtcdServiceRegistryTest,
     ResolverSeparatesUnknownEmptyAndCompleteSnapshots) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto populated =
-        Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
-            .dump();
+    const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", std::nullopt, "unavailable"},
         {"/v3/kv/range", R"({"kvs":[]})", {}},
@@ -325,11 +454,68 @@ TEST(
     EXPECT_EQ(endpoints->at("gateway-01"), gateway_instance().endpoints[1]);
     EXPECT_TRUE(http->complete());
 }
+TEST(EtcdServiceRegistryTest, RemovalCannotOvertakeInitialSnapshot) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", gateway_snapshot(), {}},
+        {"/v3/kv/range", R"({"kvs":[]})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    std::vector<ServiceEventKind> events;
+    const auto watch = registry.watch("gateway", [&](const ServiceEvent& event) {
+        if (event.kind == ServiceEventKind::Added) {
+            std::jthread refresh([&] { registry.poll_once(); });
+        }
+        events.push_back(event.kind);
+    });
+
+    ASSERT_EQ(events.size(), 1u);
+    registry.poll_once();
+
+    EXPECT_TRUE(registry.watch_ready(watch));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events.front(), ServiceEventKind::Added);
+    EXPECT_EQ(events.back(), ServiceEventKind::Removed);
+    EXPECT_TRUE(registry.cancel_watch(watch));
+    EXPECT_TRUE(http->complete());
+}
+
+TEST(EtcdServiceRegistryTest, OlderRefreshCannotRestoreARemovedInstance) {
+    struct DelayedRange final : IEtcdHttpClient {
+        EtcdServiceRegistry* registry{};
+        unsigned reads{};
+
+        std::optional<std::string> post(
+            std::string_view, std::string_view, std::string*) override {
+            const auto read = ++reads;
+            if (read == 2) {
+                std::jthread refresh([this] { registry->poll_once(); });
+            }
+            if (read <= 2) return gateway_snapshot();
+            return R"({"kvs":[]})";
+        }
+    };
+    auto http = std::make_shared<DelayedRange>();
+    EtcdServiceRegistry registry(test_options(), http);
+    http->registry = &registry;
+    std::vector<ServiceEventKind> events;
+    const auto watch = registry.watch("gateway", [&](const ServiceEvent& event) {
+        events.push_back(event.kind);
+    });
+
+    registry.poll_once();
+    registry.poll_once();
+
+    EXPECT_TRUE(registry.watch_ready(watch));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events.front(), ServiceEventKind::Added);
+    EXPECT_EQ(events.back(), ServiceEventKind::Removed);
+    EXPECT_TRUE(registry.cancel_watch(watch));
+}
+
 TEST(EtcdServiceRegistryTest, WatchIsNotReadyWhilePublishingChanges) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto populated =
-        Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
-            .dump();
+    const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", R"({"kvs":[]})", {}},
         {"/v3/kv/range", populated, {}},

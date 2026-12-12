@@ -139,6 +139,30 @@ TEST(BoundedWorkPoolTest, CancelledQueuedJobNeverRunsAndFreesItsSlot) {
     EXPECT_FALSE(second_ran.load());
 }
 
+TEST(BoundedWorkPoolTest, ExpiryCancelsOnlyQueuedWorkAndPreservesRunningResult) {
+    BoundedWorkPool<int> pool(1, 2);
+    Gate gate;
+    std::atomic<bool> started{false}, queued_ran{false};
+    EXPECT_EQ(pool.try_submit(1, [&] { started = true; gate.wait(); return 7; }),
+              WorkSubmitResult::Submitted);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!started && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_TRUE(started);
+    if (!started) { gate.open(); return; }
+    EXPECT_EQ(pool.try_submit(2, [&] { queued_ran = true; return 8; }),
+              WorkSubmitResult::Submitted);
+    EXPECT_FALSE(pool.try_cancel_queued(1));
+    EXPECT_TRUE(pool.try_cancel_queued(2));
+    EXPECT_FALSE(pool.try_cancel_queued(2));
+    EXPECT_EQ(pool.in_flight(), 1U);
+    gate.open();
+    const auto completions = drain_until(pool, 1);
+    ASSERT_EQ(completions.size(), 1U);
+    EXPECT_EQ(completions.front().result, 7);
+    EXPECT_FALSE(queued_ran);
+}
+
 TEST(BoundedWorkPoolTest, CancelledRunningJobHoldsSlotUntilItFinishesAndDropsResult) {
     BoundedWorkPool<int> pool(1, 1);
     Gate gate;

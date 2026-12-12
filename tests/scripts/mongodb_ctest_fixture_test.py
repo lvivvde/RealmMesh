@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 import os
+import resource
 import signal
 import socket
 from pathlib import Path
@@ -21,6 +22,32 @@ ARGS, rest = parser.parse_known_args()
 MODULE = ARGS.source / 'tests/scripts/mongodb_ctest_fixture.py'
 
 class MongoCtestFixtureContract(unittest.TestCase):
+    @unittest.skipUnless(hasattr(resource, 'prlimit'), 'requires Linux process limits')
+    def test_only_shared_mongod_raises_its_file_limit_within_the_inherited_ceiling(self):
+        initial = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cases = ((1024, 1024, 1024), (1024, 4096, 4096), (1024, 65536, 64000),
+                 (65536, 65536, 65536))
+        for soft, hard, expected in cases:
+            if initial[1] != resource.RLIM_INFINITY and initial[1] < hard:
+                continue
+            with self.subTest(soft=soft, hard=hard), tempfile.TemporaryDirectory() as root:
+                def set_limits():
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+                command = [os.sys.executable, str(MODULE)]
+                subprocess.run([*command, 'setup', root, str(ARGS.source), str(ARGS.initializer)],
+                               check=True, timeout=40, preexec_fn=set_limits)
+                try:
+                    snapshot = json.loads(subprocess.check_output(
+                        [*command, 'status', root], text=True, timeout=3))
+                    self.assertEqual(resource.prlimit(snapshot['server_pid'], resource.RLIMIT_NOFILE),
+                                     (expected, hard))
+                    self.assertEqual(resource.prlimit(snapshot['guardian_pid'], resource.RLIMIT_NOFILE),
+                                     (soft, hard))
+                finally:
+                    subprocess.run([*command, 'cleanup', root], check=True, timeout=6)
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), initial)
+
     def test_linux_owner_identity_does_not_depend_on_wall_clock(self):
         if not Path('/proc/self/stat').is_file():
             self.skipTest('Linux /proc process identity is unavailable')

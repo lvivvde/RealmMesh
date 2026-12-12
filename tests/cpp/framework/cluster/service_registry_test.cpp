@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -132,6 +133,17 @@ TEST(ServiceRegistryTest, ResolverTracksAddedAndRemovedEndpoints) {
 
     ASSERT_TRUE(registry.unregister_instance(registration.id));
     EXPECT_FALSE(resolver.endpoint().has_value());
+}
+
+TEST(ServiceRegistryTest, LateDeliveryCannotReachAReplacementResolver) {
+    test_support::FakeServiceRegistry registry;
+    std::optional<ServiceResolver> resolver;
+    resolver.emplace(registry, "friend", network::TransportProtocol::TlsTcp);
+    auto delayed = registry.pending_delivery(
+        {ServiceEventKind::Added, make_instance("friend", "old", 7400)});
+    resolver.emplace(registry, "friend", network::TransportProtocol::TlsTcp);
+    delayed();
+    EXPECT_FALSE(resolver->endpoint("old"));
 }
 
 TEST(ServiceRegistryTest, ResolverReceivesInstancesPresentBeforeSubscription) {

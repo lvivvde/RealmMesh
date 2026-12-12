@@ -87,6 +87,11 @@ GTest 每例及 DevServices 每条用例使用独立数据库；后者的服务�
 `MongodProcess` 将原 30 秒预算的剩余时间传入，回收时恢复暂停的服务，发送 TERM 后
 最多等待 2 秒再 KILL 并回收子进程。手动开发脚本仍使用原初始化流程。
 
+Linux 上，长时间复用的测试 `mongod` 可能在创建和回收多批临时库时耗尽继承的 1,024 个文件描述符。
+共享夹具只在启动该子进程时提高 `RLIMIT_NOFILE` 软上限，目标为 64,000，受已有硬上限约束。
+已有更高额度时保持原值。CTest、守护进程、业务服务和系统配置保持原有限制。
+若 `ctest-<owner>.mongod.log` 出现 `Too many open files`，先核对该进程的软硬上限。
+
 共享夹具的守护进程绑定启动它的 CTest PID 与进程出生时间。CTest 正常结束时，
 清理入口等待真实 `mongod` 退出并移除临时数据；CTest 被强制结束时，守护进程检测
 所有者消失并完成同样的回收。准备失败不会发布就绪状态，CTest 阻止依赖用例运行。
@@ -146,6 +151,19 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 重新配置不重复完整等待。夹具不改文件时间、不放宽 sloppiness，每例仍独立配置目录与
 缓存；冷/热及生成头重建另外断言两个编译请求的 direct hit。[#119 后续评估](../docs/research/build-fixture-waits-119.md)
 记录局部收益与完整入口门槛的区别。
+
+## 四进程登录放行
+
+构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。
+每例用独立的 etcd 和隔离的 MongoDB 副本集数据库，10 个账号通过 TLS/TCP 登录。
+先启动 Login Verifier、Queue 和 Realm，确认全部取号并在一个完整的两秒放行周期内保持
+零放行。随后启动 Gateway，分别把 Queue 的单批上限、Gateway 拉取额度和 Realm
+连接上限在临时配置中设为 3、4 和 5，其他两项保持开发默认值。
+
+逐批采样 Queue 的 `/metrics`，检查首批人数、已放行水位单调递增、单批上限、
+最终空队列和总批数。要求十个账号均完成 Handoff、进入 Realm 并通过心跳。
+报告里的 `elapsed_s` 从启动 Gateway 后开始观测时计时。这里只验证四进程放行行为，
+生产容量还需要单独测量。
 
 ## Scene S1–S5 验收
 
@@ -239,6 +257,16 @@ C5新增两条不能互相替代的饱和证据：`ChatServiceTest`在默认1MiB
 停止读取，并从结构化日志确认已有积压后的`outbound_queue_rejected`；`ChatSessionTest`在真实
 TLS参考客户端边界注入第257条通知，确认256条/256KiB缓存溢出只关闭该Realm Session。另有
 Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有Scene/训练事实。
+Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
+`./scripts/test-fast.sh --target service_registry_test --test-regex RegistrationWaitTest`
+检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
+查询失败与目标仍在注册表中两种情况。
+
+Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
+预留的套接字不监听，其他进程执行新程序时也不会继承它们。用
+`ctest --preset dev -j1 -R '^JourneyPortReservationTest' --output-on-failure`
+检查入口组和 Realm 启动前无法抢占端口、启动后能登录并完成心跳。出现分片就绪超时时，
+先在本轮 `ctest.log` 检查 Realm 的启动结果和端口绑定错误。
 
 每次运行写入`<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，冻结工作区和配置SHA256，
 保存发现清单、JUnit、GTest属性、实际HTTP指标（含零值拒绝系列）、原始服务日志和报告，并在
@@ -250,4 +278,29 @@ Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有
 
 ## 好友服务
 
-运行 `ctest --preset dev -R "Friend(Journey|Protocol)Test" --output-on-failure`。两个独立 Friend 进程通过 etcd 发布端点，使用每个 Realm 的证书访问隔离的 MongoDB 副本集。用例覆盖离线申请、重启回读、幂等重放、越权、竞争最后一个申请名额、过期释放容量和资料缺失。
+运行 `ctest --preset dev -j1 -R '^(Friend(Journey|FaultJourney|Protocol)Test|ConfigsLoadSmokeTest[.]Friend)' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
+
+`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+
+运行 `ctest --preset dev -R StalledHandshakeLeavesTimeForAnotherInstance --output-on-failure` 可单独复查握手超时。用例暂停已注册的好友进程 A，保留 TCP 监听。只允许 A 时，握手超时且修改尚未发出。允许 A 和 B 时，同一请求能在总截止时间内经 B 完成，恢复 A 后能读回申请。
+
+`BackgroundWatchKeepsLastSnapshotAndFindsReplacement` 使用真实的后台订阅。etcd 暂停后，调用方仍能利用上一份完整快照访问已授权的实例。etcd 恢复后，后台订阅会自动观察旧实例注销和同名新实例加入。
+
+运行 `./scripts/test-fast.sh --target service_registry_test --test-regex 'RemovalCannotOvertakeInitialSnapshot|OlderRefreshCannotRestoreARemovedInstance'` 可复查订阅顺序。两个用例分别在初始快照交付期间和一次查询返回之前触发另一轮刷新，要求同一个实例只加入、移除各一次，且加入在前。
+
+`FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。
+
+## 建角进程隔离（#186）
+
+`RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline` 在独占副本集阻塞真实
+数据库命令，断言 500ms 建角预算加 250ms 调度余量内返回 3010，并用本例 Realm 的直接
+子进程列表确认回包后没有存活或僵尸工作进程。用例在故障清理前检查进程，分别记录
+从服务端受理到本地回收和出站调用的 `deadline_released_us`、`deadline_outbox_us`，
+以及从客户端发起到收到回复的 `deadline_elapsed_us`。缩短本例后端事务寿命后验证同名重试恢复；不把
+本地回收误当作远端回滚，也不改变生产事务寿命。原提交确认失败用例继续验证按名找回。
+`RealmWorkerTest` 黑盒执行真正的 worker CLI，验证过长帧、版本错误、截断帧拒绝，以及
+waitForFailPoint 确认数据库调用阻塞后关闭父通道，进程仍能及时退出并被回收。
+`RealmSessionsTest` 与 `BoundedWorkPoolTest` 在纯内存边界验证过期任务从两个队列撤回，
+不会错误释放正在运行的任务容量。配置冒烟验证无效预算与清理预留被拒绝。
+
+定向入口：`ctest --preset dev -R 'RealmWorkerTest|RealmTransactionFailureTest|RealmSessionsTest|BoundedWorkPoolTest|RealmCreateDeadline' --output-on-failure`。

@@ -4,6 +4,7 @@
 #include "realmmesh/network/client/edge_client_connection.hpp"
 #include "realmmesh/network/codec/length_field_codec.hpp"
 #include "realmmesh/test_support/chat_acceptance_artifacts.hpp"
+#include "realmmesh/test_support/registration_wait.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
 #include <gtest/gtest.h>
@@ -323,9 +324,13 @@ TEST_F(ChatServiceTest, RealDiscoveryRegistrationCrashLeaseExpiryAndSameNameRest
     rewrite(root_.path() / "common/discovery.lua", "required = false", "required = true");
     rewrite(root_.path() / "common/discovery.lua", "http://127.0.0.1:2379", etcd.endpoint());
     start(); cluster::EtcdServiceRegistry registry({.endpoint = etcd.endpoint(), .background_maintenance = false});
-    auto until = ChatChannels::Clock::now() + 5s;
-    while (registry.discover("chat").empty() && ChatChannels::Clock::now() < until) std::this_thread::sleep_for(10ms);
-    const auto discovered = registry.discover("chat"); ASSERT_EQ(discovered.size(), 1);
+    const auto until = ChatChannels::Clock::now() + 5s;
+    auto discovered = registry.discover("chat");
+    while (discovered.empty() && ChatChannels::Clock::now() < until) {
+        std::this_thread::sleep_for(10ms);
+        discovered = registry.discover("chat");
+    }
+    ASSERT_EQ(discovered.size(), 1);
     EXPECT_EQ(discovered[0].instance_id, "chat-dev-01"); ASSERT_EQ(discovered[0].endpoints.size(), 1);
     EXPECT_EQ(discovered[0].endpoints[0].port, port_);
     const auto stream = dial(options()); ASSERT_TRUE(stream); net::EdgeClientConnection client(stream);
@@ -333,15 +338,15 @@ TEST_F(ChatServiceTest, RealDiscoveryRegistrationCrashLeaseExpiryAndSameNameRest
     ASSERT_EQ(call(client, request(old, wire::OPERATION_JOIN, member(1))).status(), wire::STATUS_OK);
     ASSERT_EQ(call(client, send(old, member(1))).result().outcome(), wire::OUTCOME_ACCEPTED);
     process_->crash(); EXPECT_FALSE(test_support::loopback_port_open(port_));
-    until = ChatChannels::Clock::now() + 10s;
-    while (!registry.discover("chat").empty() && ChatChannels::Clock::now() < until) std::this_thread::sleep_for(20ms);
-    ASSERT_TRUE(registry.discover("chat").empty());
+    test_support::wait_for_registration_expiry(registry, "chat", {}, 10s, 20ms);
     start(); const auto new_stream = dial(options()); ASSERT_TRUE(new_stream); net::EdgeClientConnection fresh(new_stream);
     const auto current = call(fresh, hello()).link(); EXPECT_NE(current.chat_incarnation(), old.chat_incarnation());
     EXPECT_EQ(call(fresh, send(old, member(1))).status(), wire::STATUS_STALE_LINK);
     const auto joined = call(fresh, request(current, wire::OPERATION_JOIN, member(1)));
     EXPECT_EQ(joined.state().join_watermark(), 0); EXPECT_FALSE(joined.state().has_last_receipt());
-    EXPECT_TRUE(process_->stop()); EXPECT_TRUE(registry.discover("chat").empty());
+    EXPECT_TRUE(process_->stop());
+    EXPECT_EQ(test_support::registration_state(registry, "chat"),
+              test_support::RegistrationState::Absent);
     etcd.stop();
 }
 TEST_F(ChatServiceTest, MissingHelloExpiresAndNormalStopReapsProcessAndListeningPorts) {

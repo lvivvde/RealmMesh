@@ -6,6 +6,7 @@
 #include "realmmesh/edge/edge_runtime.hpp"
 #include "realmmesh/game/common/player_data_config_lua.hpp"
 #include "realmmesh/game/friend/friend_config.hpp"
+#include "realmmesh/observability/metrics_registry.hpp"
 #include "realmmesh/service_host/edge_service_module.hpp"
 #include "realmmesh/service_host/layered_config_lua.hpp"
 
@@ -22,20 +23,23 @@ public:
     explicit FriendModule(const service_host::ServiceModuleContext& context)
         : EdgeServiceModule(context),
           settings_(load_friend_config(context.config)),
-          store_(
-              common::parse_player_data_config(
-                  service_host::lua_root(context.config)),
-              settings_.max_friends,
-              settings_.max_requests) {}
+          metrics_(context.metrics),
+          store_(common::parse_player_data_config(
+              service_host::lua_root(context.config))) {
+        metrics_.counter_set("friend_requests_total", 0);
+        metrics_.counter_set("friend_ingress_rejected_total", 0);
+    }
 
     void tick(const service_host::ServiceTickContext&) override {
+        std::size_t submitted_this_round = 0;
         for (auto& event : runtime().drain_events(256)) {
             if (event.kind != edge::EdgeEventKind::MessageReceived) continue;
             auto decoded = common::decode_friend_request(event.payload);
             if (!decoded) {
-                static_cast<void>(runtime().try_close(event.connection_id));
+                reject(event.connection_id);
                 continue;
             }
+            metrics_.counter_add("friend_requests_total");
             auto& [correlation, request] = *decoded;
             const auto scope =
                 settings_.realm_ids.find(event.verified_client_identity);
@@ -46,6 +50,11 @@ public:
                     {correlation,
                      common::friend_result(wire::FORBIDDEN),
                      event.established});
+                continue;
+            }
+            if (submitted_this_round >= settings_.requests_per_round) {
+                send(event.connection_id,
+                     {correlation, common::friend_result(wire::BUSY), event.established});
                 continue;
             }
             const auto latest_deadline =
@@ -62,9 +71,11 @@ public:
                  request = std::move(request),
                  established = event.established] {
                     return Response{
-                        correlation, store_.handle(request), established};
+                        correlation, store_.handle(request, settings_), established};
                 });
-            if (submitted != concurrency::WorkSubmitResult::Submitted)
+            if (submitted == concurrency::WorkSubmitResult::Submitted)
+                ++submitted_this_round;
+            else
                 send(
                     event.connection_id,
                     {correlation,
@@ -76,16 +87,21 @@ public:
     }
 
 private:
+    void reject(edge::EdgeConnectionId id) {
+        metrics_.counter_add("friend_ingress_rejected_total");
+        static_cast<void>(runtime().try_close(id));
+    }
+
     void send(edge::EdgeConnectionId id, const Response& response) {
         const auto bytes =
             common::encode_friend_reply(response.reply, response.correlation);
         const auto result = response.established
                                 ? runtime().try_send(id, bytes)
                                 : runtime().try_accept(id, bytes);
-        if (result != edge::QueueResult::Queued)
-            static_cast<void>(runtime().try_close(id));
+        if (result != edge::QueueResult::Queued) reject(id);
     }
-    FriendConfig settings_;
+    const FriendConfig settings_;
+    observability::MetricsRegistry& metrics_;
     FriendStore store_;
     concurrency::BoundedWorkPool<Response> workers_{4, 64};
 };

@@ -82,6 +82,12 @@ RealmConfig parse_realm_config(const sol::table& root) {
 
     RealmConfig config;
     config.training_rule_file = rule.as<std::string>();
+    const auto create_timeout = optional_positive(table, "create_timeout_ms", 6000);
+    const auto cleanup_reserve = optional_positive(table, "create_cleanup_reserve_ms", 1000);
+    if (create_timeout > 60000 || cleanup_reserve >= create_timeout)
+        throw std::invalid_argument("invalid Realm create timeout or cleanup reserve");
+    config.create_timeout = std::chrono::milliseconds(create_timeout);
+    config.create_cleanup_reserve = std::chrono::milliseconds(cleanup_reserve);
     config.data_workers =
         optional_positive(table, "data_workers", config.data_workers);
     config.data_capacity =

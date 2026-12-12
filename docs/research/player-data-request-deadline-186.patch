@@ -1,0 +1,29 @@
+diff --git a/tests/cpp/game/realm/realm_journey_test.cpp b/tests/cpp/game/realm/realm_journey_test.cpp
+index ef2cd89..1e3622c 100644
+--- a/tests/cpp/game/realm/realm_journey_test.cpp
++++ b/tests/cpp/game/realm/realm_journey_test.cpp
+@@ -62,0 +63,24 @@
++TEST_F(RealmTransactionFailureTest, InFlightOperationHonorsRequestDeadline) {
++    auto session = login();
++    ASSERT_NE(session, nullptr);
++    static_cast<void>(fault_mongo_.eval("admin", R"js(
++const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'alwaysOn', data: {
++  failCommands: ['findAndModify'], blockConnection: true, blockTimeMS: 1500
++}});
++if (!r.ok) throw new Error(JSON.stringify(r));
++)js"));
++    const auto started = client::Clock::now();
++    const auto reply = session->create_character("DeadlineHero", started + 3s);
++    const auto elapsed = client::Clock::now() - started;
++    static_cast<void>(fault_mongo_.eval("admin", R"js(
++const r = db.runCommand({configureFailPoint: 'failCommand', mode: 'off'});
++if (!r.ok) throw new Error(JSON.stringify(r));
++)js"));
++    expect_rejected(reply, common::edge_error_realm_data_unavailable, "in-flight deadline");
++    EXPECT_LT(elapsed, 750ms);
++    const auto roster = session->list_characters(soon());
++    ASSERT_TRUE(roster.ok());
++    EXPECT_TRUE(roster.value.characters.empty());
++    EXPECT_TRUE(session->create_character("DeadlineHero", soon()).ok());
++}
++

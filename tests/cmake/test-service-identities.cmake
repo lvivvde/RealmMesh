@@ -1,6 +1,6 @@
 set(REALMMESH_TEST_SERVICE_TLS_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-service-tls")
 set(service_identity_outputs "${REALMMESH_TEST_SERVICE_TLS_DIRECTORY}/ca.pem")
-foreach(role IN ITEMS realm realm2 scene scene2 chat chat2 friend other)
+foreach(role IN ITEMS realm realm2 scene scene2 chat chat2 friend friend2 other)
     list(APPEND service_identity_outputs
         "${REALMMESH_TEST_SERVICE_TLS_DIRECTORY}/${role}.pem"
         "${REALMMESH_TEST_SERVICE_TLS_DIRECTORY}/${role}.key")

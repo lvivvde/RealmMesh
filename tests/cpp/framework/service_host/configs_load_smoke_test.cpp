@@ -20,6 +20,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace realm::service_host {
@@ -102,6 +103,11 @@ protected:
             const auto config = game::friends::load_friend_config(layered);
             EXPECT_EQ(config.max_requests, 100u);
             EXPECT_EQ(config.max_friends, 200u);
+            EXPECT_EQ(config.realm_ids.at("realm-dev-01.realm.service"), 1u);
+            EXPECT_EQ(config.requests_per_round, 64u);
+            EXPECT_EQ(config.request_lifetime, std::chrono::days{7});
+            EXPECT_EQ(config.idempotency_lifetime, std::chrono::days{1});
+            EXPECT_EQ(config.future_tolerance, std::chrono::seconds{30});
         } else if (name == "chat") {
             const auto config = game::chat::load_chat_config(layered);
             EXPECT_EQ(config.channels, (std::vector<std::uint64_t>{0, 1, 2}));
@@ -114,6 +120,25 @@ protected:
                 std::vector<std::string>{"realm-dev-01.realm.service"});
         } else {
             ADD_FAILURE() << "service without module loader: " << name;
+        }
+    }
+
+    static void expect_invalid_config(
+        const std::filesystem::path& root, const std::string& service,
+        const std::vector<std::pair<std::string, std::string>>& invalid,
+        auto loader) {
+        const auto file = root / "services" / (service + ".lua");
+        const auto original = read_file(file);
+        for (const auto& [from, to] : invalid) {
+            SCOPED_TRACE(to);
+            auto text = original;
+            const auto at = text.find(from);
+            ASSERT_NE(at, std::string::npos);
+            text.replace(at, from.size(), to);
+            std::ofstream(file) << text;
+            EXPECT_THROW(
+                static_cast<void>(loader(LayeredConfigLoader::load(root, service))),
+                std::invalid_argument);
         }
     }
 
@@ -158,11 +183,93 @@ TEST_F(ConfigsLoadSmokeTest, EveryServiceConfigLoadsThroughLayeredLoader) {
     }
 }
 
+TEST_F(ConfigsLoadSmokeTest, FriendConfigBoundsOneCompleteReplyAndPerRoundWork) {
+    test_support::TemporaryDirectory root("realmmesh-friend-config-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const std::vector<std::pair<std::string, std::string>> invalid{
+        {"max_friends = 200", "max_friends = 257"},
+        {"max_requests = 100", "max_requests = 257"},
+        {"max_requests = 100", "max_requests = 3.5"},
+        {"requests_per_round = 64", "requests_per_round = 0"},
+        {"requests_per_round = 64", "requests_per_round = 65"},
+        {"requests_per_round = 64", "requests_per_round = '32'"},
+        {"request_lifetime_seconds = 604800", "request_lifetime_seconds = 0"},
+        {"request_lifetime_seconds = 604800", "request_lifetime_seconds = 604801"},
+        {"idempotency_lifetime_seconds = 86400", "idempotency_lifetime_seconds = 86399"},
+        {"future_tolerance_seconds = 30", "future_tolerance_seconds = 31"},
+        {"friend_internal", "wrong_endpoint"},
+        {"max_pending_output_bytes = 131072", "max_pending_output_bytes = 1048577"}};
+    expect_invalid_config(root.path(), "friend", invalid, game::friends::load_friend_config);
+}
+
+TEST_F(ConfigsLoadSmokeTest, FriendRequiresExactRealmCertificateNames) {
+    test_support::TemporaryDirectory root("realmmesh-friend-identity-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/friend.lua";
+    const auto original = read_file(file);
+    constexpr std::string_view identity = "realm-dev-01.realm.service";
+    for (const std::string invalid :
+         {".realm.service", "*.realm.service", "realm\\000dev.realm.service"}) {
+        SCOPED_TRACE(invalid);
+        auto contents = original;
+        std::size_t replaced = 0;
+        for (auto at = contents.find(identity); at != std::string::npos;
+             at = contents.find(identity, at + invalid.size())) {
+            contents.replace(at, identity.size(), invalid);
+            ++replaced;
+        }
+        ASSERT_EQ(replaced, 2u);
+        std::ofstream(file) << contents;
+        EXPECT_THROW(
+            static_cast<void>(game::friends::load_friend_config(
+                LayeredConfigLoader::load(root.path(), "friend"))),
+            std::invalid_argument);
+    }
+}
+
+TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
+    test_support::TemporaryDirectory root("realmmesh-friend-defaults-");
+    std::filesystem::copy(
+        configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/friend.lua";
+    auto contents = read_file(file);
+    for (const auto key : {"requests_per_round", "request_lifetime_seconds",
+                           "idempotency_lifetime_seconds", "future_tolerance_seconds"}) {
+        const auto start = contents.find(key);
+        ASSERT_NE(start, std::string::npos);
+        const auto comma = contents.find(',', start);
+        ASSERT_NE(comma, std::string::npos);
+        contents.erase(start, comma - start + 1);
+    }
+    std::ofstream(file) << contents;
+    const auto loaded = game::friends::load_friend_config(
+        LayeredConfigLoader::load(root.path(), "friend"));
+    EXPECT_EQ(loaded.requests_per_round, 64u);
+    EXPECT_EQ(loaded.request_lifetime, std::chrono::days{7});
+    EXPECT_EQ(loaded.idempotency_lifetime, std::chrono::days{1});
+    EXPECT_EQ(loaded.future_tolerance, std::chrono::seconds{30});
+}
+
+TEST_F(ConfigsLoadSmokeTest, RealmCreateDeadlineRejectsInvalidBudgets) {
+    test_support::TemporaryDirectory root("realmmesh-create-config-");
+    std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto valid = game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
+    EXPECT_EQ(valid.create_timeout, std::chrono::milliseconds(6000));
+    EXPECT_EQ(valid.create_cleanup_reserve, std::chrono::milliseconds(1000));
+    const std::vector<std::pair<std::string, std::string>> invalid{
+        {"create_timeout_ms = 6000", "create_timeout_ms = 0"},
+        {"create_timeout_ms = 6000", "create_timeout_ms = 60001"},
+        {"create_timeout_ms = 6000", "create_timeout_ms = 'invalid'"},
+        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = -1"},
+        {"create_cleanup_reserve_ms = 1000", "create_cleanup_reserve_ms = 6000"}};
+    expect_invalid_config(root.path(), "realm", invalid, game::realm::load_realm_config);
+}
+
 TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeValues) {
     test_support::TemporaryDirectory root("realmmesh-chat-config-");
     std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
-    const auto file = root.path() / "services/chat.lua";
-    const auto original = read_file(file);
     const std::vector<std::pair<std::string, std::string>> invalid{
         {"channels = { 0, 1, 2 }", "channels = {[1]=0, [3]=1}"},
         {"channels = { 0, 1, 2 }", "channels = {1, 1}"},
@@ -171,11 +278,7 @@ TEST_F(ConfigsLoadSmokeTest, ChatConfigRejectsSparseDuplicateTypedAndOutOfRangeV
         {"pending_requests = 64", "pending_requests = 65"},
         {"operation_timeout_ms = 1000", "operation_timeout_ms = 1001"},
         {"queued_per_link = 8", "queued_per_link = 'eight'"}};
-    for (const auto& [from, to] : invalid) {
-        auto contents = original; const auto at = contents.find(from); ASSERT_NE(at, std::string::npos);
-        contents.replace(at, from.size(), to); { std::ofstream out(file); out << contents; }
-        EXPECT_THROW(static_cast<void>(game::chat::load_chat_config(LayeredConfigLoader::load(root.path(), "chat"))), std::invalid_argument);
-    }
+    expect_invalid_config(root.path(), "chat", invalid, game::chat::load_chat_config);
 }
 
 TEST_F(ConfigsLoadSmokeTest, LoginVerifyConfigLoadsThroughDedicatedLoader) {

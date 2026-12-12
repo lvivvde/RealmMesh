@@ -441,9 +441,65 @@ public:
         return revoke_lease(lease_id);
     }
 
-    std::vector<ServiceInstance> discover(const ServiceType& type) const {
-        const auto result = try_discover(type);
-        return result.value_or(std::vector<ServiceInstance>{});
+    std::optional<bool> registration_exists(
+        const ServiceType& type, std::string_view instance_id) const {
+        const auto prefix = type_prefix(type);
+        Json request{
+            {"key", base64_encode(prefix + std::string(instance_id))},
+            {"count_only", true},
+        };
+        if (instance_id.empty())
+            request["range_end"] = base64_encode(prefix_range_end(prefix));
+        Json response;
+        if (!call("/v3/kv/range", request, response)) return std::nullopt;
+        const auto revision = response.contains("header") &&
+                                      response.at("header").contains("revision")
+                                  ? json_integer(response.at("header").at("revision"))
+                                  : std::nullopt;
+        const auto count = response.contains("count")
+                               ? json_integer(response.at("count"))
+                               : std::optional<std::int64_t>{0};
+        if (!revision || *revision <= 0 || !count || *count < 0 ||
+            response.contains("error") || response.contains("kvs")) {
+            set_error("invalid etcd registration count response");
+            return std::nullopt;
+        }
+        return *count != 0;
+    }
+
+    std::optional<std::vector<ServiceInstance>> try_discover(
+        const ServiceType& type) const {
+        const auto prefix = type_prefix(type);
+        Json response;
+        if (!call(
+                "/v3/kv/range",
+                {
+                    {"key", base64_encode(prefix)},
+                    {"range_end", base64_encode(prefix_range_end(prefix))},
+                },
+                response)) {
+            return std::nullopt;
+        }
+
+        std::vector<ServiceInstance> instances;
+        try {
+            for (const auto& key_value : response.value("kvs", Json::array())) {
+                const auto decoded =
+                    base64_decode(key_value.at("value").get<std::string>());
+                if (!decoded.has_value()) continue;
+                const auto instance = decode_instance(Json::parse(*decoded));
+                if (instance.has_value() && instance->type == type) {
+                    instances.push_back(std::move(*instance));
+                }
+            }
+        } catch (const Json::exception& exception) {
+            set_error(
+                "invalid etcd range response: " +
+                std::string(exception.what()));
+            return std::nullopt;
+        }
+        std::ranges::sort(instances, {}, &ServiceInstance::instance_id);
+        return instances;
     }
 
     WatchId watch(const ServiceType& type, ServiceEventHandler handler) {
@@ -453,23 +509,9 @@ public:
         {
             const std::scoped_lock lock(mutex_);
             id = next_watch_id_++;
-            Watch watch_value{type, handler, {}, initial.has_value()};
-            if (initial.has_value()) {
-                for (const auto& instance : *initial) {
-                    watch_value.instances.emplace(
-                        instance.instance_id, instance);
-                }
-            }
-            watches_.emplace(id, std::move(watch_value));
+            watches_.emplace(id, Watch{type, std::move(handler), {}});
         }
-        if (initial.has_value()) {
-            for (const auto& instance : *initial) {
-                handler({ServiceEventKind::Added, instance});
-            }
-            const std::scoped_lock lock(mutex_);
-            const auto found = watches_.find(id);
-            if (found != watches_.end()) found->second.published = true;
-        }
+        publish(id, initial);
         wakeup_.notify_all();
         return id;
     }
@@ -500,53 +542,12 @@ public:
             {
                 const std::scoped_lock lock(mutex_);
                 const auto found = watches_.find(id);
-                if (found == watches_.end()) continue;
+                if (found == watches_.end() || found->second.refreshing)
+                    continue;
+                found->second.refreshing = true;
                 type = found->second.type;
             }
-            const auto discovered = try_discover(type);
-            if (!discovered.has_value()) continue;
-
-            std::map<std::string, ServiceInstance> next;
-            for (const auto& instance : *discovered) {
-                next.emplace(instance.instance_id, instance);
-            }
-            ServiceEventHandler handler;
-            std::vector<ServiceEvent> events;
-            {
-                const std::scoped_lock lock(mutex_);
-                const auto found = watches_.find(id);
-                if (found == watches_.end()) continue;
-                handler = found->second.handler;
-                found->second.published = false;
-                if (found->second.initialized) {
-                    for (const auto& [instance_id, instance] :
-                         found->second.instances) {
-                        const auto current = next.find(instance_id);
-                        if (current == next.end() ||
-                            current->second != instance) {
-                            events.push_back(
-                                {ServiceEventKind::Removed, instance});
-                        }
-                    }
-                }
-                for (const auto& [instance_id, instance] : next) {
-                    const auto previous =
-                        found->second.instances.find(instance_id);
-                    if (!found->second.initialized ||
-                        previous == found->second.instances.end() ||
-                        previous->second != instance) {
-                        events.push_back({ServiceEventKind::Added, instance});
-                    }
-                }
-                found->second.instances = std::move(next);
-                found->second.initialized = true;
-            }
-            for (const auto& event : events) handler(event);
-            {
-                const std::scoped_lock lock(mutex_);
-                const auto found = watches_.find(id);
-                if (found != watches_.end()) found->second.published = true;
-            }
+            publish(id, try_discover(type));
         }
     }
 
@@ -569,9 +570,58 @@ private:
         ServiceType type;
         ServiceEventHandler handler;
         std::map<std::string, ServiceInstance> instances;
-        bool initialized;
+        bool refreshing{true};
         bool published{false};
     };
+
+    void publish(
+        WatchId id,
+        const std::optional<std::vector<ServiceInstance>>& discovered) {
+        std::map<std::string, ServiceInstance> next;
+        if (discovered) {
+            for (const auto& instance : *discovered)
+                next.emplace(instance.instance_id, instance);
+        }
+
+        ServiceEventHandler handler;
+        std::vector<ServiceEvent> events;
+        {
+            const std::scoped_lock lock(mutex_);
+            const auto found = watches_.find(id);
+            if (found == watches_.end()) return;
+            auto& watch = found->second;
+            if (!discovered) {
+                watch.refreshing = false;
+                return;
+            }
+            if (watch.instances == next) {
+                watch.published = true;
+                watch.refreshing = false;
+                return;
+            }
+            const auto changes = [&](const auto& from,
+                                     const auto& to,
+                                     ServiceEventKind kind) {
+                for (const auto& [key, instance] : from) {
+                    const auto other = to.find(key);
+                    if (other == to.end() || other->second != instance)
+                        events.push_back({kind, instance});
+                }
+            };
+            changes(watch.instances, next, ServiceEventKind::Removed);
+            changes(next, watch.instances, ServiceEventKind::Added);
+            watch.instances = std::move(next);
+            watch.published = false;
+            handler = watch.handler;
+        }
+        for (const auto& event : events) handler(event);
+
+        const std::scoped_lock lock(mutex_);
+        const auto found = watches_.find(id);
+        if (found == watches_.end()) return;
+        found->second.published = true;
+        found->second.refreshing = false;
+    }
 
     static std::chrono::seconds refresh_delay(std::chrono::seconds ttl) {
         return std::max(std::chrono::seconds(1), ttl / 3);
@@ -625,41 +675,6 @@ private:
         Json response;
         return call(
             "/v3/lease/revoke", {{"ID", std::to_string(lease_id)}}, response);
-    }
-
-    std::optional<std::vector<ServiceInstance>> try_discover(
-        const ServiceType& type) const {
-        const auto prefix = type_prefix(type);
-        Json response;
-        if (!call(
-                "/v3/kv/range",
-                {
-                    {"key", base64_encode(prefix)},
-                    {"range_end", base64_encode(prefix_range_end(prefix))},
-                },
-                response)) {
-            return std::nullopt;
-        }
-
-        std::vector<ServiceInstance> instances;
-        try {
-            for (const auto& key_value : response.value("kvs", Json::array())) {
-                const auto decoded =
-                    base64_decode(key_value.at("value").get<std::string>());
-                if (!decoded.has_value()) continue;
-                const auto instance = decode_instance(Json::parse(*decoded));
-                if (instance.has_value() && instance->type == type) {
-                    instances.push_back(std::move(*instance));
-                }
-            }
-        } catch (const Json::exception& exception) {
-            set_error(
-                "invalid etcd range response: " +
-                std::string(exception.what()));
-            return std::nullopt;
-        }
-        std::ranges::sort(instances, {}, &ServiceInstance::instance_id);
-        return instances;
     }
 
     void set_error(std::string error) const {
@@ -739,7 +754,17 @@ bool EtcdServiceRegistry::unregister_instance(RegistrationId registration_id) {
 
 std::vector<ServiceInstance> EtcdServiceRegistry::discover(
     const ServiceType& type) const {
-    return impl_->discover(type);
+    return try_discover(type).value_or(std::vector<ServiceInstance>{});
+}
+
+std::optional<std::vector<ServiceInstance>> EtcdServiceRegistry::try_discover(
+    const ServiceType& type) const {
+    return impl_->try_discover(type);
+}
+
+std::optional<bool> EtcdServiceRegistry::registration_exists(
+    const ServiceType& type, std::string_view instance_id) const {
+    return impl_->registration_exists(type, instance_id);
 }
 
 WatchId EtcdServiceRegistry::watch(

@@ -2,6 +2,7 @@
 #include "realmmesh/game/friend/friend_config.hpp"
 #include "realmmesh/service_host/layered_config_lua.hpp"
 
+#include <cmath>
 #include <limits>
 #include <sol/sol.hpp>
 #include <stdexcept>
@@ -9,11 +10,12 @@
 namespace realm::game::friends {
 namespace {
 std::uint32_t positive(const sol::object& value, std::uint32_t maximum) {
-    if (!value.is<lua_Integer>() || value.as<lua_Integer>() < 1 ||
-        value.as<lua_Integer>() > maximum)
-        throw std::invalid_argument(
-            "friend configuration integer out of range");
-    return static_cast<std::uint32_t>(value.as<lua_Integer>());
+    if (value.get_type() != sol::type::number)
+        throw std::invalid_argument("friend configuration requires a number");
+    const auto number = value.as<double>();
+    if (!(number >= 1 && number <= maximum) || number != std::trunc(number))
+        throw std::invalid_argument("friend configuration integer out of range");
+    return static_cast<std::uint32_t>(number);
 }
 
 sol::table required_table(const sol::table& parent, const char* name) {
@@ -36,20 +38,39 @@ FriendConfig load_friend_config(const service_host::LayeredConfig& config) {
         positive(
             section.raw_get<sol::object>("max_requests"),
             common::friend_list_max)};
+    const auto budget = section.raw_get<sol::object>("requests_per_round");
+    if (budget.valid()) result.requests_per_round = positive(budget, 64);
+    const auto duration = [&](const char* name, std::uint32_t maximum,
+                              std::chrono::milliseconds& setting) {
+        const auto value = section.raw_get<sol::object>(name);
+        if (value.valid()) setting = std::chrono::seconds{positive(value, maximum)};
+    };
+    duration("request_lifetime_seconds", 604800, result.request_lifetime);
+    duration("idempotency_lifetime_seconds",
+             std::numeric_limits<std::uint32_t>::max(),
+             result.idempotency_lifetime);
+    duration("future_tolerance_seconds", 30, result.future_tolerance);
+    if (result.idempotency_lifetime < std::chrono::days{1})
+        throw std::invalid_argument("friend must retain mutations for 24 hours");
     std::size_t enabled = 0;
     for (const auto& listener : config.edge().transports) {
         if (!listener.enabled) continue;
         ++enabled;
-        if (listener.protocol != network::TransportProtocol::TlsTcp ||
+        if (listener.name != "friend_internal" ||
+            listener.protocol != network::TransportProtocol::TlsTcp ||
             !listener.tls || listener.tls->client_ca_file.empty() ||
             listener.tls->allowed_client_identities.empty() ||
             listener.tls->alpn != common::friend_alpn ||
-            listener.max_sessions > 64 ||
+            listener.max_sessions == 0 || listener.max_sessions > 64 ||
+            listener.max_pending_output_bytes == 0 ||
+            listener.max_pending_output_bytes > 1024 * 1024 ||
             listener.max_payload_size != common::friend_frame_max)
             throw std::invalid_argument(
                 "friend requires bounded internal mTLS");
         for (const auto& identity : listener.tls->allowed_client_identities) {
-            if (!identity.ends_with(".realm.service"))
+            if (!identity.ends_with(".realm.service") || identity.starts_with('.') ||
+                identity.find('*') != std::string::npos ||
+                identity.find('\0') != std::string::npos)
                 throw std::invalid_argument("friend requires Realm callers");
             result.realm_ids.emplace(
                 identity,

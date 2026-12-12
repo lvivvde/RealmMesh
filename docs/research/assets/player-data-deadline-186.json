@@ -1,0 +1,147 @@
+{
+  "reference": "71bc32f19222fe3d0d3efe4eff5c9e7e9e36edb6",
+  "test": "RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline",
+  "macos_arm64": [
+    {
+      "log": "deadline-probe-red.log",
+      "sha256": "e9a24fcc2c31e05cc510b4b02cf38007c8390a7138f100d00e26eec28c08ceb3",
+      "failure": [
+        "Expected: (elapsed) < (750ms), actual: 1560933125ns vs 750ms",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (6565 ms)"
+      ]
+    },
+    {
+      "log": "deadline-probe-red-repeat.log",
+      "sha256": "a7ba6fd09f0236cef2767ab0c9402c0048b1951cabceca6d6d6f0b1bdfd03028",
+      "failure": [
+        "Expected: (elapsed) < (750ms), actual: 1572191750ns vs 750ms",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (6347 ms)"
+      ]
+    },
+    {
+      "log": "deadline-control.log",
+      "sha256": "4bdaff156a617a19041fb194fd95c44c220a35d9727f2c3a026923199aa75bde",
+      "failure": [
+        "C++ exception with description \"realm did not open its port\" thrown in SetUp().",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (13801 ms)"
+      ]
+    },
+    {
+      "log": "deadline-control-valid.log",
+      "sha256": "837263867f6476ee33a122e3de3a4ea102ed59316860525166dfd5287c6291eb",
+      "failure": [
+        "Expected equality of these values:",
+        "Which is: 4-byte object <00-00 00-00>",
+        "Which is: 4-byte object <01-00 00-00>",
+        "Expected equality of these values:",
+        "Which is: 0",
+        "Which is: 3010",
+        "Value of: roster.value.characters.empty()",
+        "Actual: false",
+        "Expected: true",
+        "Value of: session->create_character(\"DeadlineHero\", soon()).ok()",
+        "Actual: false",
+        "Expected: true",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (5809 ms)"
+      ]
+    },
+    {
+      "log": "deadline-control-persistent.log",
+      "sha256": "b46c4df4415416e3f49a5f53dd256e18db287337515942fb271bb8eb78a25c83",
+      "failure": [
+        "Value of: session->create_character(\"DeadlineHero\", soon()).ok()",
+        "Actual: false",
+        "Expected: true",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (6308 ms)"
+      ]
+    },
+    {
+      "log": "deadline-persistent-red.log",
+      "sha256": "e1b99e915bfbfc479f996147cab6c7162dc9c9b979c0acaa302eb57bf407f19a",
+      "failure": [
+        "Expected: (elapsed) < (750ms), actual: 1572973083ns vs 750ms",
+        "[  FAILED  ] RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline (6393 ms)"
+      ]
+    }
+  ],
+  "driver": {
+    "linux_arm64": {
+      "sha256": "e93ad70a3db688664ab82a4a5b289d5b9d3bac0305826a054ab713ad006e5732",
+      "results": [
+        {
+          "mode": "sequence",
+          "operation_ms": 461,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "abort",
+          "operation_ms": 201,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "destroy",
+          "operation_ms": 202,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "commit",
+          "operation_ms": 203,
+          "operation_ok": false,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "isolated",
+          "kill_and_reap_ms": 254,
+          "exit_code": -9,
+          "reaped": true
+        }
+      ]
+    },
+    "macos_arm64": {
+      "sha256": "27b8c8d06b65ee0d72be675f2b48024d9032c62918b23bfdddd1a23ec14ff937",
+      "results": [
+        {
+          "mode": "sequence",
+          "operation_ms": 465,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "abort",
+          "operation_ms": 204,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "destroy",
+          "operation_ms": 204,
+          "operation_ok": true,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "commit",
+          "operation_ms": 201,
+          "operation_ok": false,
+          "ping_recovery": true,
+          "client_destroy_ms": 0
+        },
+        {
+          "mode": "isolated",
+          "kill_and_reap_ms": 253,
+          "exit_code": -9,
+          "reaped": true
+        }
+      ]
+    }
+  }
+}
