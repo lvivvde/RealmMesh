@@ -191,7 +191,31 @@ TEST(RealmWorkerTest, RejectsIncompleteRequestBeforeOpeningDatabase) {
     reject([](auto& request) { request.mutable_create()->clear_max_characters(); });
     reject([](auto& request) { request.mutable_create()->set_max_characters(1001); });
     reject([](auto& request) { request.clear_pool_wait_ms(); });
+    reject([](auto& request) { request.clear_command(); });
+    reject([](auto& request) { request.set_character_id(11); });
+    reject([](auto& request) { request.set_list(false); });
+    reject([](auto& request) {
+        request.set_character_id(11);
+        request.set_list(true);
+    });
     reject([](auto& request) { request.set_select_character(true); });
+    reject([](auto& request) {
+        request.set_character_id(11);
+        request.set_select_character(false);
+    });
+    reject([](auto& request) { request.mutable_train()->set_seq(1); });
+    reject([](auto& request) {
+        request.set_character_id(11);
+        request.mutable_train()->set_seq(0);
+    });
+    reject([](auto& request) { request.set_deliver_letter(false); });
+    reject([](auto& request) { request.set_equip_training_token(true); });
+    reject([](auto& request) { request.set_equip_star_chart_rubbing(false); });
+    reject([](auto& request) { request.set_redeem_supply(1); });
+    reject([](auto& request) {
+        request.set_character_id(11);
+        request.set_redeem_supply(0);
+    });
     pollfd incoming{server.native_handle(), POLLIN, 0};
     EXPECT_EQ(::poll(&incoming, 1, 0), 0);
 }

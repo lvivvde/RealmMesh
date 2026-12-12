@@ -180,6 +180,8 @@ private:
         Request request;
     };
 
+    [[nodiscard]] std::optional<edge::EdgeConnectionId> replacement_session(
+        const PendingData& data) const;
     void expire_data_requests();
     void process_next(edge::EdgeConnectionId id, Session& session);
     void process_party(edge::EdgeConnectionId id, Session& session,

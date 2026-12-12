@@ -357,6 +357,7 @@ Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_dura
 `InGameCreateKeepsPhaseErrorDuringPendingTraining` 核对训练阻塞时再次建角立即收到 `3003`。
 `PipelinedRequestsRunInArrivalOrder` 核对尚未完成选角时，紧随的训练会等待选角完成。
 `RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止和父端断开。
+该组还逐个操作验证参数不完整时在连接数据库前拒绝请求，Linux 和 macOS 使用各自的进程后端。
 还核对不完整的请求未发起数据库连接，真实建角结果能区分成功、名字占用和角色数达到上限。
 见[验收矩阵](../docs/specs/player-data-request-deadline.md#验收矩阵)。
 
