@@ -304,7 +304,8 @@ def send_latency(prefix, counts, samples, relative, errors):
         fields = series.setdefault(key, {})
         field = bound if part == "bucket" else part
         if (key not in expected or part not in {"bucket", "count", "sum"}
-                or (part == "bucket") != (bound is not None)
+                or (part == "bucket" and bound not in LATENCY_BOUNDS)
+                or (part != "bucket" and bound is not None)
                 or field in fields or value < 0 or (part != "sum" and not value.is_integer())):
             errors.append(f"{relative} 无效或重复的延迟样本 {name} {key}")
             continue
