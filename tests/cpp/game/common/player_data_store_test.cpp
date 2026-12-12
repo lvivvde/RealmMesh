@@ -1044,23 +1044,29 @@ TEST(PlayerDataTransactionTest, CharacterIdCollisionsShareTheOriginalBudget) {
         test_support::MongodProcess::TestCommands::Enabled);
     MongoPlayerDataStore store(
         mongod.uri(), test_support::MongodProcess::fresh_database(),
-        {.transaction_timeout = 250ms});
+        {.transaction_timeout = 425ms});
     store.provision_account({.account_id = 42, .account_name = "player",
                              .credential = "secret", .whitelisted = true});
-    static_cast<void>(mongod.eval("admin", R"js(
+    const auto before = mongod.eval("admin", R"js(
 const r = db.runCommand({configureFailPoint:'failCommand',mode:'alwaysOn',data:{
-  failCommands:['insert'],blockConnection:true,blockTimeMS:150,errorCode:11000,
+  failCommands:['insert'],blockConnection:true,blockTimeMS:125,errorCode:11000,
   errorExtraInfo:{keyPattern:{_id:1},keyValue:{_id:7001}}
 }});
 if (!r.ok) throw new Error(JSON.stringify(r));
-)js"));
+print(Number(r.count));
+)js");
     const auto started = std::chrono::steady_clock::now();
     EXPECT_THROW(static_cast<void>(store.create_character(42, 1, "Ranger", 3)), PlayerDataError);
     const auto elapsed = std::chrono::steady_clock::now() - started;
-    static_cast<void>(mongod.eval("admin", R"js(
+    const auto after = mongod.eval("admin", R"js(
 const r = db.runCommand({configureFailPoint:'failCommand',mode:'off'});
-if (!r.ok || Number(r.count) < 2) throw new Error(JSON.stringify(r));
-)js"));
+if (!r.ok) throw new Error(JSON.stringify(r));
+print(Number(r.count));
+)js");
+    const auto attempts = std::stoi(after) - std::stoi(before);
+    RecordProperty("collision_attempts", attempts);
+    EXPECT_GE(attempts, 2);
+    EXPECT_LE(attempts, 4);
     EXPECT_LT(elapsed, 750ms);
     EXPECT_TRUE(store.list_characters(42, 1).characters.empty());
     EXPECT_EQ(store.create_character(42, 1, "Ranger", 3).outcome, CreateCharacterOutcome::Created);
