@@ -16,7 +16,10 @@
 - [`EtcdServiceRegistry`](../framework/cluster/src/etcd_service_registry.cpp) 首次注册用事务要求实例键不存在。
   同一个后台维护线程先处理需要续约的注册，再执行 Watch 差分。关闭 `background_maintenance` 后，
   `poll_once()` 只推进 Watch，调用者还要定期调用 `refresh_registration()`。
-- 续约先申请新 Lease，依次改写实例键和 `put_leased()` 已成功登记的附属键，再切换本地记录并尝试撤销旧 Lease。
+- 续约先申请新 Lease。更新实例键的事务要求该键仍绑定本地记录中的旧 Lease。
+  比较失败时只能按首次注册的条件申请空位。同名实例已接管时，迟到的续约不能改写它的地址，
+  旧进程注销时也只撤销自己持有的 Lease。
+- 实例键更新成功后，逐个改写 `put_leased()` 已成功登记的附属键，再切换本地记录并尝试撤销旧 Lease。
   这些写入各自提交。中途失败时会尝试撤销新 Lease，已改写的键可能消失。
   停止续约后，仍绑定在 Lease 上的键随其过期移除。
 
@@ -35,6 +38,8 @@
 
 [`EtcdServiceRegistryTest`](../tests/cpp/framework/cluster/etcd_service_registry_test.cpp) 验证附属键续约和快照交付顺序，
 [`ServiceRegistryTest`](../tests/cpp/framework/cluster/service_registry_test.cpp) 验证注销、实例选择和旧回调隔离。
+同名接替见 [`FriendJourneyTest`](../tests/cpp/game/friend/friend_journey_test.cpp) 的
+`DelayedRenewalCannotReplaceOrRemoveTheNewFriendInstance`，使用真实 etcd 核对续约和注销后的可达性。
 
 ## 队列、帧线程与生命周期
 
