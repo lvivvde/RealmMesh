@@ -4,6 +4,7 @@
 #include "realmmesh/edge/edge_runtime.hpp"
 #include "realmmesh/game/common/chat_protocol.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
+#include "realmmesh/game/common/friend_client.hpp"
 #include "realmmesh/game/common/scene_protocol.hpp"
 #include "realmmesh/game/realm/character_name.hpp"
 #include "realmmesh/game/realm/realm_chat.hpp"
@@ -108,6 +109,30 @@ std::optional<RealmSessionPhase> RealmSessions::phase(
     const auto found = sessions_.find(session);
     if (found == sessions_.end()) return std::nullopt;
     return found->second.phase;
+}
+
+RealmSessions::FriendCall RealmSessions::prepare_friend_call(
+    edge::EdgeConnectionId id,
+    common::friend_wire::FriendRequest request,
+    std::chrono::steady_clock::time_point deadline) {
+    if (request.account_id() != 0 || request.has_actor()) return {};
+    const auto found = sessions_.find(id);
+    if (found == sessions_.end()) return {};
+    auto& session = found->second;
+    if (session.phase != RealmSessionPhase::InGame || !session.character) return {};
+    if (!session.friend_authorization)
+        session.friend_authorization = std::make_shared<FriendAuthorization>();
+    request.set_account_id(session.account_id);
+    request.mutable_actor()->set_realm_id(realm_id);
+    request.mutable_actor()->set_character_id(session.character->character_id);
+    return [authorization = std::weak_ptr{session.friend_authorization},
+            request = std::move(request), deadline](common::FriendClient& client) {
+        if (authorization.expired())
+            return common::FriendCallResult{
+                .reply = common::friend_result(common::friend_wire::FORBIDDEN),
+                .state = common::FriendCallState::IdentityRejected};
+        return client.call(request, deadline);
+    };
 }
 
 bool RealmSessions::handle(

@@ -229,7 +229,7 @@ _Avoid_: Chat Receipt（发送受理边界）、已送达水位、历史游标
 _Avoid_: 好友模块（无法表达独立服务边界）、账号好友（关系属于角色）
 
 **Friend Client**（好友服务调用端）
-调用服务通过它从 Service Resolver 取得获准实例的地址，在截止时间内以同一请求身份切换实例并确认结果。
+Realm 在调用前用已选角的 Realm Session 绑定操作者。好友服务调用端从 Service Resolver 取得获准实例的地址，在截止时间内以同一请求身份切换实例并确认结果。
 _Avoid_ 玩家客户端、好友服务实例
 
 **Friendship**（好友关系）:

@@ -1,6 +1,7 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
 
 #include "realmmesh/game/common/edge_protocol.hpp"
+#include "realmmesh/game/common/friend_client.hpp"
 #include "realmmesh/game/common/realm_protocol.hpp"
 #include "realmmesh/game/common/scene_protocol.hpp"
 #include "realmmesh/game/realm/training_rule.hpp"
@@ -136,6 +137,42 @@ protected:
     RecordingOutbox outbox_;
     std::optional<RealmSessions> sessions_;
 };
+
+TEST_F(RealmSessionsTest, FriendCallsRequireTheCurrentSelectedCharacter) {
+    auto& realm = sessions();
+    common::friend_wire::FriendRequest inbox;
+    inbox.set_operation(common::friend_wire::LIST_REQUESTS);
+    const auto prepare = [&](EdgeConnectionId id) {
+        return realm.prepare_friend_call(id, inbox, std::chrono::steady_clock::now() + 2s);
+    };
+    EXPECT_FALSE(prepare(first));
+    const auto character = enter_game(first);
+    EXPECT_TRUE(prepare(first));
+    realm.enter(second, account);
+    EXPECT_FALSE(prepare(first));
+    EXPECT_FALSE(prepare(second));
+    common::SelectCharacter select;
+    select.set_character_id(character);
+    request(second, select, 3);
+    ASSERT_TRUE(common::decode_character_selected(reply(second)));
+    EXPECT_TRUE(prepare(second));
+    realm.closed(second);
+    EXPECT_FALSE(prepare(second));
+}
+
+TEST_F(RealmSessionsTest, FriendCallsRejectCallerSuppliedIdentity) {
+    auto& realm = sessions();
+    static_cast<void>(enter_game(first));
+    common::friend_wire::FriendRequest list;
+    list.set_operation(common::friend_wire::LIST_BLOCKLIST);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    list.set_account_id(123);
+    EXPECT_FALSE(realm.prepare_friend_call(first, list, deadline));
+    list.clear_account_id();
+    list.mutable_actor()->set_realm_id(1);
+    list.mutable_actor()->set_character_id(7);
+    EXPECT_FALSE(realm.prepare_friend_call(first, list, deadline));
+}
 
 TEST_F(RealmSessionsTest, SceneWireContractsAreNotHandledBeforeServiceWiring) {
     auto& realm = sessions();

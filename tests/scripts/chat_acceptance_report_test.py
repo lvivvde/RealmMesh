@@ -416,6 +416,7 @@ class ReportContract(unittest.TestCase):
     def test_configure_failure_is_archived(self):
         fallback = self.output / "configure-failure"
         environment = os.environ.copy()
+        environment.pop("COPYFILE_DISABLE", None)
         environment["REALMMESH_CHAT_ACCEPTANCE_FALLBACK_DIRECTORY"] = str(
             fallback
         )
@@ -446,10 +447,18 @@ class ReportContract(unittest.TestCase):
         reports = list(fallback.glob("*/report.md"))
         self.assertEqual(len(reports), 1)
         self.assertIn("configure-failed", reports[0].read_text())
+        run = reports[0].parent
+        files = ("metadata.json", "report.md", "configure.log")
         with tarfile.open(archive) as evidence:
-            for name in ("metadata.json", "report.md", "configure.log"):
-                path = reports[0].parent / name
-                self.assertEqual(evidence.extractfile(str(path.relative_to(fallback))).read(), path.read_bytes())
+            self.assertCountEqual(
+                evidence.getnames(),
+                [run.name, *(f"{run.name}/{name}" for name in files)],
+            )
+            self.assertTrue(evidence.getmember(run.name).isdir())
+            for name in files:
+                member = evidence.getmember(f"{run.name}/{name}")
+                self.assertTrue(member.isfile())
+                self.assertEqual(evidence.extractfile(member).read(), (run / name).read_bytes())
 
 
 if __name__ == "__main__":

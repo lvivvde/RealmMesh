@@ -509,7 +509,9 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 
 服务只开放一个名为 `friend_internal` 的监听端点，最多 64 条会话，每连接待发送上限为 1 MiB。`friend.requests_per_round` 控制每轮可提交的请求数，默认 64，允许 1 至 64。上述设置及申请与修改的时间设置位于 [friend.lua](../configs/services/friend.lua)。
 
-请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 从已选角会话取 `account_id` 与 `actor`。好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。调用者配置使用完整的 Realm DNS 名，拒绝前导点、通配符和内嵌的空字符。名单查询只认操作者，省略目标、修改编号和签发时间。
+请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 内部调用 `RealmSessions::prepare_friend_call` 时只提供连接编号、操作请求与单调时钟截止时间。未入场、未选角、会话已失效，或请求预填了非零 `account_id` 或任何 `actor` 时，返回空任务。其余请求由 Realm 填入会话账号与当前所选角色。工作线程开始执行时若原会话已经关闭或被顶替，任务在本地返回 `IdentityRejected`、`FORBIDDEN` 和零次尝试。
+
+好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。调用者配置使用完整的 Realm DNS 名，拒绝前导点、通配符和内嵌的空字符。名单查询只认操作者，省略目标、修改编号和签发时间。
 
 | operation | 语义 |
 |---|---|
@@ -549,7 +551,7 @@ Realm 建角允许至多 16 个 Unicode 码点，每个码点至多 4 字节。�
 | `state` | 调用端行为 |
 |---|---|
 | `Replied` | 已取得业务结果或参数校验失败。包括 FORBIDDEN、EXPIRED、ID_CONFLICT、LIST_FULL 和 BLOCKED，直接交给调用者处理 |
-| `IdentityRejected` | 身份配置无效、证书校验失败、收到明确的 TLS 拒绝或 ALPN 不匹配，停止尝试，检查双方证书和允许列表 |
+| `IdentityRejected` | Realm 任务执行前会话失效，或调用端身份配置无效、证书校验失败、收到明确的 TLS 拒绝或 ALPN 不匹配，停止尝试 |
 | `NoInstance` | 完整快照中没有获准且地址可用的端点，未拨号 |
 | `Unavailable` | 无完整快照，或连接失败、回复缺失、服务返回 UNAVAILABLE。已有快照时，可在预算内换实例 |
 | `Busy` | 客户端满额直接拒绝。若实例返回 BUSY，可在预算内换实例 |
