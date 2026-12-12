@@ -165,7 +165,7 @@ TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
         {"/v3/lease/grant", R"({"ID":"11","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/grant", R"({"ID":"12","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -184,7 +184,13 @@ TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
     EXPECT_EQ(requests[0].at("TTL"), "9");
     EXPECT_EQ(
         requests[1].at("success").at(0).at("requestPut").at("lease"), "11");
-    EXPECT_EQ(requests[3].at("lease"), "12");
+    const auto& previous = requests[3].at("compare").at(0);
+    EXPECT_EQ(previous.at("key"), base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(previous.at("target"), "LEASE");
+    EXPECT_EQ(previous.at("result"), "EQUAL");
+    EXPECT_EQ(previous.at("lease"), "11");
+    EXPECT_EQ(
+        requests[3].at("success").at(0).at("requestPut").at("lease"), "12");
     EXPECT_EQ(requests[4].at("ID"), "11");
     EXPECT_EQ(requests[5].at("ID"), "12");
 }
@@ -549,7 +555,7 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/grant", R"({"ID":"42","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
@@ -566,9 +572,9 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 8U);
-    EXPECT_EQ(
-        requests[4].at("key"), base64("/realmmesh/services/gateway/gateway-01"));
-    EXPECT_EQ(requests[4].at("lease"), "42");
+    const auto& instance = requests[4].at("success").at(0).at("requestPut");
+    EXPECT_EQ(instance.at("key"), base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(instance.at("lease"), "42");
     EXPECT_EQ(requests[5].at("key"), base64(budget_key));
     EXPECT_EQ(requests[5].at("value"), base64(budget_value));
     EXPECT_EQ(requests[5].at("lease"), "42");
@@ -585,7 +591,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"52","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -602,11 +608,12 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 7U);
-    for (std::size_t index = 3; index < requests.size(); ++index) {
-        if (requests[index].contains("key")) {
-            EXPECT_NE(requests[index].at("key"), base64(budget_key));
-        }
-    }
+    const auto& writes = requests[4].at("success");
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.at(0).at("requestPut").at("key"),
+              base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(requests[5].at("ID"), "51");
+    EXPECT_EQ(requests[6].at("ID"), "52");
 }
 
 TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
@@ -619,7 +626,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
         {"/v3/kv/put", R"({})", {}},
         {"/v3/kv/put", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"62","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},

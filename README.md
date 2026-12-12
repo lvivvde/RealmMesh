@@ -496,6 +496,8 @@ UDP 与 TCP 端口空间）。
 
 调用服务在工作线程共用 [FriendClient](game/common/include/realmmesh/game/common/friend_client.hpp)，传入持续维护订阅的 Service Registry、服务 CA、调用方证书链和私钥。`FriendClientOptions::server_identities` 逐项配置实例编号与服务端证书的精确 DNS SAN，例如将 `friend-dev-01` 映射到 `friend-dev-01.friend.service`。先在调用方登记新实例的身份，再启动新实例。etcd 只提供地址。调用方须先停止使用客户端、调用 `stop()`，再销毁注册表。故障时按[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)处理未知结果。[多实例验证](tests/README.md#好友服务)
 
+同名重启前，须成功查询 etcd 并确认旧实例已注销或租约已过期。查询失败时继续等待。新进程可更换端口，调用方仍按该实例编号核对证书。若更换了证书上的 DNS SAN，须同步更新调用方的允许列表。短暂失去所有获准实例时，保留待确认修改的原编号和签发时间，待新快照到达后再确认。
+
 ## 配置
 
 启动配置位于 `configs/`，按 `common/` + `services/<name>.lua` 分层装载，拓扑由
