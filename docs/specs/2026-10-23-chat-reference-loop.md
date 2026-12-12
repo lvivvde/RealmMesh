@@ -3,7 +3,7 @@
 - 日期：2026-10-23；路线图阶段 5；跟踪父任务 [#175](https://github.com/lvivvde/RealmMesh/issues/175)。
 - 状态：规格PR #181已合并；C1–C4已落地；C5（#180）已实现组合故障矩阵与冻结报告入口。双平台当前源码全量、各三次完整Chat及CI归档仍按阶段门禁记录，本文不声明跨机器或容量验收通过。
 - 前置：Scene S1–S5 已合并，父任务 #160 完成；验收见 [Scene S5 记录](../research/scene-s5-acceptance-2026-10-23.md)。
-- 术语见 [CONTEXT](../../CONTEXT.md)，受理与排序边界见 [ADR-0016](../adr/0016-chat-online-channel-order-and-receipt.md)。
+- 术语见 [GLOSSARY](../../GLOSSARY.md)，受理与排序边界见 [ADR-0016](../adr/0016-chat-online-channel-order-and-receipt.md)。
 
 ## 范围
 

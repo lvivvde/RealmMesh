@@ -1,5 +1,17 @@
 # Linux ARM64 开发环境
 
+## 进入已有的 Lima 开发机
+
+本机 Lima 的 `ubuntu` 实例已经配置 Git 并构建过 RealmMesh。进入后核对当前分支和改动，确认要验证的版本。
+
+```bash
+ssh lima-ubuntu
+cd /home/edwin.guest/code/RealmMesh
+git status --short --branch
+```
+
+连接使用本机 `~/.ssh/config` 和 Lima 生成的配置。SSH 认证材料与 Git 凭据留在仓库外。
+
 ## 安装与构建
 
 Linux x86_64 与 ARM64（`aarch64`）共用 dev preset。三个安装脚本按宿主架构

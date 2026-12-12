@@ -711,7 +711,7 @@ Mac 与 Lima 先后进行：先测 Mac（Lima 空闲），Mac 的完整验证与
 
 - **after 副本 `lua-hpp` 预热多编 14 个（两平台相同）。** after 副本先跑 `gateway-hpp`、再跑 `lua-hpp`。`measure.py` 退出时会再写一次探针文件的原始字节（`edited()` 的收尾），使 `gateway_runtime.hpp` 的 mtime 晚于最后一次复位构建；于是下一次构建（`lua-hpp` 预热）先补编这 14 个 runtime 消费者，记为 24 次。预热不计入统计；随后的预热复位与 5 组正式样本都是 10 次。同一探针连续调用不受影响，因为下一次调用写的正是同一个文件。before 两份副本各只测一个探针，没有这个现象。
 - **资源。** 进程树 RSS 峰值 Mac `gateway-hpp` 为 2239 MiB（before）/ 1685 MiB（after），`lua-hpp` 为 2575 / 1258 MiB；最低可用内存约 17806 MiB，内存压力等级一直为 1，swap 没有增长。Lima `gateway-hpp` 为 1974 / 1283 MiB，`lua-hpp` 为 2009 / 1379 MiB；最低可用内存 1443 MiB，内存压力等级为 0，swap 没有增长，没有 OOM。Lima 的 `/tmp`（tmpfs）测前已用 89%，与 P3b 记录相同，不是本次所致；构建临时文件经 `TMPDIR` 放在磁盘上。 所有工具调用都以 0 退出。
-- **守卫与测试取舍。** 审查后删去 `gateway_headers_test` 中与 `config_headers_test` 重复的配置缺省值用例，以及对 `GatewayEvent::established` 的断言（`established` 在 [CONTEXT.md](../../CONTEXT.md) 是要避免的旧称；字段改名不在本票范围）。两个守卫各写一份 `CompleteType` 概念，没有为一行代码新建测试支持头。
+- **守卫与测试取舍。** 审查后删去 `gateway_headers_test` 中与 `config_headers_test` 重复的配置缺省值用例，以及对 `GatewayEvent::established` 的断言（`established` 在 [GLOSSARY.md](../../GLOSSARY.md) 是要避免的旧称；字段改名不在本票范围）。两个守卫各写一份 `CompleteType` 概念，没有为一行代码新建测试支持头。
 - **链接扇出未变。** `gateway_runtime.hpp` 扰动仍触发 22 个原有产物重链，`lua_runtime.hpp` 扰动仍触发 53 个原有产物重链；链接等待由 P4 处理。
 - **CMake 3.20 未实跑**；本阶段的 CMake 改动只有新增一个 `realm_add_gtest`，没有用到新于 3.20 的特性。
 

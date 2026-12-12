@@ -1,6 +1,8 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+本项目用 GitHub Issues 跟踪任务，跨服务的设计细节见[仓库规格](../specs/)。操作 issue 使用 `gh` CLI。
+
+向 AI 交付开发任务时，可按[开发协作任务模板](../../.github/ISSUE_TEMPLATE/development-task.md)描述预期行为、范围和验收条件。已有 issue 可直接补在原处。分诊时，如果另一位开发者只读这张单和它链接的资料就能判断结果，就适用 [`ready-for-agent`](triage-labels.md)。
 
 ## Conventions
 

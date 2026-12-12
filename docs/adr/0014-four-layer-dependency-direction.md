@@ -37,7 +37,7 @@ status: accepted
 3. **新建 `framework/edge`**，承载与游戏无关的边缘连接运行时：
    - 迁入连接表、事件与命令的有界队列、QUIC 与 TLS/TCP 接入、pending→established 握手闸门、来源地址归一化，以及运行时参数；
    - 去掉 `Gateway` 前缀，例如 `GatewayRuntime`→`EdgeRuntime`；
-   - 引入术语 **Edge Connection（边缘连接）**，对应 `EdgeConnectionId`。Edge Session 保持网关侧带登录阶段的原义，Realm Session 与 Edge Session 都绑定在某条 Edge Connection 上。术语随该 PR 写入 `CONTEXT.md`；
+   - 引入术语 **Edge Connection（边缘连接）**，对应 `EdgeConnectionId`。Edge Session 保持网关侧带登录阶段的原义，Realm Session 与 Edge Session 都绑定在某条 Edge Connection 上。术语随该 PR 写入 `GLOSSARY.md`；
    - 凭据入口、`send_handoff` 等 Primary Transport 适配、登录管线、准入、账号拉取与消费存储留在 `game/gateway`；
    - Realm 改为依赖 `framework/edge`。
 4. **`framework/service_host` 改为通用宿主加 `ServiceModule` 接口**，先迁 Queue 与 LoginVerify：
