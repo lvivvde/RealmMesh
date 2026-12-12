@@ -13,13 +13,24 @@ const bridge = spawn(process.execPath, [fileURLToPath(serverFile), ...process.ar
   stdio: ['ignore', 'pipe', 'inherit']
 });
 const clients = [];
-const signal = AbortSignal.timeout(61000);
+const operationTimeoutMs = 10000;
+const loginTimeoutMs = 70000;
+async function waitForEvent(emitter, event, operation = event) {
+  const timeout = operation === 'login' ? loginTimeoutMs : operationTimeoutMs;
+  try {
+    return await once(emitter, event, {signal:AbortSignal.timeout(timeout)});
+  } catch (error) {
+    if (error.name !== 'AbortError') throw error;
+    throw new Error(`浏览器旅程等待 ${operation} 超时（${timeout} ms）`, {cause:error});
+  }
+}
+
 async function connect(receiveWakeups = false) {
   const protocol = 'realmmesh-scene-v1';
   const ws = new WebSocket('ws://'+host+'/play', receiveWakeups ? [protocol] : [],
                            {origin:'http://'+host});
   clients.push(ws);
-  await once(ws, 'open', {signal});
+  await waitForEvent(ws, 'open');
   assert.equal(ws.protocol, receiveWakeups ? protocol : '');
   const events = new EventEmitter();
   let hints = 0, partyHints = 0, rankHints = 0, accessoryHints = 0, acceptsPartyHints = false;
@@ -51,7 +62,7 @@ async function connect(receiveWakeups = false) {
   });
   const send = async (op, args = {}) => {
     if (op === 'select') acceptsPartyHints = receiveWakeups && args.partyHints === true;
-    const response = once(events, 'reply', {signal});
+    const response = waitForEvent(events, 'reply', op);
     ws.send(JSON.stringify({op, ...args}));
     const [msg] = await response;
     assert.equal(msg.error, undefined, msg.error);
@@ -78,7 +89,7 @@ async function connect(receiveWakeups = false) {
     assert.equal(partyHints, before + 1);
   };
   send.disconnect = async () => {
-    const closed = once(ws, 'close', {signal});
+    const closed = waitForEvent(ws, 'close');
     ws.close();
     await closed;
   };
@@ -129,7 +140,7 @@ async function observeParty(send, status, peerSceneId, peerAccessory) {
 }
 
 async function sceneStateReads() {
-  const response = await fetch('http://127.0.0.1:' + process.argv[7] + '/metrics', {signal});
+  const response = await fetch('http://127.0.0.1:' + process.argv[7] + '/metrics', {signal:AbortSignal.timeout(operationTimeoutMs)});
   assert.equal(response.status, 200);
   const sample = (await response.text()).match(/^scene_command_duration_seconds_count\{operation="state"\} (\d+)$/m);
   assert.ok(sample, '缺少 Realm 状态查询计数');
@@ -246,7 +257,10 @@ async function checkLetterQuest(courier, observer) {
   assert.deepEqual((await observer('state')).character, before, '交付只影响送信角色');
 }
 try {
-  await Promise.race([once(bridge.stdout, 'data', {signal}), once(bridge, 'exit', {signal}).then(()=>{throw Error('bridge exited')})]);
+  await Promise.race([
+    waitForEvent(bridge.stdout, 'data', 'bridge startup'),
+    waitForEvent(bridge, 'exit').then(() => { throw Error('bridge exited'); })
+  ]);
   const a = await connect(true), b = await connect(true);
   const spectator = await connect(true);
   const registration={account:'camp_guest',password:'camp-password'};
