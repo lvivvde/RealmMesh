@@ -324,6 +324,19 @@ class ReportContract(unittest.TestCase):
                     self.assertTrue(any(metric in error for error in errors), errors)
             sample.write_text(original)
 
+    def test_histogram_bucket_cannot_replace_count_or_sum(self):
+        sample = self.case_dir(self.service) / "metrics-chat.prom"
+        original = sample.read_text()
+        metric = "chat_send_duration_seconds"
+        for component in ("count", "sum"):
+            with self.subTest(component=component):
+                line = next(row for row in original.splitlines() if row.startswith(f"{metric}_{component}"))
+                bucket = f'{metric}_bucket{{outcome="accepted",le="{component}"}} 1'
+                sample.write_text(original.replace(line, bucket))
+                errors = []
+                report.metric_evidence(self.output, errors)
+                self.assertTrue(any(metric in error for error in errors), errors)
+
     def test_other_cases_cannot_fill_in_for_missing_http_samples(self):
         self.write_evidence()
         for name, filename in (
