@@ -1159,6 +1159,8 @@ TEST_F(FriendJourneyTest, ConcurrentRecipientsShareTheApplicantsLastFriendSlot) 
     EXPECT_EQ(pending.entries(0).character().character_id(), 11u);
 
     ASSERT_EQ(rpc(request(REMOVE, 1, winner)).status(), OK);
+    const auto& accepted = winner == 2 ? accept_two : accept_three;
+    EXPECT_EQ(rpc(accepted).status(), FRIEND_ADDED);
     EXPECT_EQ(rpc(refused).status(), LIST_FULL);
     EXPECT_EQ(rpc(crossed).status(), LIST_FULL);
     rpc.expect_empty(LIST_FRIENDS, 1);
