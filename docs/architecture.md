@@ -45,7 +45,9 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 ## Friend Service
 
-`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列、好友名单和好友黑名单。Realm 可通过 `game/common` 的 `FriendClient` 调用好友服务。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列、好友名单和好友黑名单。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+
+Realm 的帧线程通过 `RealmSessions::prepare_friend_call` 将操作绑定到当前已选角的会话。调用方把返回的任务交给工作线程，执行时传入 `game/common` 的 `FriendClient`。任务只保留请求、绝对截止时间和对会话授权的弱引用，工作线程无需读取会话表。关闭或顶替使尚未开始的任务失效。已经开始的调用仍按原身份和截止时间完成或重试，旧会话结束不能证明修改未提交。Realm 的客户端消息入口不接受好友 RPC。
 
 `FriendClient` 通过 Service Resolver 订阅 `friend`。etcd 的每个订阅同时只进行一次刷新，从发起查询到交付完这一批事件为止。初始快照也遵守这一顺序，避免注销事件先于加入事件送达，或迟到的查询把已移除的实例加回缓存。查询与回调都在注册表锁外执行。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。
 

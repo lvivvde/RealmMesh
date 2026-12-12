@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,15 @@ class EdgeRuntime;
 
 namespace realm::observability {
 class Logger;
+}
+
+namespace realmmesh::protocol::friends::v1 {
+class FriendRequest;
+}
+
+namespace realm::game::common {
+class FriendClient;
+struct FriendCallResult;
 }
 
 namespace realm::game::realm {
@@ -88,6 +98,12 @@ public:
     [[nodiscard]] std::optional<RealmSessionPhase> phase(
         edge::EdgeConnectionId session) const;
 
+    using FriendCall = std::function<common::FriendCallResult(common::FriendClient&)>;
+    [[nodiscard]] FriendCall prepare_friend_call(
+        edge::EdgeConnectionId session,
+        ::realmmesh::protocol::friends::v1::FriendRequest request,
+        std::chrono::steady_clock::time_point deadline);
+
     /// 处理已入场会话的 Realm 业务请求。未识别、解码失败或未入场时返回 false。
     [[nodiscard]] bool handle(
         edge::EdgeConnectionId session, std::span<const std::byte> payload);
@@ -134,10 +150,12 @@ private:
             std::chrono::steady_clock::time_point::max()};
     };
 
+    struct FriendAuthorization {};
     struct Session {
         std::uint64_t account_id{0};
         RealmSessionPhase phase{RealmSessionPhase::Selecting};
         std::optional<common::RealmCharacter> character;
+        std::shared_ptr<FriendAuthorization> friend_authorization;
         common::PartyState party;
         std::optional<std::uint64_t> pending_data;
         std::deque<Request> waiting;
