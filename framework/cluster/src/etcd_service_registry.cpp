@@ -8,11 +8,13 @@
 #include <charconv>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace realm::cluster {
@@ -187,11 +189,15 @@ std::optional<ServiceInstance> decode_instance(const Json& value) {
             const auto protocol = parse_protocol(
                 endpoint_value.at("protocol").get<std::string>());
             if (!protocol.has_value()) return std::nullopt;
+            const auto& port = endpoint_value.at("port");
+            if (!port.is_number_unsigned()) continue;
+            const auto number = port.get<std::uint64_t>();
+            if (!number || number > std::numeric_limits<std::uint16_t>::max()) continue;
             instance.endpoints.push_back({
                 .name = endpoint_value.at("name").get<std::string>(),
                 .protocol = *protocol,
                 .address = endpoint_value.at("address").get<std::string>(),
-                .port = endpoint_value.at("port").get<std::uint16_t>(),
+                .port = static_cast<std::uint16_t>(number),
             });
         }
         if (instance.instance_id.empty() || instance.node_id.empty() ||
@@ -215,6 +221,20 @@ std::optional<std::int64_t> json_integer(const Json& value) {
         return std::nullopt;
     }
     return result;
+}
+
+std::optional<std::int64_t> range_count(const Json& response) {
+    if (response.contains("error") ||
+        !response.contains("header") ||
+        !response.at("header").contains("revision") ||
+        (response.contains("more") && response.at("more") != false))
+        return std::nullopt;
+    const auto revision = json_integer(response.at("header").at("revision"));
+    if (!revision || *revision <= 0) return std::nullopt;
+    if (!response.contains("count")) return 0;
+    const auto count = json_integer(response.at("count"));
+    if (!count || *count < 0) return std::nullopt;
+    return count;
 }
 
 bool valid_instance(const ServiceInstance& instance) {
@@ -305,33 +325,10 @@ public:
         if (!lease.has_value()) return {RegistryStatus::Unavailable};
 
         const auto key = instance_key(instance);
-        Json response;
-        const Json request = {
-            {"compare",
-             Json::array({{
-                 {"key", base64_encode(key)},
-                 {"target", "VERSION"},
-                 {"result", "EQUAL"},
-                 {"version", "0"},
-             }})},
-            {"success",
-             Json::array({{
-                 {"requestPut",
-                  {
-                      {"key", base64_encode(key)},
-                      {"value",
-                       base64_encode(encode_instance(instance).dump())},
-                      {"lease", std::to_string(*lease)},
-                  }},
-             }})},
-        };
-        if (!call("/v3/kv/txn", request, response)) {
+        const auto status = publish_instance(instance, key, *lease);
+        if (status != RegistryStatus::Success) {
             static_cast<void>(revoke_lease(*lease));
-            return {RegistryStatus::Unavailable};
-        }
-        if (!response.value("succeeded", false)) {
-            static_cast<void>(revoke_lease(*lease));
-            return {RegistryStatus::AlreadyExists};
+            return {status};
         }
 
         const std::scoped_lock lock(mutex_);
@@ -360,17 +357,17 @@ public:
 
         const auto new_lease = grant_lease(registration.lease_ttl);
         if (!new_lease.has_value()) return false;
-        Json response;
-        const Json request = {
-            {"key", base64_encode(registration.key)},
-            {"value",
-             base64_encode(encode_instance(registration.instance).dump())},
-            {"lease", std::to_string(*new_lease)},
-        };
-        if (!call("/v3/kv/put", request, response)) {
+        auto status = publish_instance(
+            registration.instance, registration.key, *new_lease,
+            registration.lease_id);
+        if (status == RegistryStatus::AlreadyExists)
+            status = publish_instance(
+                registration.instance, registration.key, *new_lease);
+        if (status != RegistryStatus::Success) {
             static_cast<void>(revoke_lease(*new_lease));
             return false;
         }
+        Json response;
         for (const auto& [leased_key, leased_value] :
              registration.leased_keys) {
             const Json leased_request = {
@@ -384,21 +381,18 @@ public:
             }
         }
 
-        std::int64_t old_lease = 0;
+        std::optional<std::int64_t> old_lease;
         {
             const std::scoped_lock lock(mutex_);
             const auto found = registrations_.find(registration_id);
-            if (found == registrations_.end()) {
-                static_cast<void>(revoke_lease(*new_lease));
-                return false;
+            if (found != registrations_.end()) {
+                old_lease = std::exchange(found->second.lease_id, *new_lease);
+                found->second.next_refresh =
+                    Clock::now() + refresh_delay(found->second.lease_ttl);
             }
-            old_lease = found->second.lease_id;
-            found->second.lease_id = *new_lease;
-            found->second.next_refresh =
-                Clock::now() + refresh_delay(found->second.lease_ttl);
         }
-        static_cast<void>(revoke_lease(old_lease));
-        return true;
+        static_cast<void>(revoke_lease(old_lease.value_or(*new_lease)));
+        return old_lease.has_value();
     }
 
     bool put_leased(
@@ -452,15 +446,8 @@ public:
             request["range_end"] = base64_encode(prefix_range_end(prefix));
         Json response;
         if (!call("/v3/kv/range", request, response)) return std::nullopt;
-        const auto revision = response.contains("header") &&
-                                      response.at("header").contains("revision")
-                                  ? json_integer(response.at("header").at("revision"))
-                                  : std::nullopt;
-        const auto count = response.contains("count")
-                               ? json_integer(response.at("count"))
-                               : std::optional<std::int64_t>{0};
-        if (!revision || *revision <= 0 || !count || *count < 0 ||
-            response.contains("error") || response.contains("kvs")) {
+        const auto count = range_count(response);
+        if (!count || response.contains("kvs")) {
             set_error("invalid etcd registration count response");
             return std::nullopt;
         }
@@ -481,14 +468,31 @@ public:
             return std::nullopt;
         }
 
+        const auto count = range_count(response);
+        const auto kvs = response.find("kvs");
+        const auto size = kvs == response.end() ? 0U : kvs->size();
+        if (!count || static_cast<std::size_t>(*count) != size ||
+            (kvs != response.end() && !kvs->is_array())) {
+            set_error("invalid or incomplete etcd range response");
+            return std::nullopt;
+        }
         std::vector<ServiceInstance> instances;
+        if (size == 0) return instances;
+        std::unordered_set<std::string> keys;
         try {
-            for (const auto& key_value : response.value("kvs", Json::array())) {
+            for (const auto& key_value : *kvs) {
+                const auto key =
+                    base64_decode(key_value.at("key").get<std::string>());
                 const auto decoded =
                     base64_decode(key_value.at("value").get<std::string>());
-                if (!decoded.has_value()) continue;
-                const auto instance = decode_instance(Json::parse(*decoded));
-                if (instance.has_value() && instance->type == type) {
+                if (!key || !key->starts_with(prefix) || !decoded ||
+                    !keys.insert(*key).second) {
+                    set_error("invalid etcd range entry");
+                    return std::nullopt;
+                }
+                auto instance = decode_instance(Json::parse(*decoded));
+                if (instance && instance->type == type &&
+                    instance_key(*instance) == *key) {
                     instances.push_back(std::move(*instance));
                 }
             }
@@ -651,6 +655,37 @@ private:
                 "invalid etcd JSON response: " + std::string(exception.what()));
             return false;
         }
+    }
+
+    RegistryStatus publish_instance(
+        const ServiceInstance& instance,
+        std::string_view key,
+        std::int64_t lease,
+        std::optional<std::int64_t> previous_lease = std::nullopt) const {
+        const auto encoded_key = base64_encode(key);
+        Json condition = {{"key", encoded_key}, {"result", "EQUAL"}};
+        if (previous_lease) {
+            condition["target"] = "LEASE";
+            condition["lease"] = std::to_string(*previous_lease);
+        } else {
+            condition["target"] = "VERSION";
+            condition["version"] = "0";
+        }
+        const Json put = {
+            {"key", encoded_key},
+            {"value", base64_encode(encode_instance(instance).dump())},
+            {"lease", std::to_string(lease)},
+        };
+        const Json request = {
+            {"compare", Json::array({condition})},
+            {"success", Json::array({{{"requestPut", put}}})},
+        };
+        Json response;
+        if (!call("/v3/kv/txn", request, response))
+            return RegistryStatus::Unavailable;
+        return response.value("succeeded", false)
+                   ? RegistryStatus::Success
+                   : RegistryStatus::AlreadyExists;
     }
 
     std::optional<std::int64_t> grant_lease(std::chrono::seconds ttl) const {

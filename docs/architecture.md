@@ -45,19 +45,35 @@ Queue 在返回 `202` 前，用一笔 etcd 事务同时提交 `identity_jti → 
 
 ## Friend Service
 
-`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列和好友名单。Realm 可通过 `game/common` 的 `FriendClient` 调用好友服务。调用者须从已选角会话取得操作者身份。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
+`deploy/friend/main.config` 以独立进程启动好友服务。ServiceHost 负责注册与租约，`game/friend` 负责好友申请队列、好友名单和好友黑名单。服务端按通过 mTLS 校验的精确 DNS SAN 查 `friend.realm_ids`，再从角色权威资料核对账号、Realm 和角色编号。目标角色可以离线。
 
-`FriendClient` 通过 Service Resolver 订阅 `friend`。etcd 的每个订阅同时只进行一次刷新，从发起查询到交付完这一批事件为止。初始快照也遵守这一顺序，避免注销事件先于加入事件送达，或迟到的查询把已移除的实例加回缓存。查询与回调都在注册表锁外执行。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。
+Realm 的帧线程通过 `RealmSessions::prepare_friend_call` 将操作绑定到当前已选角的会话。调用方把返回的任务交给工作线程，执行时传入 `game/common` 的 `FriendClient`。任务只保留请求、绝对截止时间和对会话授权的弱引用，工作线程无需读取会话表。关闭或顶替使尚未开始的任务失效。已经开始的调用仍按原身份和截止时间完成或重试，旧会话结束不能证明修改未提交。Realm 的客户端消息入口不接受好友 RPC。
+
+`FriendClient` 通过 Service Resolver 订阅 `friend`。etcd 的每个订阅同时只进行一次刷新，从发起查询到交付完这一批事件为止。初始快照也遵守这一顺序，避免注销事件先于加入事件送达，或迟到的查询把已移除的实例加回缓存。范围响应有错误、未返回完整结果或键值数量不符时保留上次完整快照。查询、租约撤销与回调都在注册表锁外执行。每个订阅的回调只持有自己的缓存，取消前取出的事件即使延迟送达也不会污染新订阅。
+
+Service Registry 首次登记时通过 etcd 事务确认实例键不存在。续约时，事务先核对实例键仍绑定本进程持有的旧租约，再换上新租约。若旧租约已经失效，只能按首次登记的条件重新申请空位。同名实例已接管时，迟到的续约无法改变它的地址，旧进程退出也只撤销自己持有的租约。
 
 一次调用读取一份完整快照，从本地允许列表中选出通告了 `friend_internal` TLS/TCP 端点的实例。通告地址只接受数字 IPv4，避免同步域名解析占用请求时间。客户端按实例编号排序，轮换每次调用的起点，角色和 Realm 均可跨实例访问。后续调用使用加入、注销或租约过期后的新快照。
 
 调用在调用方的工作线程同步执行。每个客户端默认最多接受 16 个在途调用，`max_in_flight` 范围为 1 至 64，满额直接返回 `Busy`。客户端没有待执行队列或独立线程，每个在途调用同时最多持有一条连接。最多顺序尝试三个不同实例，每次将剩余时间按剩余尝试数均分，整体上限为 5 秒。`stop()` 关闭入口，中断拨号与读写等待，等在途调用退出后取消订阅。已发送的操作可能仍会提交，调用方按[未知结果处理约定](protocol.md#好友服务内部-rpc)确认。
 
-MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友和收到的申请。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。查询从同一快照批量读取当前角色名。好友服务对 `characters` 仅读取资料，其他服务通过 RPC 修改好友数据。
+MongoDB 的 `friend_lists` 以角色的 Realm 和角色编号为主键，每份文档保存去重的好友、收到的申请和该角色的好友黑名单。一次修改在同一快照事务内读取并写入双方文档，以版本递增使同一角色的并发容量检查产生写冲突。业务规则按操作者和目标判断，写入时统一按 `(realm_id, character_id)` 升序保存双方文档，避免两个方向的请求各写一侧后反复冲突。`friend_mutations` 以修改编号为主键，与修改结果一起提交。提交使用 majority 和 journal 确认。其他服务通过 RPC 修改好友数据。
+
+每个实例启动时加载三项容量，并要求出站缓冲至少能容纳一个带长度头的最大帧。名额检查只约束新增。降低上限不会重写名单，查询仍返回全部有效条目。好友名额按双方分别检查，申请名额按接收方检查，黑名单名额按持有者检查。已达或超过上限时，删除、拒绝、解除拉黑和过期回收仍然生效，重试已提交的操作仍返回原结果。
+
+首次拉黑时，服务先检查持有者的黑名单名额，再将目标加入名单，解除双方好友关系并清理两个方向的申请。任意一方仍在屏蔽对方时，双方申请、交叉申请和显式同意都返回 `BLOCKED`。并发修改按事务提交顺序生效。每份黑名单独立，解除一侧的拉黑不影响另一侧，也不会恢复旧关系。重放已提交的修改只返回原结果。
+
+未使用过黑名单的角色沿用 `friend_lists.friends` 数组。首次拉黑成功时，持有者的 `friends` 原子升级为含 `members` 和 `blocklist` 两个数组的文档。`requests` 保持原位置。旧实例要求 `friends` 为数组，遇到新格式会返回 `UNAVAILABLE`，避免在未知屏蔽关系的情况下建交。解除最后一项后仍使用新格式。
+
+启用拉黑前须升级调用端并排空旧实例。已有新格式文档时，只能直接回滚到仍支持该格式和 `BLOCKED` 的版本。退回更早版本须先停写，确认所有黑名单已清空、相关修改已过重放窗口，并将新格式的 `members` 迁回旧数组。服务不会自动降级或丢弃屏蔽记录。
+
+好友服务只读 `characters`。核验操作者时以账号、Realm 和角色编号共同匹配，核验目标时只按 Realm 和角色编号匹配，两种查询都只取回角色编号。展示好友申请队列或名单时，在同一快照中批量读取角色编号、Realm 和当前名字。Realm 建角与好友服务共用 `game/common` 的角色名字长度上限。好友服务按 UTF-8 字节数校验已有名字，编码后按完整 Envelope 检查[单帧上限](protocol.md#好友服务内部-rpc)。
+
+每次事务先核验操作者的角色归属，取得快照后再读取当前时间，复核修改的签发时间和截止时间。两侧申请以这个时刻判断是否有效，等待首次读取期间到期的申请不能再被同意。事务因写冲突重试时，服务重新读取双方名单并检查名额。显式同意或交叉申请成功时，服务给双方记录相同的建立时间，各占一个好友名额。任一方满额时，有效申请仍然保留。删除后在重放窗口内重试旧申请或同意只返回原结果，不会重新建立关系。
 
 好友申请沿用首次申请的有效期。采用默认七天的记录沿用原格式，使用较短有效期时在 `requests` 元素保存 `lifetime_ms`。所有实例升级后才能缩短有效期。要退回不识别该字段的版本，须先清理已过期的短期申请，并处理仍有效的短期申请，防止旧实例按七天解释它们。各实例应统一签发时间容差，避免切换后重试得到不同判定。
 
-每实例以四个工作线程执行数据库事务，合计最多 64 个在途操作。每轮先核对调用身份，超过本轮提交额度的请求返回 BUSY。`/metrics` 中 `friend_requests_total` 统计成功解码的请求，`friend_ingress_rejected_total` 统计坏帧或回复无法入队导致的连接拒绝。黑名单是规格中的后续阶段。[好友服务设计](specs/2026-11-07-friend-service.md)
+每实例以四个工作线程执行数据库事务，合计最多 64 个在途操作。每轮先核对调用身份，超过本轮提交额度的请求返回 BUSY。`/metrics` 中 `friend_requests_total` 统计成功解码的请求，`friend_ingress_rejected_total` 统计坏帧或回复无法入队导致的连接拒绝。[好友服务设计](specs/2026-11-07-friend-service.md)
 
 ## Scene 逐步业务拓扑（S1–S5）
 
@@ -93,6 +109,7 @@ SIGKILL 后同名进程需等旧注册租约失效再注册，不抢占仍有效
 与 Friend 的重启验收通过 `EtcdServiceRegistry::registration_exists` 查询精确注册键的数量。
 等待整个服务退出时查询服务前缀。只有本次查询成功且目标键数为零才继续。
 未能解码的实例仍占用注册键，普通服务发现会过滤这些记录。查询失败或响应不完整时继续等待。
+解码发现记录时只接收 1 到 65535 内的 JSON 整数端口，过滤非法端点后仍保留同一快照中的其他可用实例。
 历史诊断 `last_error()` 不参与判断。
 
 动态模式将逻辑分片与实例 IO 槽分开：Realm 仍只维护至多两个独立 Peer，分片 1/2 可以由
@@ -193,9 +210,11 @@ Chat重启则产生新Epoch，旧Epoch/Unknown不被改写为确定失败或自�
 通知缓存溢出与Chat服务端出站满额分别测试：前者关闭该参考客户端Realm Session，后者依据
 结构化`outbound_queue_rejected`日志确认真实TLS已有积压后关闭Realm–Chat链路；不能互相替代。
 
-`scripts/run-chat-acceptance.sh`使用所选preset的实际binaryDir和公共构建预算，冻结整个工作区及
-配置SHA256，对照CTest发现清单、必需分组和故障矩阵；归档JUnit/GTest、数据库/回收属性、
-包含零值拒绝计数的实际HTTP指标及原始服务日志。缺项、跳过、失败或运行中源码变化均非零，
+`scripts/run-chat-acceptance.sh` 使用所选 preset 的实际 binaryDir 和公共构建预算，核对运行前后的
+工作区与配置 SHA256。报告逐例对照 CTest 发现清单、JUnit、原始 GTest、必需分组与故障矩阵。
+多进程旅程保留数据库和回收属性。各进程的结构化日志按服务实例核对，慢端日志还要证明真实
+TLS 出站满额。每份 Chat 或 Realm 的 HTTP 样本独立核对零值拒绝计数和三种发送结果。
+缺项、重复、跳过、失败或运行中源码变化均非零，
 每轮目录连同tar.gz和SHA256保留，macOS/Linux CI再以
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact持久上传且缺文件即失败；configure失败在已有登记时
 仍写actual binaryDir，否则落到`.local/acceptance/chat-reference-loop/`。该入口证明本机TLS/TCP多进程边界；双平台当前源码全量、
@@ -241,7 +260,7 @@ Scene 首版的设计由 Scene 判定移动、Realm 条件持久写入 MongoDB �
 使用独立 TLS/TCP 监听、双向服务身份校验及 `realmmesh-scene/1`；客户端继续只连 Realm。
 长度帧 TLS/TCP 服务端在接入连接时启用 `TCP_NODELAY`，使连续写出的短回复和推送可以在前一段收到 TCP 确认之前发出。
 
-六种已注册服务身份（含 `chat`）都应能独立进程部署和扩容，
+[宿主注册表](../apps/mesh_host/service_modules.cpp)中的每种服务都应能独立进程部署和扩容，
 开发环境可同机合并运行。账号、角色和落点的持久数据由对应业务边界持有并复用存储接口，
 不预设通用 `storage` 服务。Scene/Chat 参考业务的必做验收限定在本机多进程；既有
 Linux 跨机器 M1–M4 验收只针对登录链接入，不作为新业务链的跨机器验证。
@@ -272,7 +291,8 @@ Edge Connection 的唯一 primary transport 与阶段(pending/established);网�
 `game::realm::RealmSessions`(#93)。Realm Session 单向经历选角 → 游戏中两个阶段:
 选角阶段只受理角色列表、创建与选择,选定后进入游戏中,可训练，并在启用相应服务后执行场景或聊天指令；角色业务阶段不符回
 `3003`,会话保留。在线表按账号唯一,同账号新会话入场时,旧会话收到
-`RealmSessionDisplaced`(1409)后关闭,其在途写仍会落库、回包丢弃。旧连接已有训练、书信任务、换装或补给兑换进入工作线程时，新连接选中同一角色会等到写入完成，再从 MongoDB 读取经验、背包和任务进度。等待发生在该会话的请求队列里，其他账号和角色仍可选角。
+`RealmSessionDisplaced`(1409)后关闭，旧写可能已提交。Realm 丢弃旧结果，只有当前会话的在途任务编号匹配才结算。
+旧连接已提交训练、书信任务、换装或补给兑换到工作池时，新连接选中同一角色会等待旧任务结束或过期撤回，再从 MongoDB 读取经验、背包和任务进度。等待计入新请求的预算，其他账号和角色仍可选角。
 角色数据访问(`RealmCharacterStore`)在有界工作者上执行,不阻塞 Realm 帧,同一会话的
 请求按到达顺序逐个处理;工作者在途数或单会话未决数达上限回 `429` 加
 `retry_after_seconds`,数据源故障或训练规则运行时出错回 `3010`,会话都保留。训练规则是 Lua 脚本
@@ -307,35 +327,44 @@ MongoDB 副本集（开发与 CI 为单节点 `rs0`），取代 ADR-0010 的 SQL
 `player_data` 中的超时上限（选主 `server_selection_timeout_ms`、套接字 `socket_timeout_ms`、
 写关注等待 `write_concern_timeout_ms`，默认均为 2 秒；事务的 `maxCommitTimeMS` 与写关注等待
 取同一上限；写关注等待长于套接字超时的配置在构造时拒绝），即按数据源不可用失败。
-事务通过项目内的有界循环执行，不使用驱动固定 120 秒的 `with_transaction`：
-`transaction_timeout_ms`（默认 5000）为事务体与提交重试共享的单调时钟预算，在数据库操作之间检查，
-到期不再开始操作或重试。`TransientTransactionError` 可在预算内重跑事务体，
-`UnknownTransactionCommitResult` 只重试同一事务的提交；保留驱动提交时的 majority、unpin 与一次内部网络重试。
-这是操作间截止，不能中断已经发出的同步调用；实际返回还需等待该调用和必要的 abort 清理，
-它们受选主、套接字及驱动单次调用边界约束，不应把 5000 毫秒解释为整个 RPC 的硬截止。
-预算从开始事务计时，不涵盖取得连接、schema 初始化或 Lua 账号哈希准备。
-连接池等待另由 `pool_wait_timeout_ms`（默认 2000）映射到驱动原生 `waitQueueTimeoutMS`，
-耗尽即退出等待并按数据源不可用失败；所有存储入口共用此上限。URI 自带该参数会被拒绝，
-避免重复配置关闭等待上限。连接归还后后续请求可继续使用，不创建后台排队任务。
-池等待与事务预算是顺序发生的独立阶段，不能把任一参数当成整个请求的硬截止。
+事务用 `start_transaction` / `commit_transaction` 替代驱动固定 120 秒的 `with_transaction`。
+`MongoPlayerDataOptions::transaction_timeout` 对应 `transaction_timeout_ms`，默认 5000，
+从取得客户端后开始，以单调时钟检查操作间的剩余预算。建角撞号换编号、事务体重跑与提交重试共用这次截止。
+每次启动事务，`maxCommitTimeMS` 与写关注等待取原上限和剩余预算的较小值，不向驱动传零超时。
+首次出现 `UnknownTransactionCommitResult` 后，只允许重试同一笔提交。即使下一次返回
+`TransientTransactionError` 也不重跑事务体。出现未知结果之前，瞬态冲突仍可在预算内重跑事务。
+保留官方驱动的 majority、journal、unpin 和提交内部网络重试语义。
 
-Realm 建角按 [ADR-0019](adr/0019-isolated-character-creation.md) 使用独立数据库工作进程。进程管理和命令处理位于 `game/realm`，宿主仅分派专用启动模式。
-`realm.create_timeout_ms` 默认 6000（最大 60000），从请求进入 Session 队列开始计时；
-`create_cleanup_reserve_ms` 默认 1000，必须为正且小于总预算，预留在总预算内部。
-工作截止前完成 spawn/exec、IPC、MongoDB 初始化和建角；否则终止子进程并 wait 回收。
-只有完成进程回收才形成结果并释放工作者；结果交由下一可调度帧发出，不承诺网络送达或
-操作系统暂停期间的实时保证。队列中的过期建角直接撤回，不开始数据库工作。
-每次建角一个子进程，数量受 `data_workers` 约束，冷启动同样计入预算；不预热常驻池。
-专用模式 `realm_mesh --player-data-worker` 只读取继承的 fd 3，不监听服务端口，且不重新
-导入 Lua 账号。配置/URI 经私有 IPC 传入，不出现在 argv、回包或日志；其他继承 fd 在 exec
-时关闭。建角子进程不继承宿主环境变量。正常回复后直接退出，绕开池析构的网络清理；父端丢失时子进程监视线程直接退出。
-该监视线程只存在于专用子进程，不是在 Realm 内继续执行数据库任务的后台线程。
-建角执行失败时，`realm_data_unavailable` 记录受理到释放本地工作进程的 `released_us` 和
-受理到交给出站机制的 `outbox_us`，两者均为单调时钟经过的微秒数。网络送达时间由客户端独立记录。
-列表、选角、训练、Scene 以及启动导入仍使用原有路径。
+`MongoPlayerDataOptions::pool_wait_timeout` 对应 `pool_wait_timeout_ms`，默认 2000，
+由驱动的 `waitQueueTimeoutMS` 约束借用客户端的等待。禁止 URI 另行覆盖选主、套接字和池等待上限。
+直接访问存储时，池等待和事务预算相互独立。同步在途调用、abort 和驱动析构仍可能占用时间。
+启动时的 schema 初始化、Lua 首次导入、登录链与 Scene 跨服务流程沿用各自预算。
 
-失败不证明回滚：Realm 沿用 `3010`，Scene 写沿用 `SceneWriteUncertain`；
-建角按原名字找回、训练按原序号重放、Scene 按原命令与版本回读确认。隔离测试副本集仅监听本机，手动开发使用下述启用 TLS 与认证的共享库。
+Realm 的 `RealmCharacterStore` 使用[独立数据库工作进程](adr/0019-isolated-character-creation.md)。
+宿主分派专用启动模式，Realm Session 负责业务阶段和请求顺序。
+在 `game/common` 内，CMake 为 Linux 和 macOS 分别选择进程后端，封装可执行文件定位、通信端点创建、写入信号处理和描述符继承。
+共用的 POSIX 层处理帧传输、父端监视和进程回收。角色命令在同一处分派并校验参数，校验通过后才连接数据库并执行命令。
+已进入游戏的会话再次建角时立即收到 `3003`。对尚在等待选角结果的会话，后续请求仍按顺序检查阶段。
+角色列表、建角、选角、训练、送信、换装与补给兑换从 Realm Session 受理时开始计时。
+`realm.data_request_timeout_ms` 默认 6000，`realm.data_cleanup_reserve_ms` 默认 1000。
+工作截止为受理时间加总预算再减回收预留。会话队列、工作队列、进程启动、IPC、冷连接、读写和重试均沿用该绝对截止。
+工作进程启动时按剩余工作时间收紧 `MongoPlayerDataOptions` 各阶段上限。数据库操作之间继续检查剩余时间。
+正在执行的驱动调用由父进程在工作截止时终止子进程并用 `waitpid` 回收。
+队列中的过期任务直接撤回，先回收容量再判定新请求是否限流。只有确认子进程已退出才返回工作结果，下一可调度帧发送回包。
+
+每次数据库请求启动一个 `realm_mesh --player-data-worker`，并发数由 `data_workers` 限制。
+工作进程通过继承的 fd 3 收发[一次私有请求](protocol.md#角色数据工作进程-ipc186)，不继承宿主环境变量及其他业务描述符。
+URI 不进入命令行、日志或回复。服务启动时初始化索引、迁移 schema 并按需导入 Lua 账号。
+工作进程只读校验副本集和 schema 版本。正常回复后直接退出，交由操作系统回收客户端，避免池析构的 `endSessions` 再次等待网络。
+父端消失、收到多余数据或工作时间耗尽时，子进程的监视线程也会终止本进程。
+
+工作进程执行失败时，`realm_data_unavailable` 用 `session_id` 和 `request_id` 关联本次请求。
+`released_us` 记录受理到本地回收完成的耗时，`outbox_us` 记录受理到交给出站机制的耗时。
+两者由单调时钟计量。客户端独立记录从发起请求到收到结果的时间。
+
+本地资源回收不能证明远端已回滚。Realm 超时返回 `3010`，建角按原名字找回，选角仍可重选，
+训练按原序号重放。Scene 写沿用 `SceneWriteUncertain`，按原命令与版本回读。
+预算不承诺操作系统暂停、线程饥饿和网络送达时间。配置层级与验收见[请求截止规格](specs/player-data-request-deadline.md)。
 
 手动跨机器开发另提供共享临时库：服务器仅监听回环地址，启用 TLS 与数据库认证，
 开发机经 SSH 隧道连接单节点 `rs0`。`player_data.uri_environment` 在 C++ 解析边界
@@ -374,18 +403,20 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    MsQuic[MsQuic 回调线程] --> Adapter[有界回调适配器]
-    Tls[TLS/TCP epoll I/O] --> Adapter
-    Adapter --> Inbound[有界 EdgeEvent 队列]
+    MsQuic[MsQuic 回调线程] --> Adapter[有界 Transport 事件队列]
+    Adapter --> IO[EdgeRuntime I/O 线程]
+    Tls[TLS/TCP Event Loop] --> IO
+    IO --> Inbound[有界 EdgeEvent 队列]
     Inbound --> Frame[帧逻辑线程]
     Frame --> Outbound[有界命令队列]
-    Outbound --> IO[I/O owner]
+    Outbound --> IO
 ```
 
-MsQuic 自有调度不会直接调用业务逻辑。回调只完成长度帧组装并发布统一事件；队列满
-时关闭可靠连接。鉴权成功响应与 pending→established 迁移由同一个 I/O 命令
-(`try_accept`)完成，避免发送成功但迁移失败的半状态；decline/close 与 accept
-失败等本地终结由 runtime 合成恰好一次 SessionClosed 事件，不依赖传输层上报。
+MsQuic 回调组装长度帧并发布事件，TLS/TCP 由 I/O 线程驱动 Event Loop。
+`try_accept` 把发送响应与 pending→established 迁移放在同一条 I/O 命令中，
+发送失败则终结 Edge Connection。本地终结由 EdgeRuntime 生成 `ConnectionClosed`，
+无需等待 Transport 上报。各线程如何交接对象、处理队列满和热更新失败，
+见[框架与共享领域层的并发、所有权和协议不变量](runtime-invariants.md)。
 
 ## 安全与资源限制
 
@@ -394,7 +425,7 @@ MsQuic 自有调度不会直接调用业务逻辑。回调只完成长度帧组�
 - QUIC：一个客户端双向流、零单向流、无 Datagram、无 0-RTT、无恢复、允许迁移。
 - `Envelope` 最大 64KiB；每连接有待发送字节高水位。
 - 握手 3 秒、空闲 30 秒、keepalive 关闭。
-- `SIGHUP` 当前被忽略（前台运行时终端关闭不再终止进程）；证书上下文热替换为规划中的后续能力，未实现前更换证书需重启进程。
+- Transport 提供凭据替换接口。`realm_mesh` 目前忽略 `SIGHUP`，运维更换证书仍需重启进程。
 - libsodium 仅用于业务会话票据，不参与传输加密。
 
 ## 分层
@@ -435,9 +466,9 @@ Realm 按角色保存训练徽记。在 MongoDB 的同一次条件更新中，�
 - `framework/cluster`：多协议端点注册与发现。
 - `framework/observability` 与 `framework/scheduler`：结构化日志管道与领域指标注册表 `MetricsRegistry`（counter/gauge/histogram 的 Prometheus 文本渲染，输出按名与标签确定排序）。histogram 缺省用 0.005~10s 默认桶，`histogram_buckets(name, {…})` 在该名首次观测前按指标名注册自定义桶；`ScopedTimer` 在析构时把作用域耗时（秒）记入 histogram，只用于业务关键边界。`FrameScheduler` 按固定 tick 率驱动主循环，测量每帧回调的实际工作耗时（不含帧间睡眠），经 `set_frame_observer` 交给装配方，自身不依赖指标库（ADR-0014）。`realm_mesh` 把它转给 `MeshHost::record_frame`，每个 `ServiceHost` 在自己的 `/metrics` 发布 `frame_work_duration_seconds`（0.1ms~250ms 桶）、`frame_overrun_total`（工作耗时超过帧周期的帧数，从 0 起发布）与 `frame_budget_seconds`，并用 `ScopedTimer` 记本服务模块 tick 的 `service_tick_duration_seconds`。模式 1 多服务共用一个主循环时，各服务的帧耗时与超帧相同，服务 tick 耗时区分各自份额。Realm 与 Scene 仪表盘按 `realmmesh_service_ready{service_name}` 关联 instance 展示帧耗时 P50/P99 与超帧。
 - `game/client`：客户端登录链路（七态状态机、分档轮询、两段竞速）与其 HTTPS/网关/业务服生产传输绑定，目标 `RealmMesh::GameClient`，命名空间 `realm::game::client`。它是共享领域层的客户端库，服务层不依赖它，只有装配层与测试链接。外部通过经验证的 `LoginRun` 选择 Verify、Tickets、Poll、Gateway、GatewaySoak 或 Full 停止点；Gateway/Realm 连接由 move-only RAII Session 独占，只有 Full 成功会把已入场 Realm Session 转移给调用方。
-- `tools/loadgen`：负载调度、报告与 Login Chain 的配置/指标适配层。所有目标都转换为同一个 `LoginRun` 并执行 `game::client::LoginChain`；`gateway_soak` 负责保持 Gateway Session 水位，`full` 继续兑换 Realm Session，报告单列 Realm 拨号与入场的成功、失败和延迟。macOS 本机验收再通过同一 Full 路径发送生产 1105/1106 心跳并显式关闭会话。Linux CI 由 `scripts/run-linux-login-acceptance.sh` 汇总真实 QUIC、TLS/TCP 降级、四进程恢复与 M1–M4 缩减负载证据并上传报告；报告明确区分 CI 回归基线与专用机器上的 10 万/百万容量目标。CLI 的旧拼法 `all` 只在解析边界映射为 `GatewaySoak`，代码库中没有第二套登录状态机或新旧路径开关。
+- `tools/loadgen`：负载调度、报告与 Login Chain 的配置/指标适配层。所有目标都转换为同一个 `LoginRun` 并执行 `game::client::LoginChain`；`gateway_soak` 负责保持 Gateway Session 水位，`full` 继续兑换 Realm Session，报告单列 Realm 拨号与入场的成功、失败和延迟。Full 默认在入场后发送一次 1105/1106 心跳并关闭会话。[本地分片模式](../tools/loadgen/README.md)可分配连续账号区间，登录工作线程将通过首次心跳的 Realm Session 移交主线程，主线程在后续登录及共同保持窗口内串行驱动有截止的心跳。报告分别记录入场与入场后的心跳失败。Linux CI 由 `scripts/run-linux-login-acceptance.sh` 汇总真实 QUIC、TLS/TCP 降级、四进程恢复与 M1–M4 缩减负载证据并上传报告；报告明确区分 CI 回归基线与专用机器上的 10 万/百万容量目标。CLI 的旧拼法 `all` 只在解析边界映射为 `GatewaySoak`，代码库中没有第二套登录状态机或新旧路径开关。
 - `tools/build-bench`：构建优化的测量工具（编译/链接 launcher 与场景驱动脚本），只在测量时使用，不进 CMake 构建；结果见 [build-optimization-results](research/build-optimization-results.md)。
-- `framework/service_host`：把服务名、分层配置与集群接线装配成一个可运行服务（ADR-0014 第 4 步，[#152](https://github.com/lvivvde/RealmMesh/issues/152)）。`LayeredConfigLoader::load` 合并 `common/*.lua` 与 `services/<name>.lua`，只把宿主级节段（服务发现、日志，`HostConfig`）与接入面节段（transports、runtime、ingress_source，`edge::EdgeConfig`）解析成配置值，返回只可移动的 `LayeredConfig`；服务专属节段留在合并根表里，由各服务模块经 `layered_config_lua.hpp` 自行解析。`ServiceHost` 不认识具体服务：按服务名在进程入口传入的 `ServiceModuleRegistry` 里查 `ServiceModuleRegistration`（工厂、可选依赖服务、模式 2 是否等依赖），未注册的名字在构造期抛错；它负责日志与指标、发现注册、依赖端点解析与额度上报器的装配，业务体是 `ServiceModule`（start/stop/tick 与 started/stopped/ready/budget_policy 等生命周期钩子）。监听边协议的服务派生自 `EdgeServiceModule`，由它持有 `edge::EdgeRuntime`。本目录不依赖任何 `game/*`，五个服务的模块都在各自服务目录（ADR-0014 第 5 步）。`load_topology`（`startup_topology.hpp`）读取 `main.config` 的 `services` 表，返回 `ServiceSpec` 列表，Lua 只在其实现 `startup_topology_lua.cpp` 里（[#127](https://github.com/lvivvde/RealmMesh/issues/127)）。
+- `framework/service_host`：把服务名、分层配置与集群接线装配成一个可运行服务（ADR-0014 第 4 步，[#152](https://github.com/lvivvde/RealmMesh/issues/152)）。`LayeredConfigLoader::load` 合并 `common/*.lua` 与 `services/<name>.lua`，只把宿主级节段（服务发现、日志，`HostConfig`）与接入面节段（transports、runtime、ingress_source，`edge::EdgeConfig`）解析成配置值，返回只可移动的 `LayeredConfig`；服务专属节段留在合并根表里，由各服务模块经 `layered_config_lua.hpp` 自行解析。`ServiceHost` 不认识具体服务：按服务名在进程入口传入的 `ServiceModuleRegistry` 里查 `ServiceModuleRegistration`（工厂、可选依赖服务、模式 2 是否等依赖），未注册的名字在构造期抛错；它负责日志与指标、发现注册、依赖端点解析与额度上报器的装配，业务体是 `ServiceModule`（start/stop/tick 与 started/stopped/ready/budget_policy 等生命周期钩子）。监听边协议的服务派生自 `EdgeServiceModule`，由它持有 `edge::EdgeRuntime`。本目录不依赖任何 `game/*`，[宿主注册表](../apps/mesh_host/service_modules.cpp)中的服务模块都在各自服务目录（ADR-0014 第 5 步）。`load_topology`（`startup_topology.hpp`）读取 `main.config` 的 `services` 表，返回 `ServiceSpec` 列表，Lua 只在其实现 `startup_topology_lua.cpp` 里（[#127](https://github.com/lvivvde/RealmMesh/issues/127)）。
 - 配置头分两种（[#126](https://github.com/lvivvde/RealmMesh/issues/126)）：各模块的普通配置头（`player_data_config.hpp`、`gateway_config.hpp`、`login_verify_config.hpp`、`queue_config.hpp`、`realm_config.hpp`）只声明配置值，不经 include 传递 sol2；已合并 Lua 根表的解析入口是同目录的 `*_config_lua.hpp`（`parse_*_config`，只含 `<sol/forward.hpp>`），只由解析实现、服务模块的装载入口（`load_gateway_config`、`load_realm_config`、`load_login_verify_config`、`load_queue_config`）与解析测试显式包含，包含方自行链接 `RealmMesh::Scripting`。Lua 运行时与合并根表由 `LayeredConfig` 私有持有，公共头 `layered_config.hpp` 不带 sol2，越出模块装载入口的只有配置值。`training_rule.hpp` 只前置声明 `LuaRuntime`，Lua 调用与析构都在 `training_rule.cpp`，`realm_game_realm` 对 `realm_scripting` 为 PRIVATE（#127）。`config_headers_test` 在编译期守住这条边界。
 - 边缘运行时的头分层（[#128](https://github.com/lvivvde/RealmMesh/issues/128)）：`edge_event.hpp` 声明 `EdgeEvent`/`EdgeEventKind`，`edge_runtime_options.hpp` 声明运行时参数 `EdgeRuntimeOptions`，`gateway_config.hpp` 声明网关启动配置 `GatewayConfig`，它们都不带 runtime 的私有队列、线程与锁布局；`edge_runtime.hpp` 只留 `EdgeRuntime` 本身（及 `QueueResult`、`EdgeRuntimeStats`），由真正构造或驱动 runtime 的代码包含。`gateway_primary_transport.hpp` 只包含事件头并前置声明 `edge::EdgeRuntime`，完整定义留在 `gateway_primary_transport.cpp`；登录管线与准入经它同样不带 runtime。`layered_config.hpp`、`service_module.hpp`、`edge_service_module.hpp` 与 `service_host.hpp` 同样只前置声明 `edge::EdgeRuntime`，只消费配置值的服务与测试不随 runtime 布局重编。未做 runtime PIMPL，未新增虚接口；`EdgeRuntime::stop()`（IO 线程 request_stop 后 join）与 ServiceHost 的销毁顺序不变。`gateway_headers_test` 与 `config_headers_test` 在编译期断言这些头拿不到完整的 `EdgeRuntime`。
 - 网关入口拆成两半（ADR-0014 第 2、3 步，[#152](https://github.com/lvivvde/RealmMesh/issues/152)）：与游戏无关的来源地址归一化在 `framework/edge` 的 `edge_source_address.hpp`（`EdgeSourceConfig`/`EdgeSourceNormalizer`）；`game/gateway` 的 `gateway_credential_ingress.hpp` 是登录管线解码 `EdgeAttach` 前的凭据入口（`GatewayCredentialIngress`：信封与 JWS 结构上限、来源令牌桶、验签额度），依赖 `game/common` 的边缘协议。`EdgeRuntime` 只按传输配置、运行时参数与来源地址配置构造，不认识 `GatewayConfig`；`EdgeServiceModule` 从 `LayeredConfig::edge()` 取出这三项交给它，Gateway 登录额度 `conn_capacity` 也取自接入面启用传输的 `max_sessions` 之和。
@@ -486,7 +517,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 | `login_verify` | `game/login_verify` 的 `make_login_verify_module` | 已接线,HTTPS 服务边(端口见服务配置) |
 | `queue` | `game/queue` 的 `make_queue_module` | 已接线,HTTPS 服务边,排队调度(端口见服务配置) |
 | `scene` | `game/scene` 的 `make_scene_module` | 已接线,独立 mTLS 内部服务,静态或动态分片 |
-| `friend` | `game/friend` 的 `make_friend_module` | 独立 mTLS 服务，管理好友申请与好友名单 |
+| `friend` | `game/friend` 的 `make_friend_module` | 独立 mTLS 服务，管理好友申请队列、好友名单和好友黑名单 |
 | `chat` | `game/chat` 的 `make_chat_module` | 独立mTLS服务/频道排序者；Realm异步接线、双承载与C5故障矩阵已实现 |
 
 旧 Login 链路(身份 `login`、端口 7000,以及登录票据与网关重入消息)已整体退役,
@@ -497,7 +528,7 @@ DevServices 用例使用独立数据库；各测试回收自己的服务，守�
 职责由单一 Gateway Login Pipeline 承载,`GatewayFrame` 只解析 Realm 端点、驱动管线并
 上报额度;Realm 的入场兑换在 `RealmFrame`,兑换后的业务消息转交 `RealmSessions`。
 `login_verify` 与 `queue` 是第二种服务形态:独立业务库,走 HTTPS 请求循环,
-不经 EdgeRuntime 管线。Chat直接拥有独立非阻塞TLS Transport。七个服务的 `ServiceModule` 都在各自服务目录内,
+不经 EdgeRuntime 管线。Chat直接拥有独立非阻塞TLS Transport。各服务的 `ServiceModule` 都在各自服务目录内,
 `framework/service_host` 不链接任何 `game/*`。
 
 不预先登记未实现的服务身份:新服务进入实现时才在 `game_service_modules()` 注册模块

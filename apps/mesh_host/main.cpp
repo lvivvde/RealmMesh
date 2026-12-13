@@ -1,5 +1,5 @@
 #include "realmmesh/mesh_host/service_modules.hpp"
-#include "realmmesh/game/realm/isolated_character_creator.hpp"
+#include "realmmesh/game/common/isolated_character_data.hpp"
 #include "realmmesh/observability/logger.hpp"
 #include "realmmesh/scheduler/frame_scheduler.hpp"
 #include "realmmesh/service_host/mesh_host.hpp"
@@ -67,7 +67,7 @@ struct Options {
 
 int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--player-data-worker")
-        std::_Exit(realm::game::realm::run_character_worker());
+        std::_Exit(realm::game::common::run_character_worker());
     const auto options = parse_options(argc, argv);
     if (!options.has_value()) {
         std::cerr << "usage: realm_mesh [--config <dir>] [--service <name>] "

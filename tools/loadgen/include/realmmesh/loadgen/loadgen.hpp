@@ -33,6 +33,9 @@ struct LoadgenConfig final {
     std::string credential{"loadgen-credential"};
     std::optional<ServiceAddress> metrics_endpoint;
     bool collect_number_tokens{false};
+    std::optional<std::uint64_t> account_start;
+    std::chrono::milliseconds realm_hold{0};
+    std::chrono::milliseconds heartbeat_interval{10000};
 };
 
 struct LoadgenReport final {
@@ -45,6 +48,11 @@ struct LoadgenReport final {
     PhaseCounters attach;
     PhaseCounters handoff;
     PhaseCounters realm;
+    PhaseCounters heartbeat;
+    std::uint64_t realm_entered{0};
+    std::uint64_t unexpected_disconnects{0};
+    std::uint64_t peak_realm_sessions{0};
+    double last_realm_entry_ms{0};
     std::optional<MetricsSnapshot> service_metrics;
     std::vector<std::string> number_tokens;
 

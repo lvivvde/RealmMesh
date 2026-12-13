@@ -103,6 +103,46 @@ expect_ok("explicit root with headers" "${error}")
 realmmesh_openssl_check_root("${ossl}/shared/lib" error)
 expect_error("explicit root without headers" "${error}" "OPENSSL_ROOT_DIR")
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND REALM_MESH_TEST_LIBRARY_ARCHITECTURE)
+    set(private "${work}/sysroot/usr")
+    set(arch "${REALM_MESH_TEST_LIBRARY_ARCHITECTURE}")
+    file(COPY "${REALM_MESH_TEST_OPENSSL_INCLUDE_DIR}/openssl" DESTINATION "${private}/include")
+    if(IS_DIRECTORY "${REALM_MESH_TEST_OPENSSL_INCLUDE_DIR}/${arch}/openssl")
+        file(COPY "${REALM_MESH_TEST_OPENSSL_INCLUDE_DIR}/${arch}/openssl"
+            DESTINATION "${private}/include/${arch}")
+    endif()
+    file(WRITE "${private}/include/${arch}/openssl/realmmesh_arch_probe.h" "")
+    foreach(lib SSL CRYPTO)
+        string(TOLOWER "${lib}" name)
+        configure_file("${REALM_MESH_TEST_OPENSSL_${lib}_LIBRARY}"
+            "${private}/lib/${arch}/lib${name}.so" COPYONLY)
+    endforeach()
+    file(WRITE "${work}/probe/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.20)
+project(private_openssl LANGUAGES C)
+include("${source}/cmake/RealmMeshOpenSSL.cmake")
+realmmesh_find_openssl()
+include(CheckIncludeFile)
+set(CMAKE_REQUIRED_LIBRARIES OpenSSL::SSL)
+check_include_file("openssl/realmmesh_arch_probe.h" found_arch_header)
+if(NOT found_arch_header)
+    message(FATAL_ERROR "private multiarch OpenSSL headers are not visible to consumers")
+endif()
+]=])
+    execute_process(
+        COMMAND "${REALM_MESH_TEST_CMAKE_COMMAND}" -E env "OPENSSL_ROOT_DIR=${private}"
+            "${REALM_MESH_TEST_CMAKE_COMMAND}" -S "${work}/probe" -B "${work}/probe-build"
+            "-Dsource=${REALM_MESH_TEST_SOURCE_DIR}"
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE output
+    )
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "configuring with private multiarch OpenSSL failed:\n${output}")
+    endif()
+    message(STATUS "ok: private multiarch OpenSSL links and runs")
+endif()
+
 set(bin "${work}/protoc")
 file(MAKE_DIRECTORY "${bin}")
 function(write_tool name body)

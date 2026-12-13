@@ -6,6 +6,7 @@
 #include "realmmesh/network/codec/length_field_codec.hpp"
 #include "realmmesh/network/tcp/tcp_listener.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
+#include "realmmesh/test_support/gateway_ports.hpp"
 #include "realmmesh/test_support/legacy_queue_number.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 
@@ -171,8 +172,7 @@ void use_free_ports(
 
     const auto gateway_path = root / "services" / "gateway.lua";
     auto gateway = read_file(gateway_path);
-    gateway = replace_all(gateway, "listen_port = 8000",
-                          "listen_port = " + std::to_string(gateway_port));
+    test_support::set_gateway_listener_ports(gateway, gateway_port);
     gateway = replace_all(gateway, "downstream_port = 7100",
                           "downstream_port = " + std::to_string(realm_port));
     gateway = replace_all(gateway, "metrics_port = 9103", "metrics_port = 0");

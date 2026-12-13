@@ -32,8 +32,13 @@ decode_friend_request(std::span<const std::byte> payload) {
 
 std::vector<std::byte> encode_friend_reply(
     const friend_wire::FriendReply& reply, std::uint64_t correlation) {
-    return detail::encode_message(
+    auto bytes = detail::encode_message(
         reply, friend_wire::FRIEND_REPLY, correlation);
+    if (bytes.size() > friend_frame_max)
+        return detail::encode_message(
+            friend_result(friend_wire::UNAVAILABLE),
+            friend_wire::FRIEND_REPLY, correlation);
+    return bytes;
 }
 
 friend_wire::FriendReply friend_result(friend_wire::Status status) {
@@ -79,6 +84,7 @@ bool resolves_mutation(friend_wire::Status status) {
     case friend_wire::CHARACTER_NOT_FOUND:
     case friend_wire::REQUEST_NOT_FOUND:
     case friend_wire::LIST_FULL:
+    case friend_wire::BLOCKED:
         return true;
     default:
         return false;

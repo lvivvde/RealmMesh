@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,9 +27,17 @@ namespace realm::observability {
 class Logger;
 }
 
+namespace realmmesh::protocol::friends::v1 {
+class FriendRequest;
+}
+
+namespace realm::game::common {
+class FriendClient;
+struct FriendCallResult;
+}
+
 namespace realm::game::realm {
 
-class IsolatedCharacterCreator;
 class TrainingRule;
 class RealmScenes;
 class RealmChat;
@@ -66,14 +76,17 @@ public:
     static constexpr std::size_t max_characters_per_account = 3;
 
     RealmSessions(
-        common::RealmCharacterStore& store,
         TrainingRule& rule,
         RealmOutbox& outbox,
         const RealmConfig& config,
         observability::Logger* logger = nullptr,
         RealmScenes* scenes = nullptr,
-        RealmChat* chat = nullptr,
-        IsolatedCharacterCreator* creator = nullptr);
+        RealmChat* chat = nullptr);
+    RealmSessions(
+        common::RealmCharacterStore& store,
+        TrainingRule& rule,
+        RealmOutbox& outbox,
+        const RealmConfig& config);
     ~RealmSessions();
 
     RealmSessions(const RealmSessions&) = delete;
@@ -84,6 +97,12 @@ public:
     [[nodiscard]] bool contains(edge::EdgeConnectionId session) const;
     [[nodiscard]] std::optional<RealmSessionPhase> phase(
         edge::EdgeConnectionId session) const;
+
+    using FriendCall = std::function<common::FriendCallResult(common::FriendClient&)>;
+    [[nodiscard]] FriendCall prepare_friend_call(
+        edge::EdgeConnectionId session,
+        ::realmmesh::protocol::friends::v1::FriendRequest request,
+        std::chrono::steady_clock::time_point deadline);
 
     /// 处理已入场会话的 Realm 业务请求。未识别、解码失败或未入场时返回 false。
     [[nodiscard]] bool handle(
@@ -127,17 +146,20 @@ private:
     struct Request {
         std::uint64_t request_id{0};
         RequestBody body;
-        std::chrono::steady_clock::time_point deadline{
+        std::chrono::steady_clock::time_point accepted_at{};
+        std::chrono::steady_clock::time_point work_deadline{
             std::chrono::steady_clock::time_point::max()};
     };
 
+    struct FriendAuthorization {};
     struct Session {
         std::uint64_t account_id{0};
         RealmSessionPhase phase{RealmSessionPhase::Selecting};
-        std::optional<common::RealmCharacter> character;
-        common::PartyState party;
-        bool busy{false};
-        std::deque<Request> waiting;
+        std::optional<common::RealmCharacter> character{};
+        std::shared_ptr<FriendAuthorization> friend_authorization{};
+        common::PartyState party{};
+        std::optional<std::uint64_t> pending_data{};
+        std::deque<Request> waiting{};
     };
 
     using DataValue = std::variant<
@@ -147,8 +169,8 @@ private:
         std::optional<common::TrainingWriteResult>>;
     struct DataResult {
         bool ok{false};
-        std::string error;
-        DataValue value;
+        std::string error{};
+        DataValue value{};
         std::chrono::steady_clock::time_point released_at{};
     };
     struct PendingData {
@@ -158,7 +180,9 @@ private:
         Request request;
     };
 
-    void expire_creates();
+    [[nodiscard]] std::optional<edge::EdgeConnectionId> replacement_session(
+        const PendingData& data) const;
+    void expire_data_requests();
     void process_next(edge::EdgeConnectionId id, Session& session);
     void process_party(edge::EdgeConnectionId id, Session& session,
                        const PartyRequest& command, std::uint64_t request_id);
@@ -172,9 +196,9 @@ private:
         edge::EdgeConnectionId id, const Request& request, Step&& step);
     [[nodiscard]] bool submit(
         edge::EdgeConnectionId id,
-        const Session& session,
+        Session& session,
         const Request& request,
-        concurrency::BoundedWorkPool<DataResult>::Job job);
+        std::function<DataResult(common::RealmCharacterStore&)> job);
     void finish(
         edge::EdgeConnectionId id,
         Session& session,
@@ -200,10 +224,9 @@ private:
     [[nodiscard]] common::CharacterSummary summary(
         const common::RealmCharacter& character);
 
-    IsolatedCharacterCreator* creator_{nullptr};
     RealmScenes* scenes_{nullptr};
     RealmChat* chat_{nullptr};
-    common::RealmCharacterStore& store_;
+    common::RealmCharacterStore* local_store_{nullptr};
     TrainingRule& rule_;
     RealmOutbox& outbox_;
     RealmConfig config_;
@@ -214,7 +237,7 @@ private:
     std::unordered_map<std::uint64_t, edge::EdgeConnectionId> party_sessions_;
     std::uint64_t next_party_relation_id_{1};
     std::unordered_map<std::uint64_t, PendingData> pending_;
-    std::chrono::steady_clock::time_point next_create_deadline_{
+    std::chrono::steady_clock::time_point next_data_deadline_{
         std::chrono::steady_clock::time_point::max()};
     std::uint64_t next_data_id_{1};
     concurrency::BoundedWorkPool<DataResult> pool_;

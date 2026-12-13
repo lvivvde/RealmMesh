@@ -31,7 +31,7 @@ flowchart LR
   角色列表、创建、选择与训练（Lua 规则，序号幂等），同账号新会话顶掉旧会话；选角后可显式进入 Scene。
 - **场景服务 `scene`**：独立 mTLS 服务，支持进入、移动互见、双实例转场、动态承载与排空；
   Realm 持久确认后才广播。独立 Chat 已有服务、排序者、Realm 异步路由、双承载转场隔离与 C5 组合故障验收入口；Chat Accepted 不写持久消息。
-- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列和好友名单，支持离线申请和双向删除。
+- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列、好友名单和好友黑名单，支持离线申请和双向删除。
 - **边缘 CDN/WAF**：只定契约（验签放行、DDoS 防护），不在本仓库实现；边缘验签是
   能力分级优化，健全服/排队服/网关的本地验签不可省略。
 - 业务消息为 4 字节大端长度 + Protobuf `Envelope`（上限 64KiB）；不支持裸 TCP/UDP、
@@ -83,6 +83,7 @@ flowchart LR
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
+| [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |
 | 身份 Token 回放守卫收敛（#63）、客户端真实兑换口（#64） | 已实现 |
@@ -97,9 +98,9 @@ flowchart LR
 | MongoDB 测试夹具初始化与 CTest 运行内复用（#119） | 真实副本集按 CTest 运行复用、每例数据库隔离；完整同合集中位缩短 Mac 11.59% / Lima 10.38%，两平台同期 R0 × 1.05 上限通过；保留全部守卫、截止时间与回退，采用已确认的双重收束口径，见[报告](docs/research/build-mongodb-ctest-fixture-119.md) |
 | 开发 Supervisor 停止信号与进程回收（#143/#129） | 已修复解析竞态及 wait 再次中断后的提前清理；逆序停止与真实进程回收证据见[诊断记录](docs/research/dev-services-signal-stop.md) |
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
-| Realm 建角请求截止 | 独立数据库工作进程、有界队列与退出回收；默认总预算 6 秒（含 1 秒回收预留）；其他数据操作尚未覆盖。[设计与范围](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
+| Realm 角色数据请求截止（#186） | 已覆盖角色列表、建角、选角、训练、送信、换装与补给兑换。默认 6 秒总预算内预留 1 秒回收工作进程。超时回 `3010`，写入结果可按原业务身份确认。[范围与故障验收](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
-| Friend Service | 已实现跨 Realm 离线申请、收件箱查询、同意、拒绝和双向删除。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。黑名单与玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
+| Friend Service | Realm 从当前已选角的会话绑定操作者，支持跨 Realm 离线申请、拒绝后重新申请、同意、交叉申请自动同意和双向删除。好友申请队列、好友名单和自己的好友黑名单各可配置 1 至 256 项，降低容量后仍能查询全部有效条目。拉黑同时解除好友并清理双方申请，解除后须重新申请。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
@@ -122,8 +123,11 @@ Chat C1–C5 本机多进程统一验收（沿用所选 preset 的实际 binaryD
 ./scripts/run-chat-acceptance.sh --preset dev --jobs 6
 ```
 
-每次运行在 `acceptance/chat-reference-loop/` 下保留独立报告、JUnit/GTest、实际 HTTP 指标、
-原始服务日志、tar.gz 与 SHA256；缺组、缺证据、跳过、失败或运行中源码变化均返回非零。
+每次运行在所选构建目录的 `acceptance/chat-reference-loop/` 下保留报告、原始证据和归档。
+报告逐例核对 CTest 发现清单、JUnit 与 GTest 原文，并按用例和服务实例检查日志及应采集的
+HTTP 指标。报告列出 Chat 按结果和 Realm 按发送操作核验的延迟次数与总耗时。
+缺项、重复、跳过、失败或运行中源码与配置变化均返回非零。
+下载后在归档所在目录执行 `shasum -a 256 -c <运行编号>.tar.gz.sha256` 即可校验。
 macOS/Linux CI 还会将报告、归档及校验文件持久上传为
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact；configure 失败也会先写入已登记 binaryDir，
 未有登记时退到 `.local/acceptance/chat-reference-loop/`，不会只留临时日志。
@@ -261,42 +265,87 @@ Watch 该前缀，按 `min(Σ网关 fetch_free/conn_free, Σ业务服 conn_free,
 能力禁用 QUIC，只走 TLS/TCP），Windows 当前只交付后端开关（`iocp` 可配置但显式未实现，不进 CI）。同一构建只编入一个平台后端，
 后端在配置期选定（[ADR-0001](docs/adr/0001-compile-time-platform-backends.md)）。
 
-共同要求：CMake 3.20+、Ninja 1.11+（默认预设 `dev` 的生成器；没有 Ninja 时配置会停下并提示，
-可显式改用 Make 回退 `--preset dev-make`）、C++20 编译器与 OpenSSL 3 开发包。第三方依赖（Lua、sol2、
-libsodium、nlohmann/json、cpp-httplib、protobuf、spdlog）随源码树一并构建，无需另行
-安装。
+构建需要 CMake 3.20+ 与配套的 CTest、C++20 编译器、Make、Python 3、OpenSSL 3 开发包和
+`openssl` 命令。默认预设 `dev` 使用 Ninja 1.11+。没有 Ninja 时可用
+`./scripts/test-fast.sh --preset dev-make` 构建并运行 Unit。
+**全量测试仍需要 PATH 中的 Ninja 1.11+**，因为构建契约用例会单独配置 Ninja 工程，
+即使主工程用了 `dev-make` 也一样。
+
+以下全量步骤都在仓库根目录执行。用 Node.js 和 npm 在配置前装好网页依赖，才能注册
+双人 WebSocket 用例。etcd、`mongod` 和 `mongosh` 仅需准备二进制，测试夹具自行启停
+隔离实例。其他第三方源码随工程构建。
 
 Ubuntu 24.04（生产基准，含 QUIC）：
 
 ```bash
-sudo apt install libssl-dev libnuma1 ninja-build
+sudo apt install build-essential cmake curl ca-certificates python3 openssl libssl-dev libnuma1 ninja-build nodejs npm
 ./scripts/install-msquic-dev.sh
 ./scripts/install-etcd.sh
-./scripts/install-mongodb.sh  # 自动化集成测试需要；手动联调使用共享库
+./scripts/install-mongodb.sh
+npm ci --prefix tools/browser-demo
 ./scripts/build.sh
 ```
 
-没有 sudo 的 Linux 开发机（如 WSL2）把 CMake、Ninja、OpenSSL 开发包与 `libnuma`
-解到仓库内被 Git 忽略的 `.tools/`，再用环境变量指过去（路径按本机实际布局）：
+### 无 sudo 的 Ubuntu 24.04
+
+在 Linux 或 WSL2 的 Ubuntu 内使用原生 x86_64 或 ARM64 工具。以下步骤假定已有
+GCC/G++、Make、Python 3、curl、CA 证书、可用的 APT 索引和 `dpkg-deb`。
+若缺 CMake 或 Node.js，把对应架构的官方二进制发行包分别解到 Git 忽略的
+`.tools/cmake/` 和 `.tools/node/`，使各自的 `bin/` 下有 `cmake`、`ctest` 和 `node`、`npm`。
+以下命令把 Ninja、OpenSSL 和 libnuma 解到仓库内，保留 Ubuntu 的多架构目录。
 
 ```bash
-export PATH="$PWD/.tools/cmake/bin:$PWD/.tools/ninja-local/usr/bin:$PATH"
-export OPENSSL_ROOT_DIR="$PWD/.tools/<openssl 前缀>"          # 含 include/openssl 与 lib*/libssl.so
-export CMAKE_LIBRARY_PATH="$PWD/.tools/sysroot/usr/lib/x86_64-linux-gnu"  # libnuma 等
-export LD_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/x86_64-linux-gnu:$CMAKE_LIBRARY_PATH"
-./scripts/build.sh --preset dev-make   # 无 Ninja 时用 Make 回退
+mkdir -p .tools/sysroot .tools/debs
+(
+    set -e
+    cd .tools/debs
+    apt-get download ninja-build openssl libssl-dev libssl3t64 libnuma1
+    for package in ./*.deb; do dpkg-deb -x "$package" ../sysroot; done
+)
 ```
 
-MsQuic 与 libnuma 的库目录会写进可执行文件 RUNPATH；但 RUNPATH 不传递，`libmsquic` 自身的依赖
-（不同版本可能有 `libxdp`、`libnl-3`）以及 `.tools/` 里 OpenSSL 的运行库仍靠 `LD_LIBRARY_PATH` 找到，
-它们缺失时 `ldd build/<预设目录>/bin/realm_mesh` 会显示 `not found`。macOS 对应的是 `DYLD_LIBRARY_PATH`，
-Homebrew 库自带绝对 install name，通常不需要设置。
-
-macOS（开发基准；装 `libmsquic` 即本地启用 QUIC，不装则只走 TLS/TCP）：
+每次打开新终端，在仓库根目录设置环境。GCC 给出的目录名通常是 `x86_64-linux-gnu`
+或 `aarch64-linux-gnu`。显式指定 OpenSSL 前缀后，CMake 同时使用该前缀下的通用头、
+架构专用头以及对应的 `libssl` 和 `libcrypto`。
 
 ```bash
-brew install openssl@3 ninja libmsquic
-export PATH="$(brew --prefix openssl@3)/bin:$PATH"   # 测试证书生成要用 openssl(1)
+arch="$(gcc -print-multiarch)"
+export OPENSSL_ROOT_DIR="$PWD/.tools/sysroot/usr"
+export PATH="$PWD/.tools/cmake/bin:$PWD/.tools/node/bin:$OPENSSL_ROOT_DIR/bin:$PATH"
+export OPENSSL_CONF="$PWD/.tools/sysroot/etc/ssl/openssl.cnf"
+export CMAKE_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/$arch${CMAKE_LIBRARY_PATH:+:$CMAKE_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib/$arch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+首次构建前运行三个安装脚本。它们把固定版本的 MsQuic、etcd、MongoDB 和 mongosh
+装到 `.tools/`，均无需 sudo。安装网页依赖后执行全量构建。
+
+```bash
+./scripts/install-msquic-dev.sh
+./scripts/install-etcd.sh
+./scripts/install-mongodb.sh
+npm ci --prefix tools/browser-demo
+./scripts/build.sh --preset dev-make
+```
+
+核对配置输出中的 `RealmMesh: OpenSSL` 指向 `.tools/sysroot/usr`，且出现
+`realm_network: QUIC transport enabled`。从系统库切换过来时，按下方的缓存迁移提示
+清理旧发现结果，必要时另加 `-UMSQUIC_NUMA_LIBRARY`。
+`CMAKE_LIBRARY_PATH` 环境变量用冒号分隔，作为 CMake `-D` 参数时用分号分隔并给整个参数加引号。
+非系统目录中的 MsQuic 和 libnuma 会写入可执行文件的 RUNPATH。RUNPATH 不传递，
+保留 `LD_LIBRARY_PATH` 以便加载间接依赖。用 `ldd build/dev-make/bin/realm_mesh`
+检查实际库路径和 `not found` 项。
+
+### macOS
+
+开发基准使用 Homebrew。安装 `libmsquic` 即本地启用 QUIC，省去它时只走 TLS/TCP。
+
+```bash
+brew install cmake openssl@3 ninja libmsquic node
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+./scripts/install-etcd.sh
+brew tap mongodb/brew && brew trust mongodb/brew && brew install mongodb-community mongosh
+npm ci --prefix tools/browser-demo
 ./scripts/build.sh
 ```
 
@@ -492,9 +541,17 @@ UDP 与 TCP 端口空间）。
 ./scripts/with-shared-mongodb.sh ./build/dev-ninja/bin/realm_mesh --config deploy/friend --service friend
 ```
 
-`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。
+`deploy/friend` 自带单服务拓扑，共用 `configs/common` 和 `configs/services`。启用 `service_discovery.enabled` 后，宿主向配置的 etcd 发布 `friend` 实例及其 `friend_internal` 端点。每个实例使用独立的 `instance_id`，监听可达端口，通告可达的 IPv4 地址。所有实例共用同一个 MongoDB 副本集、数据库和容量配置。扩展调用方时，同时更新各实例的 `allowed_client_identities` 和 `friend.realm_ids`。每个允许的身份必须填写完整的 `.realm.service` 域下的 DNS SAN，映射到一个非零 Realm 编号。以点开头、包含通配符或空字符的身份会使启动失败。
+
+在 [friend.lua](configs/services/friend.lua) 的 `friend` 表中，`max_friends` 控制好友名单，`max_requests` 控制收到的有效申请，`max_blocklist` 控制自己的好友黑名单。省略时分别取 200、100、200。每项只接受 1 至 256 的整数，越界时进程拒绝启动并报告配置键和范围。监听的 `max_pending_output_bytes` 默认为 131072 字节，须在 32772 至 1048576 字节之间。即使缩小名单容量，出站缓冲仍要装得下带 4 字节长度头的[完整名单](docs/protocol.md#好友服务内部-rpc)。若历史导入的角色名超过 64 个 UTF-8 字节，包含它的名单会返回 `UNAVAILABLE`，修复角色资料后可重新查询。
+
+容量在启动时读取。调整时先排空并停止原有好友实例，再用相同的新配置启动全部实例。新旧配置混用时，每个实例按自己的上限接收写入。降低容量保留已有关系、有效申请和屏蔽记录，仍可完整查询、删除好友、拒绝申请和解除拉黑。某类名单达到或超过新上限时，新增返回 `LIST_FULL`，降到上限以下后可用新编号再试。
 
 调用服务在工作线程共用 [FriendClient](game/common/include/realmmesh/game/common/friend_client.hpp)，传入持续维护订阅的 Service Registry、服务 CA、调用方证书链和私钥。`FriendClientOptions::server_identities` 逐项配置实例编号与服务端证书的精确 DNS SAN，例如将 `friend-dev-01` 映射到 `friend-dev-01.friend.service`。先在调用方登记新实例的身份，再启动新实例。etcd 只提供地址。调用方须先停止使用客户端、调用 `stop()`，再销毁注册表。故障时按[内部 RPC 契约](docs/protocol.md#好友服务内部-rpc)处理未知结果。[多实例验证](tests/README.md#好友服务)
+
+同名重启前，须成功查询 etcd 并确认旧实例已注销或租约已过期。查询失败时继续等待。新进程可更换端口，调用方仍按该实例编号核对证书。若更换了证书上的 DNS SAN，须同步更新调用方的允许列表。短暂失去所有获准实例时，保留待确认修改的原编号和签发时间，待新快照到达后再确认。
+
+启用好友黑名单前，先将调用端升级到能识别 `BLOCKED` 的版本，排空并停用全部旧好友服务实例，再由新实例接收拉黑请求。首次拉黑会升级该角色的名单格式，即使解除全部拉黑，旧实例也无法读取。回滚前须检查[存储兼容性](docs/architecture.md#friend-service)。
 
 ## 配置
 
@@ -565,8 +622,10 @@ ctest --preset dev -L '^lua$' # 只筛 Lua 用例（标签筛选是正则，要�
 压测工具 `realm_mesh_loadgen`（#48）以真实服务回环驱动机器人，按阶段
 （`--phase verify|tickets|poll|gateway|gateway_soak|full`，旧 `all` 是
 `gateway_soak` 的 CLI 别名）与内置档（`--profile soak|m2`）跑定向压测。
-所有目标与应用客户端共用 `game/client` 的 Login Chain；工具层只负责配置转换、
-既有五相位指标和报告汇总，不保留独立登录状态机，也不进入服务拓扑。测试证书和私钥
+所有目标与应用客户端共用 `game/client` 的 Login Chain。工具按验证、取号、轮询、
+网关准入、Handoff、Realm 入场和心跳分别汇总指标。`full` 可使用
+[连续账号区间、Realm Session 保持和分片 JSON 报告](tools/loadgen/README.md)
+做本地回环验证。测试证书和私钥
 只生成在 `build/` 中。push / PR 时 GitHub
 Actions 在 macOS 与 Linux 双平台跑全量 `ctest --preset dev`
 （`.github/workflows/ci.yml`；预设名集中在工作流的 `REALMMESH_CI_PRESET`，验收报告按
