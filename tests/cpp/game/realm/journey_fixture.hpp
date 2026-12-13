@@ -5,6 +5,7 @@
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/player_data_store.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
+#include "realmmesh/test_support/gateway_ports.hpp"
 #include "realmmesh/test_support/mesh_process.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
@@ -83,10 +84,11 @@ void prepare_config(
         "release_interval_seconds = 2",
         "release_interval_seconds = 1");
     rewrite(services / "queue.lua", "http://127.0.0.1:2379", etcd_endpoint);
-    rewrite(
-        services / "gateway.lua",
-        "listen_port = 8000",
-        "listen_port = " + std::to_string(ports.gateway));
+    const auto gateway_path = services / "gateway.lua";
+    auto gateway = read_file(gateway_path);
+    test_support::set_gateway_listener_ports(gateway, ports.gateway);
+    if (!(std::ofstream(gateway_path) << gateway))
+        throw std::runtime_error("cannot rewrite Gateway listener ports");
     rewrite(
         services / "gateway.lua",
         "downstream_port = 7100",
