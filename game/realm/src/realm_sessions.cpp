@@ -1,9 +1,10 @@
 #include "realmmesh/game/realm/realm_sessions.hpp"
-#include "realmmesh/game/realm/isolated_character_creator.hpp"
+#include "realmmesh/game/common/isolated_character_data.hpp"
 
 #include "realmmesh/edge/edge_runtime.hpp"
 #include "realmmesh/game/common/chat_protocol.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
+#include "realmmesh/game/common/friend_client.hpp"
 #include "realmmesh/game/common/scene_protocol.hpp"
 #include "realmmesh/game/realm/character_name.hpp"
 #include "realmmesh/game/realm/realm_chat.hpp"
@@ -47,23 +48,28 @@ void EdgeRuntimeRealmOutbox::close(edge::EdgeConnectionId session) {
 }
 
 RealmSessions::RealmSessions(
-    common::RealmCharacterStore& store,
     TrainingRule& rule,
     RealmOutbox& outbox,
     const RealmConfig& config,
     observability::Logger* logger,
     RealmScenes* scenes,
-    RealmChat* chat,
-    IsolatedCharacterCreator* creator)
-    : creator_(creator),
-      scenes_(scenes),
+    RealmChat* chat)
+    : scenes_(scenes),
       chat_(chat),
-      store_(store),
       rule_(rule),
       outbox_(outbox),
       config_(config),
       logger_(logger),
       pool_(config.data_workers, config.data_capacity) {}
+
+RealmSessions::RealmSessions(
+    common::RealmCharacterStore& store,
+    TrainingRule& rule,
+    RealmOutbox& outbox,
+    const RealmConfig& config)
+    : RealmSessions(rule, outbox, config) {
+    local_store_ = &store;
+}
 
 RealmSessions::~RealmSessions() = default;
 
@@ -103,6 +109,31 @@ std::optional<RealmSessionPhase> RealmSessions::phase(
     const auto found = sessions_.find(session);
     if (found == sessions_.end()) return std::nullopt;
     return found->second.phase;
+}
+
+RealmSessions::FriendCall RealmSessions::prepare_friend_call(
+    edge::EdgeConnectionId id,
+    common::friend_wire::FriendRequest request,
+    std::chrono::steady_clock::time_point deadline) {
+    if (request.account_id() != 0 || request.has_actor()) return {};
+    const auto found = sessions_.find(id);
+    if (found == sessions_.end()) return {};
+    auto& session = found->second;
+    if (session.phase != RealmSessionPhase::InGame || !session.character) return {};
+    if (!session.friend_authorization)
+        session.friend_authorization = std::make_shared<FriendAuthorization>();
+    request.set_account_id(session.account_id);
+    request.mutable_actor()->set_realm_id(realm_id);
+    request.mutable_actor()->set_character_id(session.character->character_id);
+    return [authorization = std::weak_ptr{session.friend_authorization},
+            request = std::move(request), deadline](common::FriendClient& client) {
+        if (authorization.expired())
+            return common::FriendCallResult{
+                .reply = common::friend_result(common::friend_wire::FORBIDDEN),
+                .instance_id = {},
+                .state = common::FriendCallState::IdentityRejected};
+        return client.call(request, deadline);
+    };
 }
 
 bool RealmSessions::handle(
@@ -237,16 +268,17 @@ bool RealmSessions::handle(
     }
     if (!request.has_value()) return false;
     request->request_id = common::realm_request_id(payload).value_or(0);
-
     auto& session = found->second;
-    const bool creating = std::holds_alternative<CreateRequest>(request->body);
-    if (creating && session.phase != RealmSessionPhase::Selecting) {
+    if (session.phase == RealmSessionPhase::InGame &&
+        std::holds_alternative<CreateRequest>(request->body)) {
         send_error(id, request->request_id, common::edge_error_phase_mismatch,
                    "character already selected");
         return true;
     }
+    request->accepted_at = std::chrono::steady_clock::now();
+    expire_data_requests();
     const auto pending =
-        session.waiting.size() + (session.busy ? std::size_t{1} : 0);
+        session.waiting.size() + (session.pending_data ? std::size_t{1} : 0);
     if (pending >= config_.max_pending_per_session) {
         send_error(
             id,
@@ -256,30 +288,38 @@ bool RealmSessions::handle(
             static_cast<std::uint32_t>(config_.retry_after.count()));
         return true;
     }
-    if (creator_ && creating) {
-        request->deadline =
-            std::chrono::steady_clock::now() + config_.create_timeout;
-        next_create_deadline_ = std::min(next_create_deadline_, request->deadline);
+    if (!std::holds_alternative<PartyRequest>(request->body)) {
+        request->work_deadline =
+            request->accepted_at + (config_.data_request_timeout - config_.data_cleanup_reserve);
+        next_data_deadline_ = std::min(next_data_deadline_, request->work_deadline);
     }
     session.waiting.push_back(std::move(*request));
     process_next(id, session);
     return true;
 }
 
-void RealmSessions::expire_creates() {
+std::optional<edge::EdgeConnectionId> RealmSessions::replacement_session(
+    const PendingData& data) const {
+    if (data.selected_character_id == 0) return std::nullopt;
+    const auto current = online_.find(data.account_id);
+    if (current == online_.end()) return std::nullopt;
+    return current->second;
+}
+
+void RealmSessions::expire_data_requests() {
     using Clock = std::chrono::steady_clock;
-    if (next_create_deadline_ == Clock::time_point::max()) return;
+    if (next_data_deadline_ == Clock::time_point::max()) return;
     const auto now = Clock::now();
-    if (now < next_create_deadline_) return;
-    next_create_deadline_ = Clock::time_point::max();
+    if (now < next_data_deadline_) return;
+    next_data_deadline_ = Clock::time_point::max();
     const auto expired = [&](const Request& request) {
-        if (request.deadline <= now) return true;
-        next_create_deadline_ = std::min(next_create_deadline_, request.deadline);
+        if (request.work_deadline <= now) return true;
+        next_data_deadline_ = std::min(next_data_deadline_, request.work_deadline);
         return false;
     };
     const auto reject = [&](edge::EdgeConnectionId id, const Request& request) {
         send_error(id, request.request_id, common::edge_error_realm_data_unavailable,
-                   "character creation deadline exceeded");
+                   "player data deadline exceeded");
     };
     for (auto& [id, session] : sessions_) {
         std::erase_if(session.waiting, [&](const Request& request) {
@@ -296,10 +336,12 @@ void RealmSessions::expire_creates() {
             continue;
         }
         const auto found = sessions_.find(data.session);
-        if (found != sessions_.end() && found->second.account_id == data.account_id) {
-            found->second.busy = false;
+        if (found != sessions_.end() && found->second.pending_data == it->first) {
+            found->second.pending_data.reset();
             reject(data.session, data.request);
             ready.push_back(data.session);
+        } else if (const auto current = replacement_session(data)) {
+            ready.push_back(*current);
         }
         it = pending_.erase(it);
     }
@@ -307,7 +349,7 @@ void RealmSessions::expire_creates() {
 }
 
 void RealmSessions::complete(std::size_t max_completions) {
-    expire_creates();
+    expire_data_requests();
     if (scenes_ != nullptr) {
         for (const auto member : scenes_->complete(max_completions))
             publish_party_member(member);
@@ -320,16 +362,14 @@ void RealmSessions::complete(std::size_t max_completions) {
         pending_.erase(pending);
 
         const auto found = sessions_.find(data.session);
-        if (found == sessions_.end() ||
-            found->second.account_id != data.account_id) {
-            if (data.selected_character_id != 0) {
-                const auto current = online_.find(data.account_id);
-                if (current != online_.end()) process_next(current->second, sessions_.at(current->second));
+        if (found == sessions_.end() || found->second.pending_data != completion.id) {
+            if (const auto current = replacement_session(data)) {
+                process_next(*current, sessions_.at(*current));
             }
             continue;
         }
         auto& session = found->second;
-        session.busy = false;
+        session.pending_data.reset();
         static_cast<void>(guarded(data.session, data.request, [&] {
             finish(data.session, session, data.request, completion.result);
             return false;
@@ -339,7 +379,7 @@ void RealmSessions::complete(std::size_t max_completions) {
 }
 
 void RealmSessions::process_next(edge::EdgeConnectionId id, Session& session) {
-    while (!session.busy && !session.waiting.empty()) {
+    while (!session.pending_data && !session.waiting.empty()) {
         // 顶替或断线不取消旧写。选中同一角色前等写完成，再由正常选角读取库中摘要。
         const auto* select = std::get_if<SelectRequest>(&session.waiting.front().body);
         if (select && select->character_id != 0 && session.phase == RealmSessionPhase::Selecting &&
@@ -349,8 +389,13 @@ void RealmSessions::process_next(edge::EdgeConnectionId id, Session& session) {
             })) return;
         const auto request = std::move(session.waiting.front());
         session.waiting.pop_front();
-        session.busy = guarded(
-            id, request, [&] { return process(id, session, request); });
+        if (request.work_deadline <= std::chrono::steady_clock::now()) {
+            send_error(id, request.request_id, common::edge_error_realm_data_unavailable,
+                       "player data deadline exceeded");
+            continue;
+        }
+        static_cast<void>(guarded(
+            id, request, [&] { return process(id, session, request); }));
     }
 }
 
@@ -380,7 +425,6 @@ bool RealmSessions::process(
     edge::EdgeConnectionId id, Session& session, const Request& request) {
     const bool selecting = session.phase == RealmSessionPhase::Selecting;
     const auto account_id = session.account_id;
-    auto& store = store_;
     const auto mismatch = [&] {
         send_error(
             id,
@@ -399,7 +443,7 @@ bool RealmSessions::process(
             },
             [&](const ListRequest&) {
                 if (!selecting) return mismatch();
-                return submit(id, session, request, [&store, account_id] {
+                return submit(id, session, request, [account_id](auto& store) {
                     return DataResult{
                         .ok = true,
                         .value = store.list_characters(account_id, realm_id)};
@@ -417,13 +461,7 @@ bool RealmSessions::process(
                 }
                 return submit(
                     id, session, request,
-                    [creator = creator_, &store, account_id,
-                     name = create.name, deadline = request.deadline] {
-                        if (creator)
-                            return DataResult{
-                                .ok = true,
-                                .value = creator->create(account_id, realm_id, name,
-                                    max_characters_per_account, deadline)};
+                    [account_id, name = create.name](auto& store) {
                         return DataResult{
                             .ok = true,
                             .value = store.create_character(
@@ -447,7 +485,7 @@ bool RealmSessions::process(
                     id,
                     session,
                     request,
-                    [&store, account_id, character_id = select.character_id] {
+                    [account_id, character_id = select.character_id](auto& store) {
                         return DataResult{
                             .ok = true,
                             .value = store.choose_character(
@@ -466,8 +504,8 @@ bool RealmSessions::process(
                     return false;
                 }
                 return submit(id, session, request,
-                    [&store, account_id, character_id = session.character->character_id,
-                     deliver = letter.deliver] {
+                    [account_id, character_id = session.character->character_id,
+                     deliver = letter.deliver](auto& store) {
                         return DataResult{.ok = true,
                             .value = store.update_expedition_letter(account_id, realm_id, character_id, deliver)};
                     });
@@ -483,7 +521,7 @@ bool RealmSessions::process(
                     return false;
                 }
                 return submit(id, session, request,
-                    [&store, account_id, character_id = session.character->character_id, supply] {
+                    [account_id, character_id = session.character->character_id, supply](auto& store) {
                         return DataResult{.ok = true,
                             .value = store.redeem_camp_supply(account_id, realm_id, character_id, supply.target_count)};
                     });
@@ -491,8 +529,8 @@ bool RealmSessions::process(
             [&](const EquipmentRequest& equipment) {
                 if (selecting || !session.character) return mismatch();
                 return submit(id, session, request,
-                    [&store, account_id, character_id = session.character->character_id,
-                     equipment] {
+                    [account_id, character_id = session.character->character_id,
+                     equipment](auto& store) {
                         auto character = equipment.item == Accessory::TrainingToken
                             ? store.set_training_token_equipped(account_id, realm_id, character_id, equipment.equipped)
                             : store.set_star_chart_rubbing_equipped(account_id, realm_id, character_id, equipment.equipped);
@@ -532,7 +570,7 @@ bool RealmSessions::process(
                     .seq = train.seq,
                     .exp = *exp,
                 };
-                return submit(id, session, request, [&store, write] {
+                return submit(id, session, request, [write](auto& store) {
                     return DataResult{
                         .ok = true, .value = store.record_training(write)};
                 });
@@ -543,9 +581,9 @@ bool RealmSessions::process(
 
 bool RealmSessions::submit(
     edge::EdgeConnectionId id,
-    const Session& session,
+    Session& session,
     const Request& request,
-    concurrency::BoundedWorkPool<DataResult>::Job job) {
+    std::function<DataResult(common::RealmCharacterStore&)> job) {
     const auto throttle = [&] {
         send_error(
             id,
@@ -558,15 +596,17 @@ bool RealmSessions::submit(
     if (pool_.in_flight() >= pool_.capacity()) return throttle();
 
     const auto data_id = next_data_id_++;
-    auto guarded = [job = std::move(job)]() noexcept {
+    auto guarded = [this, job = std::move(job), deadline = request.work_deadline]() noexcept {
         try {
-            return job();
+            if (std::chrono::steady_clock::now() >= deadline)
+                return DataResult{.error = "player data deadline exceeded"};
+            if (local_store_) return job(*local_store_);
+            auto store = common::isolated_character_store(config_.player_data, deadline);
+            return job(*store);
         } catch (const std::exception& error) {
-            return DataResult{.ok = false, .error = error.what(),
-                              .released_at = std::chrono::steady_clock::now()};
+            return DataResult{.error = error.what(), .released_at = std::chrono::steady_clock::now()};
         } catch (...) {
-            return DataResult{.ok = false, .error = "unknown error",
-                              .released_at = std::chrono::steady_clock::now()};
+            return DataResult{.error = "unknown error", .released_at = std::chrono::steady_clock::now()};
         }
     };
     switch (pool_.try_submit(data_id, std::move(guarded))) {
@@ -579,6 +619,7 @@ bool RealmSessions::submit(
                     // 游戏中提交的存储任务可更新角色摘要，新会话选角须等待它们完成。
                     .selected_character_id = session.character ? session.character->character_id : 0,
                     .request = request});
+            session.pending_data = data_id;
             return true;
         case concurrency::WorkSubmitResult::Full:
             return throttle();
@@ -603,26 +644,24 @@ void RealmSessions::finish(
                    "realm data unavailable");
         if (!logger_) return;
         using namespace std::chrono;
-        if (request.deadline != steady_clock::time_point::max() &&
-            result.released_at != steady_clock::time_point{}) {
-            const auto submitted_at = steady_clock::now();
-            const auto started_at = request.deadline - config_.create_timeout;
-            const auto elapsed = [started_at](auto instant) {
-                return duration_cast<microseconds>(instant - started_at).count();
-            };
+        if (result.released_at == steady_clock::time_point{}) {
             static_cast<void>(logger_->warn(
-                "realm_data_unavailable", "character creation unavailable",
+                "realm_data_unavailable", "realm character data access failed",
                 {observability::field("session_id", id.value),
                  observability::field("request_id", request.request_id),
-                 observability::field("released_us", elapsed(result.released_at)),
-                 observability::field("outbox_us", elapsed(submitted_at))}));
-        } else {
-            static_cast<void>(logger_->warn(
-                "realm_data_unavailable",
-                "realm character data access failed",
-                {observability::field("session_id", id.value),
                  observability::field("error", result.error)}));
+            return;
         }
+        const auto submitted_at = steady_clock::now();
+        const auto elapsed = [&](steady_clock::time_point instant) {
+            return duration_cast<microseconds>(instant - request.accepted_at).count();
+        };
+        static_cast<void>(logger_->warn(
+            "realm_data_unavailable", "realm character data access failed",
+            {observability::field("session_id", id.value),
+             observability::field("request_id", request.request_id),
+             observability::field("released_us", elapsed(result.released_at)),
+             observability::field("outbox_us", elapsed(submitted_at))}));
         return;
     }
 

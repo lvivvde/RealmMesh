@@ -1,5 +1,4 @@
 add_library(realm_game_realm
-    src/isolated_character_creator.cpp
     src/character_name.cpp
     src/realm_config_lua.cpp
     src/realm_frame.cpp

@@ -46,6 +46,12 @@
 
 ## 前置条件
 
+无 sudo 的 Ubuntu 24.04 可按 [README 的安装与环境设置](../README.md#无-sudo-的-ubuntu-2404) 运行
+`./scripts/build.sh --preset dev-make`。缺 Ninja 时可先用 `./scripts/test-fast.sh --preset dev-make`
+运行 Unit。全量 CTest 会另建 Ninja 工程。Linux 的 `DependencyIsolationTest` 用配置选定的
+OpenSSL 另建私有多架构前缀，验证环境变量指定的头与库能一起编译、链接和运行，并检查
+依赖 `OpenSSL::SSL` 的目标能读取该前缀下的架构专用头。
+
 Linux 与 macOS CI 在配置前安装网页依赖，全量 CTest 会执行双人 WebSocket 用例。浏览器演示的双人协议验收复用双分片 SceneTransferJourneyTest 的隔离 MongoDB、etcd、服务证书和动态端口。先在 `tools/browser-demo` 运行 `npm ci`，重新配置并构建 `scene_journey_test`，再运行 `ctest --preset dev -R BrowserSockets --output-on-failure`。用例通过两个真实 WebSocket 完成登录、创建角色、进入同一场景与双向移动，验证同分片移动提醒、跨分片隔离和提醒合并，并核对 NPC 交互距离、训练持久化及另一玩家观察到的经验榜。设置 `REALMMESH_DEMO_PLAYWRIGHT` 为本机已安装的 playwright-core 包目录、`REALMMESH_DEMO_CHROME` 为 Chromium 可执行文件路径时，还会启动两个浏览器页面，用真实鼠标拖动摇杆，验证松手后两端停在同一位置，并覆盖点地走跑、拖动改向、注册、地图、背包和训练徽记穿戴。送信旅程还会换上星图拓片、重新登录、换回训练徽记并摘下饰品。观察窗口通过排行榜独立核对每次换装。补给兑换用例在真实 Realm 和 MongoDB 上核对靠近教官、徽记预留、同一目标的重放和并发请求。浏览器操作覆盖兑换按钮、背包堆叠、重新选角以及另一账号的物品隔离。组队用例还核对成队时的饰品、跨场景换装与摘下、离队后队友资料的清除，以及跨场景会合后双方可见的入口坐标，以及队友换场或队伍解散后旧会合请求被拒时的落点。第三名角色用于检查邀请提醒只发给已订阅的受邀窗口。队友换装用例还分别检查跨场景订阅、关闭面板与离队后的提醒。固定网页时钟用例验证已有请求在途时，应答已携带新饰品便直接更新页面，也能保留会合失败的错误反馈。浏览器夹具还读取自身 Realm 的指标，核对五秒校准到期后的普通移动、有连续事件和无新事件的观察请求，并逐条检查后继请求的应答。
 
 - **etcd 二进制**:跨进程集成用例(`new_chain_flow_test`、`realm_journey_test`、`loadgen_integration_test`、`DevServicesScriptTest.*`)会各自拉起一个**真实单节点 etcd** —— 网关的准入消费存储是线性一致存储,attach 路径真实依赖它(ADR-0009),用假 CAS 替身去证明外部系统契约无法归因缺陷。先跑 `./scripts/install-etcd.sh`(安装到 `.tools/etcd-v3.6.14/`,可用 `REALMMESH_ETCD_BINARY` 覆盖路径);二进制缺失即用例失败并提示安装命令,不静默跳过。用例自带的 etcd 用空闲端口 + 临时数据目录,自起自停,因此**不需要**开发机上长期运行 `./scripts/run-etcd-dev.sh`,也不与它抢 2379。
@@ -109,9 +115,9 @@ Linux 上，长时间复用的测试 `mongod` 可能在创建和回收多批临�
 `realmmesh_test_*` 库，共享副本集的库与集合数量不随全量运行累积。
 
 `point_player_data_at` 指向共享副本集时把 `socket_timeout_ms` 放到 7 秒、
-`write_concern_timeout_ms` 放到 4.5 秒（生产仍为 2 秒快速失败），层级为写关注等待
-< 套接字超时 < 请求截止：驱动不会先于写关注超时断开，`retry_unavailable` 每次尝试
-的截止（`data_call_deadline()`，12 秒）也晚于二者，服务先回可重试的 3010。旅程用例
+`write_concern_timeout_ms` 放到 4.5 秒（生产两项均为 2 秒）。Realm 的角色数据总预算
+仍为 6 秒，前 5 秒可用于排队与执行。隔离进程按启动时剩余工作时间收紧各阶段上限。
+`retry_unavailable` 每次尝试的截止（`data_call_deadline()`，12 秒）晚于服务端预算。旅程用例
 的长训练循环与 Scene 期望成功的 Enter/Move 经 `retry_unavailable` 以同一 seq 重放
 3010；建角只在确实观察到 3010 后才按名字找回已落库的角色。独占 `mongod`（故障注入
 夹具）保持生产超时。
@@ -151,6 +157,16 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 重新配置不重复完整等待。夹具不改文件时间、不放宽 sloppiness，每例仍独立配置目录与
 缓存；冷/热及生成头重建另外断言两个编译请求的 direct hit。[#119 后续评估](../docs/research/build-fixture-waits-119.md)
 记录局部收益与完整入口门槛的区别。
+
+## 本地登录分片
+
+按[分片工具说明](../tools/loadgen/README.md)运行 `LoadgenConfigTest` 和
+`LoadgenIntegrationTest` 中的保持与 CLI 用例。单登录槽依次驱动两个连续账号，
+用比保持窗口更短的 Realm 空闲超时验证首个会话能跨越下一次登录。另一个用例故意使
+空闲超时短于心跳间隔，要求保留入场记录并将该会话记为非预期断开。CLI 用例在
+三个机器人上检查分片 JSON、分档轮询、环境变量凭据以及失败、跳过和脱敏行为。
+`M5PlanTest.FreezeAndReconcile` 检查离线计划和报告对账，复现命令见[本地准备](../docs/operations/m5-preparation.md)。
+这些回环用例不运行云端 M5，不能给出百万连接的容量结论。
 
 ## 四进程登录放行
 
@@ -217,16 +233,20 @@ S5 的 SceneFaultJourneyTest 使用独占的真实 MongoDB 副本集与生产服
 
 `PlayerDataTransactionTest` 与 `PlayerDataRetryFailureTest` 使用独占且启用测试命令的真实副本集，
 覆盖持续提交写关注失败、提交断网、事务体持续冲突，以及瞬态冲突后预算内成功。
+另用带主键冲突信息的 `DuplicateKey` 验证连续换编号不能重置事务预算。
+等到同一事务的提交确认连续丢失后再注入瞬态错误，核对仍然抛出 `PlayerDataError`，新角色可按名字找回。
 故障持续时必须在测试上界内抛 `PlayerDataError`；先解除故障再断言，保证旧实现失败时也可回收。
 确认丢失后核对已提交角色并按原名字重试，防止误把未知结果当作回滚。
 `RealmTransactionFailureTest` 走真实登录链与 Realm RPC，验证提交确认失败返回 `3010`、
-同一会话可查询已提交角色并继续选角。故障点不作用于共享 CTest 副本集，也不修改全局日志级别。
+同一会话可查询已提交角色并继续选角。独占测试库沿用生产连接超时，故障点不作用于共享 CTest 副本集。
+共享测试库的写关注和套接字超时分别放宽到 4.5 秒和 7 秒，客户端单次尝试预留 12 秒。
+Realm 角色数据工作进程还受绝对工作截止约束，阶段超时随剩余时间收紧。
 
 `PlayerDataPoolTest` 将池限制为一个客户端，通过 `waitForFailPoint` 确认真实读取已占用它，
 验证第二个读取在池等待上限内失败、连接归还后正常恢复。仅独占副本集启用有限时长故障点，
 旧实现失败也会收尾，不使用固定睡眠猜测客户端已占用连接。
 
-定向入口：`ctest --preset dev -R 'PlayerDataPoolTest|PlayerDataTransactionTest|PlayerDataRetryFailureTest|RealmTransactionFailureTest' --output-on-failure`。
+定向入口：`ctest --preset dev -R 'PlayerDataPoolTest|PlayerDataTransactionTest|PlayerDataRetryFailureTest|Realm(TransactionFailure|DefaultDeadline)Test' --output-on-failure`。
 事务预算在操作之间检查；同步驱动调用和 abort 清理不能被预算中途取消，详见架构文档。
 
 ## Chat C4 双承载验收
@@ -257,9 +277,10 @@ C5新增两条不能互相替代的饱和证据：`ChatServiceTest`在默认1MiB
 停止读取，并从结构化日志确认已有积压后的`outbound_queue_rejected`；`ChatSessionTest`在真实
 TLS参考客户端边界注入第257条通知，确认256条/256KiB缓存溢出只关闭该Realm Session。另有
 Realm SIGKILL/同名重启旅程核对新活动链路、旧资格清理及既有Scene/训练事实。
-Scene、Realm 和 Chat 的同名重启都要先确认旧注册已消失。用
+Scene、Realm、Chat 与 Friend 的同名重启都要先确认旧注册键已消失。用
 `./scripts/test-fast.sh --target service_registry_test --test-regex RegistrationWaitTest`
-检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。重启等待超时时，日志区分最后一次
+检查查询失败后恢复、损坏值仍占用注册键、同服务其他实例仍在线以及超时诊断。
+用 `EtcdServiceRegistryTest` 复查响应损坏时保留快照及续约与注销交错时的快照读取。重启等待超时时，日志区分最后一次
 查询失败与目标仍在注册表中两种情况。
 
 Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，启动对应进程前才归还。
@@ -268,39 +289,84 @@ Realm、Scene 和 Chat 多进程旅程会先绑定待用的回环 TCP 端口，�
 检查入口组和 Realm 启动前无法抢占端口、启动后能登录并完成心跳。出现分片就绪超时时，
 先在本轮 `ctest.log` 检查 Realm 的启动结果和端口绑定错误。
 
-每次运行写入`<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，冻结工作区和配置SHA256，
-保存发现清单、JUnit、GTest属性、实际HTTP指标（含零值拒绝系列）、原始服务日志和报告，并在
-目录旁生成tar.gz与`.sha256`。缺组、缺矩阵用例、缺数据库/回收/指标/日志、跳过、失败或运行中
-源码变化均非零；失败目录与归档不覆盖。macOS/Linux CI将报告、归档及校验文件上传为
+每轮写入 `<binaryDir>/acceptance/chat-reference-loop/<UTC>-<pid>/`，保留配置、构建与 CTest 日志。
+报告对照运行前后的 Git 版本、工作区文件内容（含未忽略的未跟踪文件）、Lua、`main.config`
+和 CMake 预设的 SHA256。发现清单和 JUnit 须逐例一致，七个 C++ 分组的每例都要有唯一通过的
+原始 GTest 记录。报告器和 MongoDB 准备、清理只核对 CTest 结果。
+
+按用例展开 `services/` 即可核对各服务实例的结构化日志。登录选角、Chat/Realm 重启旅程各保留
+Chat 和 Realm 两份 HTTP 样本。排序回放与真实慢端用例各保留一份 Chat 样本，双承载故障用例
+按实例区分两个动态端口的样本。每份样本独立核对拒绝计数（含零值）及 Accepted、Rejected、
+Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_duration_seconds` 直方图，
+次数与该结果计数相同。Realm 的 `realm_chat_operation_seconds` 验证已入队的 `send` 操作，
+本地入队前的拒绝只增加结果计数。两者都核对全部默认桶、累计顺序、`+Inf`、总次数和耗时总和，
+缺项、重复或无效均判失败。`report.md` 和 `metadata.json` 列出各份样本的次数与总耗时。
+其他旅程仍需数据库和回收属性。运行
+`ctest --preset dev -R '^ChatAcceptanceReportTest\.FailClosed$' --output-on-failure`
+可单独检查报告器的判定及失败归档。
+
+证据缺失、重复、测试跳过或失败、运行中源码或配置变化均返回非零。每轮目录旁保留
+`.tar.gz` 与 `.tar.gz.sha256`，包括失败轮次。复制两者后在同目录运行
+`shasum -a 256 -c <运行编号>.tar.gz.sha256` 即可复核。macOS/Linux CI将报告、归档及校验文件上传为
 `chat-c1-c5-<OS>-<run>-<attempt>` artifact，且缺文件即失败；configure失败会写入已登记binaryDir，
 没有登记时写`.local/acceptance/chat-reference-loop/`，失败证据同样上传。阶段门禁要求两平台各
 保留三次独立完整运行，不能用报告器合成测试或单次本机通过替代。
 
 ## 好友服务
 
-运行 `ctest --preset dev -j1 -R '^(Friend(Journey|FaultJourney|Protocol)Test|ConfigsLoadSmokeTest[.]Friend)' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
+运行 `ctest --preset dev -j1 -R '^(RealmSessionsTest[.]Friend|Friend(Journey|FaultJourney|Protocol)Test|ConfigsLoadSmokeTest[.]Friend)' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
 
-`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。将单实例出站上限降到一字节可复现提交后丢回复。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+`RealmSessionsTest` 的好友用例覆盖未选角、顶替、关闭和预填操作者身份。`FriendJourneyTest.RealmSessionBindsOnlyItsSelectedCharacterUntilDisplaced` 在隔离库中选角，由工作线程通过真实好友 RPC 向另一 Realm 申请。用例核对截止、原编号重试和冲突，顶替后再执行旧会话准备的拉黑任务，要求零次拨号，另一实例仍能查到原申请。
+
+`FriendJourneyTest` 启动真实 etcd 和独立好友进程。调用端以 Realm 证书访问各自具有服务端证书的好友实例，实例共享隔离 MongoDB 副本集。用例覆盖跨实例写读、同号并发重放、名额竞争、过期释放、资料缺失与恢复、身份拒绝、注销、进程崩溃、租约过期和重启。另以同向不同编号并发申请验证去重，用不同有效期的两台实例验证重复申请不延长记录，通过错误证书、错误 ALPN、过期截止和坏帧验证拒收行为及指标。配置用例校验单帧容量、每轮额度和时间范围。最大名单与缩容用例使用 32772 字节的最小合法出站缓冲。丢回复用例让本地 mTLS 代理原样转发请求，在收到实例 A 的申请、同意或屏蔽结果后断开下游连接，核对丢失的结果并向实例 B 确认原编号。独立的 `UnknownCommitCanBeResolvedOnAnotherInstance` 用例则在隔离副本集丢失提交确认。四实例用例保留三个失效注册，验证每次最多尝试三个地址。
+
+运行 `ctest --preset dev -j1 -R 'SimultaneousCrossRealmApplications|ReapplicationCanCrossAFullInbox|ConcurrentRecipientsShare|ConcurrentAcceptsCannot|FriendListOrdersCurrentProfiles|ConsentCannotUseARequestExpiredBeforeSnapshot' --output-on-failure` 复查好友关系。两个调用端各持一张 Realm 证书，分别连接两台实例，同时发起相反方向的申请，核对双方名单、删除和旧编号重试。另由两个接收方竞争同一申请者的最后一个好友名额，检查未成功的申请仍在队列里。名单用例在隔离库中设置相同的建立时间和异常名字，验证稳定次序与资料恢复。过期用例用独占副本集延迟首次读取，在调用前后核实已跨过申请的到期时间。
+
+运行 `ctest --preset dev -j1 -R 'FriendJourneyTest[.].*(Blocklist|ConcurrentBlock)|ConfigsLoadSmokeTest[.]Friend' --output-on-failure` 验证好友黑名单。双实例用例覆盖跨 Realm 拉黑、互相拉黑、私有查询、解除后原编号重试和丢回复后的 `BLOCKED` 确认。默认容量用例通过 RPC 拉黑 200 个离线角色，再分别尝试拉黑好友、申请者和申请接收者，核对满额不改变任何已有关系。并发用例验证两个实例竞争最后一个名额，以及拉黑与申请、交叉申请、同意和删除冲突后的两侧名单。隔离库中的并列时间、改名及损坏字段用于验证稳定排序和故障恢复。
+
+运行 `ctest --preset dev -j1 -R 'MaximumCompleteLists|LowerCapacity|FriendProtocolTest|ConfigsLoadSmokeTest[.]Friend'` 验证三类容量。两个好友实例都使用临时配置，复用隔离副本集和真实 etcd。最大名单用例在两个平台都保留 256 项，宿主以 `--tick-rate 100` 运行，好友旅程每例截止 120 秒。257 个离线角色的名字各由 16 个四字节码点组成，互不相同。它们使用最大 Realm 编号和靠近 `UINT64_MAX` 的角色编号。调用端逐个发起申请、同意、拉黑，检查三份完整名单、顺序和第 257 项的拒绝。协议测试另用最大关联号和时间值核对实际编码大小。缩容用例同时填满三类名单，停止两个实例后把上限从 2 调至 1 再重启，逐项核对原名单、满额拒绝、释放名额和恢复写入。
+
+`DefaultQueueRetainsOneHundredOfflineApplicants` 让 101 名离线角色通过调用端向同一角色申请。写入实例用默认容量接收前 100 条并拒绝第 101 条，另一台配置较小容量的实例仍能完整读回前 100 条。名额竞争用例在旧申请过期后重放成功和满额两种结果，再以新编号申请。资料故障用例检查缺失、空名字和含空字符的名字，恢复后再次查询须返回完整队列。
 
 运行 `ctest --preset dev -R StalledHandshakeLeavesTimeForAnotherInstance --output-on-failure` 可单独复查握手超时。用例暂停已注册的好友进程 A，保留 TCP 监听。只允许 A 时，握手超时且修改尚未发出。允许 A 和 B 时，同一请求能在总截止时间内经 B 完成，恢复 A 后能读回申请。
 
 `BackgroundWatchKeepsLastSnapshotAndFindsReplacement` 使用真实的后台订阅。etcd 暂停后，调用方仍能利用上一份完整快照访问已授权的实例。etcd 恢复后，后台订阅会自动观察旧实例注销和同名新实例加入。
 
+`DelayedRenewalCannotReplaceOrRemoveTheNewFriendInstance` 通过真实 etcd 手动控制旧地址的续约时机。先验证正常续约和租约过期后无人接管时的恢复，再等该租约过期并启动同名新进程。重复登记和迟到的续约都不能覆盖新地址。旧注册注销后，调用端仍能在新实例确认原申请，另一实例只读到一条记录。
+
 运行 `./scripts/test-fast.sh --target service_registry_test --test-regex 'RemovalCannotOvertakeInitialSnapshot|OlderRefreshCannotRestoreARemovedInstance'` 可复查订阅顺序。两个用例分别在初始快照交付期间和一次查询返回之前触发另一轮刷新，要求同一个实例只加入、移除各一次，且加入在前。
 
 `FriendFaultJourneyTest` 单独拉起启用测试命令的本地副本集，用 MongoDB `failCommand` 制造提交确认丢失和读取阻塞，核验未知结果、实例繁忙、客户端满额、共享截止时间、停止和资源回收。`FriendProtocolTest` 单独验证完整列表的帧上限与 Envelope 校验。
 
-## 建角进程隔离（#186）
+## 角色数据进程隔离（#186）
 
-`RealmTransactionFailureTest.InFlightOperationHonorsRequestDeadline` 在独占副本集阻塞真实
-数据库命令，断言 500ms 建角预算加 250ms 调度余量内返回 3010，并用本例 Realm 的直接
-子进程列表确认回包后没有存活或僵尸工作进程。用例在故障清理前检查进程，分别记录
-从服务端受理到本地回收和出站调用的 `deadline_released_us`、`deadline_outbox_us`，
-以及从客户端发起到收到回复的 `deadline_elapsed_us`。缩短本例后端事务寿命后验证同名重试恢复；不把
-本地回收误当作远端回滚，也不改变生产事务寿命。原提交确认失败用例继续验证按名找回。
-`RealmWorkerTest` 黑盒执行真正的 worker CLI，验证过长帧、版本错误、截断帧拒绝，以及
-waitForFailPoint 确认数据库调用阻塞后关闭父通道，进程仍能及时退出并被回收。
-`RealmSessionsTest` 与 `BoundedWorkPoolTest` 在纯内存边界验证过期任务从两个队列撤回，
-不会错误释放正在运行的任务容量。配置冒烟验证无效预算与清理预留被拒绝。
+`RealmTransactionFailureTest` 在独占副本集上阻塞真实读写或事务 abort。客户端必须在
+500 毫秒总预算加 250 毫秒调度余量内收到 `3010`，同时检查 Realm 没有存活或僵尸工作进程。
+`RealmShortReadTest` 单独把测试总预算设为 1300 毫秒，保留 100 毫秒回收时间。每次读取阻塞 675 毫秒，
+要求至少命中两次，在预算加 250 毫秒调度余量内收到 `3010`。核对上次所选角色未改变，解除故障后可重选。
+`PlayerDataTransactionTest.CharacterIdCollisionsShareTheOriginalBudget` 在 425 毫秒的事务预算中每次插入阻塞 125 毫秒后报告编号冲突。
+要求命中 2 到 4 次，750 毫秒内停止，未创建角色且故障解除后可再次建角。
+两例分别记录 `cumulative_reads` 和 `collision_attempts`。
+另用 `RealmDefaultDeadlineTest` 保留生产默认预算与 12 秒客户端截止，持续丢失提交确认时要求
+6 秒内收到 `3010`，并能按原名字找回已提交角色。选角与训练的确认丢失后分别重试，
+以原训练序号确认经验与徽记只增加一次。
+`InFlightOperationHonorsRequestDeadline` 在解除故障前检查进程，按第一笔请求的编号从 Realm 日志读取
+`deadline_released_us` 与 `deadline_outbox_us` 对应的回收和出站耗时。
+`deadline_elapsed_us` 单独记录从客户端发起到收到回复的总耗时。用例缩短测试副本集内孤立事务的寿命来验证恢复，生产 MongoDB 参数保持原值。
+`RealmColdConnectionTest` 使用本例创建的数据库用户，覆盖冷连接、无法选主和 SCRAM 认证阻塞。
 
-定向入口：`ctest --preset dev -R 'RealmWorkerTest|RealmTransactionFailureTest|RealmSessionsTest|BoundedWorkPoolTest|RealmCreateDeadline' --output-on-failure`。
+`RealmWorkerSaturationTest` 使用两个真实会话、两个工作线程和每进程一个客户端的池上限。
+两轮同时耗尽工作时间并回收全部工作进程，第三轮再次同时进入真实读取并成功。
+分别记录进程回收与客户端观测时间。`RealmSessionsTest` 在出站接口记录排队过期的结算时间，
+并验证新请求复用容量、旧写撤回后顶替会话继续选角，以及旧回包不能影响新会话。
+`InGameCreateKeepsPhaseErrorDuringPendingTraining` 核对训练阻塞时再次建角立即收到 `3003`。
+`PipelinedRequestsRunInArrivalOrder` 核对尚未完成选角时，紧随的训练会等待选角完成。
+`RealmWorkerTest` 直接启动工作进程，验证 TLS 握手无响应、IPC 错误帧、工作截止和父端断开。
+该组逐个操作验证参数不完整时在连接数据库前拒绝请求，Linux 和 macOS 使用各自的进程后端。
+真实建角回复须区分成功、名字占用和角色数达到上限。
+见[验收矩阵](../docs/specs/player-data-request-deadline.md#验收矩阵)。
+
+```sh
+cmake --build --preset dev --target realm_journey_test realm_worker_test realm_sessions_test player_data_store_test configs_load_smoke_test bounded_work_pool_test
+ctest --preset dev -j 1 -R 'Realm(Worker|WorkerSaturation|ColdConnection|ShortRead|TransactionFailure|DefaultDeadline|Sessions)Test|PlayerData(Pool|Transaction|RetryFailure)Test|BoundedWorkPoolTest|RealmDataDeadline' --output-on-failure
+```

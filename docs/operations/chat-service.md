@@ -1,7 +1,8 @@
 # 独立Chat服务（C2）
 
-本页只描述Chat内部服务。客户端仍不能直接聊天，Realm/客户端接线在C3；双Scene/双Chat和
-组合故障验收在C4/C5。Chat不访问MongoDB，不保存历史或离线消息。
+本页说明 Chat 内部服务。玩家选角后复用 Realm Session 收发消息，Chat 只受理已认证的 Realm 发来的业务请求。
+[Realm 与参考客户端接入](realm-chat.md)说明频道配置、跨 Scene 转场和双 Chat 故障隔离。
+Chat 不访问 MongoDB，不保存历史或离线消息。
 
 ## 启动与配置
 
@@ -40,7 +41,8 @@ SEND同号同正文回原回执，冲突/过旧/跳号拒绝。每资格一个SE
 状态机：`./scripts/test-fast.sh --target chat_channels_test --test-regex '^ChatChannelsTest\.'`。
 真实生产进程：先构建chat_service_test，再用`ctest --preset dev -j 1 -R '^ChatServiceTest\.'`。
 它使用独立测试CA和真实临时etcd，覆盖证书/ALPN/Realm拒绝、排序/回执、旧链路隔离、单帧
-TLS输出拒绝、SIGKILL/租约过期/同名重启、未HELLO截止和正常回收；不连接共享MongoDB。
+TLS 输出拒绝、SIGKILL 后租约过期与同名重启、未 HELLO 截止和正常回收。测试不连接共享 MongoDB。
+[C5 组合故障验收](../../tests/README.md#chat-c5-组合故障与阶段总验收)另以默认 1 MiB 出站上限验证真实慢端积压。
 TLS缓冲预算回归由BoundedMutualTlsTest验证。网络/公共头改动仍须完整`./scripts/build.sh`。
 
 `/metrics`发布Chat请求/发送计数与延迟、成员及待处理/待推送数量、字节占用、回执重放、限流/

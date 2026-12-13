@@ -2,7 +2,7 @@ syntax = "proto3";
 package realmmesh.protocol.player_data_internal.v1;
 option optimize_for = LITE_RUNTIME;
 
-message CreateRequest {
+message DataRequest {
   uint32 version = 1;
   string uri = 2;
   string database = 3;
@@ -13,9 +13,40 @@ message CreateRequest {
   uint32 pool_wait_ms = 8;
   uint64 account_id = 9;
   uint32 realm_id = 10;
-  string name = 11;
-  uint32 max_characters = 12;
-  uint32 lifetime_ms = 13;
+  int64 work_deadline_ns = 11;
+  oneof command {
+    bool list = 12;
+    Create create = 13;
+    bool select_character = 14;
+    Training train = 15;
+    bool deliver_letter = 16;
+    bool equip_training_token = 17;
+    bool equip_star_chart_rubbing = 18;
+    uint64 redeem_supply = 19;
+  }
+  uint64 character_id = 20;
+}
+
+message Training {
+  uint64 seq = 1;
+  uint64 exp = 2;
+}
+
+message Create {
+  string name = 1;
+  uint32 max_characters = 2;
+}
+
+message Character {
+  uint64 character_id = 1;
+  string name = 2;
+  uint64 exp = 3;
+  uint64 last_training_seq = 4;
+  uint64 training_tokens = 5;
+  uint32 expedition_letter_stage = 6;
+  bool training_token_equipped = 7;
+  bool star_chart_rubbing_equipped = 8;
+  uint64 supply_packs = 9;
 }
 
 enum CreateOutcome {
@@ -25,12 +56,11 @@ enum CreateOutcome {
   LIMIT_REACHED = 3;
 }
 
-message CreateReply {
+message DataReply {
   uint32 version = 1;
   bool ok = 2;
-  CreateOutcome outcome = 3;
-  uint64 character_id = 4;
-  string name = 5;
-  uint64 exp = 6;
-  uint64 last_training_seq = 7;
+  repeated Character characters = 3;
+  uint64 last_selected_character_id = 4;
+  CreateOutcome create_outcome = 5;
+  bool training_committed = 6;
 }

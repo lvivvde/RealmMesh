@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -155,8 +156,13 @@ std::string encoded_gateway_value() {
 }
 
 std::string gateway_snapshot() {
-    return Json({{"kvs", Json::array({{{"value", encoded_gateway_value()}}})}})
-        .dump();
+    return Json{
+        {"header", {{"revision", "1"}}},
+        {"count", "1"},
+        {"kvs", Json::array({{
+            {"key", base64("/realmmesh/services/gateway/gateway-01")},
+            {"value", encoded_gateway_value()}}})}
+    }.dump();
 }
 
 TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
@@ -165,7 +171,7 @@ TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
         {"/v3/lease/grant", R"({"ID":"11","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/grant", R"({"ID":"12","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -184,9 +190,68 @@ TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
     EXPECT_EQ(requests[0].at("TTL"), "9");
     EXPECT_EQ(
         requests[1].at("success").at(0).at("requestPut").at("lease"), "11");
-    EXPECT_EQ(requests[3].at("lease"), "12");
+    const auto& previous = requests[3].at("compare").at(0);
+    EXPECT_EQ(previous.at("key"), base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(previous.at("target"), "LEASE");
+    EXPECT_EQ(previous.at("result"), "EQUAL");
+    EXPECT_EQ(previous.at("lease"), "11");
+    EXPECT_EQ(
+        requests[3].at("success").at(0).at("requestPut").at("lease"), "12");
     EXPECT_EQ(requests[4].at("ID"), "11");
     EXPECT_EQ(requests[5].at("ID"), "12");
+}
+
+TEST(EtcdServiceRegistryTest, RevokingAConcurrentRenewalDoesNotBlockSnapshotReads) {
+    using namespace std::chrono_literals;
+    struct DelayedRenewal final : IEtcdHttpClient {
+        std::promise<void> replacing, resume, revoking, release;
+        std::vector<std::string> revoked;
+        int grants{};
+
+        std::optional<std::string> post(
+            std::string_view path, std::string_view body, std::string*) override {
+            if (path == "/v3/kv/range") return gateway_snapshot();
+            if (path == "/v3/lease/grant")
+                return Json{{"ID", std::to_string(++grants)}}.dump();
+            if (path == "/v3/kv/txn") {
+                if (grants == 2) {
+                    replacing.set_value();
+                    EXPECT_EQ(resume.get_future().wait_for(3s), std::future_status::ready);
+                }
+                return R"({"succeeded":true})";
+            }
+            EXPECT_EQ(path, "/v3/lease/revoke");
+            const auto id = Json::parse(body).at("ID").get<std::string>();
+            revoked.push_back(id);
+            if (id == "2") {
+                revoking.set_value();
+                EXPECT_EQ(release.get_future().wait_for(3s), std::future_status::ready);
+            }
+            return "{}";
+        }
+    };
+    auto http = std::make_shared<DelayedRenewal>();
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto registration = registry.register_instance(gateway_instance(), 9s);
+    ASSERT_EQ(registration.status, RegistryStatus::Success);
+    ServiceResolver resolver(
+        registry, "gateway", network::TransportProtocol::TlsTcp);
+    const auto before = resolver.endpoints();
+    ASSERT_TRUE(before);
+    ASSERT_EQ(before->size(), 1u);
+    auto refresh = std::async(std::launch::async, [&] {
+        return registry.refresh_registration(registration.id);
+    });
+    ASSERT_EQ(http->replacing.get_future().wait_for(3s), std::future_status::ready);
+    EXPECT_TRUE(registry.unregister_instance(registration.id));
+    http->resume.set_value();
+    ASSERT_EQ(http->revoking.get_future().wait_for(3s), std::future_status::ready);
+    auto read = std::async(std::launch::async, [&] { return resolver.endpoints(); });
+    EXPECT_EQ(read.wait_for(250ms), std::future_status::ready);
+    http->release.set_value();
+    EXPECT_EQ(read.get(), before);
+    EXPECT_FALSE(refresh.get());
+    EXPECT_EQ(http->revoked, (std::vector<std::string>{"1", "2"}));
 }
 
 TEST(EtcdServiceRegistryTest, RejectsDuplicateInstanceAtomically) {
@@ -208,11 +273,7 @@ TEST(EtcdServiceRegistryTest, RejectsDuplicateInstanceAtomically) {
 
 TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto response =
-        Json({
-                 {"kvs", Json::array({{{"value", encoded_gateway_value()}}})},
-             })
-            .dump();
+    const auto response = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", response, {}},
     });
@@ -224,11 +285,52 @@ TEST(EtcdServiceRegistryTest, DiscoversAndDecodesMultiProtocolEndpoints) {
     EXPECT_TRUE(http->complete());
 }
 
+TEST(EtcdServiceRegistryTest, InvalidPortsCannotBecomeCandidatesThroughNumericConversion) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    Json entries = Json::array();
+    const auto add = [&](std::string id, Json port) {
+        const Json value{
+            {"type", "friend"}, {"instance_id", id}, {"node_id", "node-01"},
+            {"zone", "development"},
+            {"endpoints", Json::array({{
+                {"name", "friend_rpc"}, {"protocol", "tls_tcp"},
+                {"address", "127.0.0.1"}, {"port", port}}})}};
+        entries.push_back({
+            {"key", base64("/realmmesh/services/friend/" + id)},
+            {"value", base64(value.dump())}});
+    };
+    const auto snapshot = [&] {
+        return Json{{"header", {{"revision", "1"}}},
+                    {"count", std::to_string(entries.size())}, {"kvs", entries}}.dump();
+    };
+    for (const auto& port : Json::array({-58136, 72936, 7400.5, 7400.0, 0, 65536, "7400", true, nullptr}))
+        add("friend-" + std::to_string(entries.size()), port);
+    const auto invalid = snapshot();
+    add("friend-low", 1);
+    add("friend-high", 65535);
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/kv/range", snapshot(), {}},
+        {"/v3/kv/range", invalid, {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    ServiceResolver resolver(registry, "friend", network::TransportProtocol::TlsTcp);
+    const auto mixed = resolver.endpoints();
+    ASSERT_TRUE(mixed);
+    EXPECT_EQ(mixed->size(), 2U);
+    EXPECT_EQ(mixed->at("friend-low").port, 1);
+    EXPECT_EQ(mixed->at("friend-high").port, 65535);
+    registry.poll_once();
+    const auto empty = resolver.endpoints();
+    ASSERT_TRUE(empty);
+    EXPECT_TRUE(empty->empty());
+    EXPECT_TRUE(http->complete());
+}
+
 TEST(EtcdServiceRegistryTest, FailedReadDoesNotHideTheNextEmptySnapshot) {
     using Step = ScriptedEtcdHttpClient::Step;
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", std::nullopt, "read timeout"},
-        {"/v3/kv/range", R"({})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"42"}})", {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
 
@@ -236,6 +338,47 @@ TEST(EtcdServiceRegistryTest, FailedReadDoesNotHideTheNextEmptySnapshot) {
     const auto recovered = registry.try_discover("gateway");
     ASSERT_TRUE(recovered);
     EXPECT_TRUE(recovered->empty());
+}
+
+TEST(EtcdServiceRegistryTest, CorruptRangeCannotPublishAnEmptySnapshot) {
+    using Step = ScriptedEtcdHttpClient::Step;
+    for (const auto* response : {
+             R"({})",
+             R"({"error":"unavailable"})",
+             R"({"count":"1"})",
+             R"({"header":{"revision":"0"}})",
+             R"({"header":{"revision":"2"},"error":"unavailable"})",
+             R"({"header":{"revision":"2"},"count":"1"})",
+             R"({"header":{"revision":"2"},"count":"1","kvs":[]})",
+             R"({"header":{"revision":"2"},"count":"bad"})",
+             R"({"header":{"revision":"2"},"more":true})",
+             R"({"header":{"revision":"2"},"kvs":{}})",
+             R"({"header":{"revision":"2"},"count":"1","kvs":[{}]})",
+             R"({"header":{"revision":"2"},"count":"1","kvs":[{"value":"e30="}]})",
+             R"({"header":{"revision":"2"},"count":"1","kvs":[{"key":"!!!","value":"e30="}]})"}) {
+        SCOPED_TRACE(response);
+        auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+            {"/v3/kv/range", response, {}},
+            {"/v3/kv/range", gateway_snapshot(), {}},
+            {"/v3/kv/range", response, {}},
+            {"/v3/kv/range", R"({"header":{"revision":"3"}})", {}},
+        });
+        EtcdServiceRegistry registry(test_options(), http);
+        ServiceResolver resolver(
+            registry, "gateway", network::TransportProtocol::TlsTcp);
+        EXPECT_FALSE(resolver.endpoints());
+        registry.poll_once();
+        const auto original = resolver.endpoints();
+        ASSERT_TRUE(original);
+        ASSERT_EQ(original->size(), 1u);
+        registry.poll_once();
+        EXPECT_EQ(resolver.endpoints(), original);
+        registry.poll_once();
+        const auto empty = resolver.endpoints();
+        ASSERT_TRUE(empty);
+        EXPECT_TRUE(empty->empty());
+        EXPECT_TRUE(http->complete());
+    }
 }
 
 TEST(RegistrationWaitTest, FailedReadCannotAuthorizeSameNameRestart) {
@@ -379,10 +522,14 @@ TEST(EtcdServiceRegistryTest, DiscoverDropsRecordsWithInvalidServiceType) {
                                           .dump());
     const auto response =
         Json({
+                 {"header", {{"revision", "5"}}},
+                 {"count", "2"},
                  {"kvs",
                   Json::array({
-                      {{"value", invalid_value}},
-                      {{"value", encoded_gateway_value()}},
+                      {{"key", base64("/realmmesh/services/gateway/gateway-02")},
+                       {"value", invalid_value}},
+                      {{"key", base64("/realmmesh/services/gateway/gateway-01")},
+                       {"value", encoded_gateway_value()}},
                   })},
              })
             .dump();
@@ -399,15 +546,11 @@ TEST(EtcdServiceRegistryTest, DiscoverDropsRecordsWithInvalidServiceType) {
 
 TEST(EtcdServiceRegistryTest, PublishesSnapshotChangesToWatchers) {
     using Step = ScriptedEtcdHttpClient::Step;
-    const auto populated =
-        Json({
-                 {"kvs", Json::array({{{"value", encoded_gateway_value()}}})},
-             })
-            .dump();
+    const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
         {"/v3/kv/range", populated, {}},
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
     std::vector<ServiceEvent> events;
@@ -436,7 +579,7 @@ TEST(
     const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", std::nullopt, "unavailable"},
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
         {"/v3/kv/range", populated, {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
@@ -458,7 +601,7 @@ TEST(EtcdServiceRegistryTest, RemovalCannotOvertakeInitialSnapshot) {
     using Step = ScriptedEtcdHttpClient::Step;
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/kv/range", gateway_snapshot(), {}},
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
     std::vector<ServiceEventKind> events;
@@ -492,7 +635,7 @@ TEST(EtcdServiceRegistryTest, OlderRefreshCannotRestoreARemovedInstance) {
                 std::jthread refresh([this] { registry->poll_once(); });
             }
             if (read <= 2) return gateway_snapshot();
-            return R"({"kvs":[]})";
+            return R"({"header":{"revision":"2"},"kvs":[]})";
         }
     };
     auto http = std::make_shared<DelayedRange>();
@@ -517,9 +660,9 @@ TEST(EtcdServiceRegistryTest, WatchIsNotReadyWhilePublishingChanges) {
     using Step = ScriptedEtcdHttpClient::Step;
     const auto populated = gateway_snapshot();
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
         {"/v3/kv/range", populated, {}},
-        {"/v3/kv/range", R"({"kvs":[]})", {}},
+        {"/v3/kv/range", R"({"header":{"revision":"2"},"kvs":[]})", {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
     WatchId watch = invalid_watch_id;
@@ -586,7 +729,7 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/grant", R"({"ID":"42","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
@@ -603,9 +746,9 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 8U);
-    EXPECT_EQ(
-        requests[4].at("key"), base64("/realmmesh/services/gateway/gateway-01"));
-    EXPECT_EQ(requests[4].at("lease"), "42");
+    const auto& instance = requests[4].at("success").at(0).at("requestPut");
+    EXPECT_EQ(instance.at("key"), base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(instance.at("lease"), "42");
     EXPECT_EQ(requests[5].at("key"), base64(budget_key));
     EXPECT_EQ(requests[5].at("value"), base64(budget_value));
     EXPECT_EQ(requests[5].at("lease"), "42");
@@ -622,7 +765,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"52","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -639,11 +782,12 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 7U);
-    for (std::size_t index = 3; index < requests.size(); ++index) {
-        if (requests[index].contains("key")) {
-            EXPECT_NE(requests[index].at("key"), base64(budget_key));
-        }
-    }
+    const auto& writes = requests[4].at("success");
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.at(0).at("requestPut").at("key"),
+              base64("/realmmesh/services/gateway/gateway-01"));
+    EXPECT_EQ(requests[5].at("ID"), "51");
+    EXPECT_EQ(requests[6].at("ID"), "52");
 }
 
 TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
@@ -656,7 +800,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
         {"/v3/kv/put", R"({})", {}},
         {"/v3/kv/put", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"62","TTL":"9"})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},

@@ -50,9 +50,10 @@ function(realmmesh_check_ninja generator program out_error)
 
     string(CONCAT _hint
         "Install Ninja >= ${REALMMESH_NINJA_MINIMUM_VERSION} (Ubuntu: `sudo apt-get install ninja-build`; "
-        "macOS: `brew install ninja`) and configure again, or use the "
-        "Make fallback explicitly: `cmake --preset dev-make`, or `--preset dev-make` "
-        "on the scripts/ entries.")
+        "macOS: `brew install ninja`). Without sudo on Ubuntu, run `apt-get download ninja-build`, "
+        "extract the package under .tools/ and add its usr/bin to PATH (see README.md). "
+        "For Make use `cmake --preset dev-make` or `./scripts/test-fast.sh --preset dev-make`. "
+        "The full CTest suite still requires Ninja on PATH, even with dev-make.")
 
     if(program STREQUAL "" OR NOT EXISTS "${program}" OR IS_DIRECTORY "${program}")
         set(${out_error}

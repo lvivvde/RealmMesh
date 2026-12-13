@@ -16,6 +16,9 @@ enum Operation {
     REMOVE = 4;
     LIST_FRIENDS = 5;
     LIST_REQUESTS = 6;
+    BLOCK = 7;
+    LIST_BLOCKLIST = 8;
+    UNBLOCK = 9;
 }
 
 enum Status {
@@ -33,6 +36,7 @@ enum Status {
     ID_CONFLICT = 11;
     UNAVAILABLE = 12;
     BUSY = 13;
+    BLOCKED = 14;
 }
 
 message Character {

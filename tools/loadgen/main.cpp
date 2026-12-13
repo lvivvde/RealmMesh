@@ -1,21 +1,85 @@
 #include "realmmesh/loadgen/loadgen.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace {
 
 using realm::loadgen::LoadgenConfig;
 using realm::loadgen::LoadgenLoginTarget;
+using realm::loadgen::LoadgenPollingProfile;
+using realm::loadgen::LoadgenReport;
+using realm::loadgen::PhaseCounters;
 using realm::loadgen::Profile;
 using realm::loadgen::ServiceAddress;
+
+[[nodiscard]] bool valid_public_id(std::string_view value, std::size_t limit) {
+    constexpr std::string_view allowed =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    return !value.empty() && value.size() <= limit &&
+        value.find_first_not_of(allowed) == std::string_view::npos;
+}
+
+[[nodiscard]] nlohmann::json phase_json(const PhaseCounters& phase) {
+    const auto latency = phase.latency.summary();
+    auto kinds = nlohmann::json::object();
+    for (const auto& [kind, count] : phase.by_kind) {
+        kinds[realm::loadgen::failure_kind_name(kind)] = count;
+    }
+    return {{"attempts", phase.attempts},
+            {"failures", phase.failures},
+            {"p50_ms", latency.p50_ms},
+            {"p99_ms", latency.p99_ms},
+            {"max_ms", latency.max_ms},
+            {"by_kind", std::move(kinds)}};
+}
+
+[[nodiscard]] std::string shard_json(
+    const LoadgenConfig& config, const LoadgenReport& report,
+    std::string_view run_id, std::uint64_t shard_id) {
+    const bool client = config.polling == LoadgenPollingProfile::ClientRealistic;
+    const nlohmann::json shard{
+        {"schema_version", 1},
+        {"run_id", run_id},
+        {"shard_id", shard_id},
+        {"phase", "full"},
+        {"polling", client ? "client" : "pressure"},
+        {"account_prefix", config.account_prefix},
+        {"account_start", *config.account_start},
+        {"robots", report.robots},
+        {"concurrency", config.concurrency},
+        {"ramp_seconds", config.ramp_seconds},
+        {"duration_seconds", config.duration_seconds},
+        {"realm_hold_ms", config.realm_hold.count()},
+        {"heartbeat_interval_ms", config.heartbeat_interval.count()},
+        {"completed", report.completed},
+        {"failed", report.robots - report.completed - report.skipped},
+        {"skipped", report.skipped},
+        {"realm_entered", report.realm_entered},
+        {"unexpected_disconnects", report.unexpected_disconnects},
+        {"peak_realm_sessions", report.peak_realm_sessions},
+        {"last_realm_entry_ms", report.last_realm_entry_ms},
+        {"phases", {{"verify", phase_json(report.verify)},
+                    {"tickets", phase_json(report.tickets)},
+                    {"poll", phase_json(report.poll)},
+                    {"attach", phase_json(report.attach)},
+                    {"handoff", phase_json(report.handoff)},
+                    {"realm", phase_json(report.realm)},
+                    {"heartbeat", phase_json(report.heartbeat)}}}};
+    return shard.dump();
+}
 
 void print_usage() {
     std::cout <<
@@ -34,16 +98,23 @@ void print_usage() {
         "      full     继续直连 Realm 并完成 EnterRealm\n"
         "  --robots N            机器人数(默认 1)\n"
         "  --ramp-seconds F      爬坡时长,按序错峰(默认 0)\n"
-        "  --duration F         总时长/截止,秒(默认 10)\n"
-        "  --concurrency N       并发机器人上限(默认 32)\n"
-        "  --poll-interval-ms N  progress 轮询间隔(默认 100)\n"
+        "  --duration F          登录截止,秒(默认 10),不含额外保持时间\n"
+        "  --concurrency N       登录并发上限(默认 32),不含已保持的会话\n"
+        "  --polling client|pressure   分档轮询或定间隔轮询(默认 pressure)\n"
+        "  --poll-interval-ms N  pressure 的 progress 轮询间隔(默认 100)\n"
+        "  --realm-hold-ms N     full 等本分片登录结束再保持 N 毫秒(默认 0)\n"
+        "  --heartbeat-interval-ms N  保持期间心跳间隔(默认 10000)\n"
+        "  --report-json         full 分片报告,须指定 --account-start、\n"
+        "                        --run-id ID 和 --shard-id N\n"
         "  --login-verify H:P    健全服地址\n"
         "  --queue H:P           排队服地址\n"
         "  --gateway H:P         网关地址\n"
         "  --metrics-endpoint H:P  结束后抓取 /metrics 进报告\n"
         "  --accounts N          账号数(机器人按 i%N 取号命名)\n"
+        "  --account-start N     分片起始后缀,连续使用 robots 个账号,禁止复用\n"
         "  --account-prefix S    账号名前缀(默认 robot)\n"
-        "  --credential S        登录凭据(默认 loadgen-credential)\n"
+        "  --credential-env NAME 从环境变量读取凭据\n"
+        "  --credential S        本地测试凭据,与 --credential-env 互斥\n"
         "  --profile soak|m2     内置档:soak=10万机器人/30 分钟,\n"
         "                        m2=10万机器人/60s(显式参数覆盖)\n"
         "\n"
@@ -65,7 +136,8 @@ template <typename Integer>
     const std::string buffer{text};
     char* end = nullptr;
     const double value = std::strtod(buffer.c_str(), &end);
-    if (end != buffer.c_str() + buffer.size() || value < 0) {
+    if (buffer.empty() || end != buffer.c_str() + buffer.size() ||
+        !std::isfinite(value) || value < 0) {
         return std::nullopt;
     }
     return value;
@@ -94,6 +166,10 @@ int main(int argc, char** argv) {
     using realm::loadgen::parse_loadgen_login_target;
 
     LoadgenConfig config;
+    bool report_json = false;
+    bool credential_given = false;
+    std::optional<std::string_view> run_id;
+    std::optional<std::uint64_t> shard_id;
     bool phase_given = false;
     bool robots_given = false;
     bool ramp_given = false;
@@ -176,6 +252,46 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.concurrency = *concurrency;
+        } else if (argument == "--polling") {
+            const auto value = value_of();
+            if (value == "client") {
+                config.polling = LoadgenPollingProfile::ClientRealistic;
+            } else if (value == "pressure") {
+                config.polling = LoadgenPollingProfile::Pressure;
+            } else {
+                std::cerr << "invalid --polling (client|pressure)\n";
+                return 2;
+            }
+        } else if (argument == "--realm-hold-ms" ||
+                   argument == "--heartbeat-interval-ms") {
+            const auto value = value_of();
+            const auto milliseconds =
+                value ? parse_integer<std::int64_t>(*value) : std::nullopt;
+            if (!milliseconds) {
+                std::cerr << "invalid " << argument << "\n";
+                return 2;
+            }
+            const auto interval = std::chrono::milliseconds{*milliseconds};
+            if (argument == "--realm-hold-ms") {
+                config.realm_hold = interval;
+            } else {
+                config.heartbeat_interval = interval;
+            }
+        } else if (argument == "--report-json") {
+            report_json = true;
+        } else if (argument == "--run-id") {
+            run_id = value_of();
+            if (!run_id || !valid_public_id(*run_id, 64)) {
+                std::cerr << "invalid --run-id\n";
+                return 2;
+            }
+        } else if (argument == "--shard-id") {
+            const auto value = value_of();
+            shard_id = value ? parse_integer<std::uint64_t>(*value) : std::nullopt;
+            if (!shard_id) {
+                std::cerr << "invalid --shard-id\n";
+                return 2;
+            }
         } else if (argument == "--poll-interval-ms") {
             const auto value = value_of();
             const auto milliseconds =
@@ -235,6 +351,14 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.accounts = *accounts;
+        } else if (argument == "--account-start") {
+            const auto value = value_of();
+            config.account_start = value ? parse_integer<std::uint64_t>(*value)
+                                         : std::nullopt;
+            if (!config.account_start) {
+                std::cerr << "invalid --account-start\n";
+                return 2;
+            }
         } else if (argument == "--account-prefix") {
             const auto value = value_of();
             if (!value.has_value()) {
@@ -242,18 +366,28 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.account_prefix = std::string{*value};
-        } else if (argument == "--credential") {
+        } else if (argument == "--credential" || argument == "--credential-env") {
             const auto value = value_of();
-            if (!value.has_value()) {
-                std::cerr << "missing --credential value\n";
+            if (credential_given || !value || value->empty()) {
+                std::cerr << "missing or duplicate loadgen credential\n";
                 return 2;
             }
-            config.credential = std::string{*value};
+            credential_given = true;
+            if (argument == "--credential-env") {
+                const auto* secret = std::getenv(std::string{*value}.c_str());
+                if (secret == nullptr || *secret == '\0') {
+                    std::cerr << "missing loadgen credential in environment\n";
+                    return 2;
+                }
+                config.credential = secret;
+            } else {
+                config.credential = *value;
+            }
         } else if (argument == "--help") {
             print_usage();
             return 0;
         } else {
-            std::cerr << "unknown argument: " << argument << "\n";
+            std::cerr << "unknown argument (see --help)\n";
             return 2;
         }
     }
@@ -296,8 +430,31 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const auto report = realm::loadgen::run_loadgen(config);
-    std::cout << report.render();
-
-    return report.completed == report.robots ? 0 : 1;
+    if (report_json &&
+        (config.target != LoadgenLoginTarget::Full || !config.account_start ||
+         !run_id || !shard_id)) {
+        std::cerr << "--report-json requires --phase full, --account-start, "
+                     "--run-id and --shard-id\n";
+        return 2;
+    }
+    if (report_json && !valid_public_id(config.account_prefix, 32)) {
+        std::cerr << "invalid --account-prefix for shard report\n";
+        return 2;
+    }
+    if (!report_json && (run_id || shard_id)) {
+        std::cerr << "--run-id and --shard-id require --report-json\n";
+        return 2;
+    }
+    try {
+        const auto report = realm::loadgen::run_loadgen(config);
+        if (report_json) {
+            std::cout << shard_json(config, report, *run_id, *shard_id) << '\n';
+        } else {
+            std::cout << report.render();
+        }
+        return report.completed == report.robots ? 0 : 1;
+    } catch (const std::invalid_argument& error) {
+        std::cerr << error.what() << '\n';
+        return 2;
+    }
 }

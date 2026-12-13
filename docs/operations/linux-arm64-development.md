@@ -14,14 +14,17 @@ git status --short --branch
 
 ## 安装与构建
 
-Linux x86_64 与 ARM64（`aarch64`）共用 dev preset。三个安装脚本按宿主架构
+Linux x86_64 与 ARM64（`aarch64`）共用 dev preset。没有 sudo 时按
+[Ubuntu 用户目录安装步骤](../../README.md#无-sudo-的-ubuntu-2404)准备工具及多架构库。
+三个安装脚本按宿主架构
 选择固定版本、校验 SHA-256，并安装到仓库内被 Git 忽略的 `.tools/`：
 
 ```bash
-sudo apt install build-essential cmake curl python3 libssl-dev libnuma1
+sudo apt install build-essential cmake curl ca-certificates python3 openssl libssl-dev libnuma1 ninja-build nodejs npm
 ./scripts/install-msquic-dev.sh
 ./scripts/install-etcd.sh
 ./scripts/install-mongodb.sh
+npm ci --prefix tools/browser-demo
 ./scripts/test-fast.sh          # 配置 + 只构建 Unit 聚合目标 + 4 路跑 unit 用例
 ./scripts/build.sh              # 配置 + 构建 ALL + 串行全量测试
 ```
