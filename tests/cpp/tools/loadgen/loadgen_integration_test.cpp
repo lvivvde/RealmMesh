@@ -11,6 +11,7 @@
 #include "realmmesh/game/common/compact_jws.hpp"
 #include "realmmesh/game/common/queue_number_v2.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
+#include "realmmesh/test_support/gateway_ports.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
 
@@ -487,10 +488,7 @@ void use_loadgen_free_ports(
 
     const auto gateway_path = root / "services" / "gateway.lua";
     auto gateway = read_file(gateway_path);
-    gateway = replace_all(
-        gateway,
-        "listen_port = 8000",
-        "listen_port = " + std::to_string(gateway_port));
+    test_support::set_gateway_listener_ports(gateway, gateway_port);
     gateway =
         replace_all(gateway, "metrics_port = 9103", "metrics_port = 0");
     gateway = replace_all(

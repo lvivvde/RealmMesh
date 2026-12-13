@@ -1,7 +1,9 @@
 #include "realmmesh/service_host/mesh_host.hpp"
 
 #include "realmmesh/edge/edge_runtime.hpp"
-#include "realmmesh/network/tcp/tcp_listener.hpp"
+#include "realmmesh/network/transport/transport_capabilities.hpp"
+#include "realmmesh/test_support/etcd_process.hpp"
+#include "realmmesh/test_support/gateway_ports.hpp"
 #include "realmmesh/test_support/mongod_process.hpp"
 #include "realmmesh/test_support/temporary_directory.hpp"
 #include "test_service_modules.hpp"
@@ -9,15 +11,17 @@
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -117,18 +121,36 @@ public:
     return contents;
 }
 
-[[nodiscard]] std::vector<std::uint16_t> unused_tcp_ports(std::size_t count) {
-    std::vector<std::unique_ptr<network::TcpListener>> listeners;
-    std::vector<std::uint16_t> ports;
-    listeners.reserve(count);
-    ports.reserve(count);
-    for (std::size_t index = 0; index < count; ++index) {
-        listeners.push_back(
-            std::make_unique<network::TcpListener>("127.0.0.1", 0));
-        ports.push_back(listeners.back()->local_port());
+class GatewayUdpConflict final {
+public:
+    GatewayUdpConflict() = default;
+    ~GatewayUdpConflict() { if (socket_ >= 0) ::close(socket_); }
+    GatewayUdpConflict(const GatewayUdpConflict&) = delete;
+    GatewayUdpConflict& operator=(const GatewayUdpConflict&) = delete;
+
+    [[nodiscard]] std::uint16_t reserve_gateway_port(
+        test_support::LoopbackPortReservations& tcp) {
+        if (!network::platform_transport_capabilities().quic) return tcp.reserve();
+        socket_ = ::socket(AF_INET6, SOCK_DGRAM, 0);
+        if (socket_ < 0 || ::fcntl(socket_, F_SETFD, FD_CLOEXEC) < 0)
+            throw std::system_error(errno, std::generic_category(), "open UDP socket");
+        sockaddr_in6 address{};
+        address.sin6_family = AF_INET6;
+        address.sin6_addr = in6addr_any;
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            const auto port = tcp.reserve();
+            address.sin6_port = htons(port);
+            if (::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
+                return port;
+            if (errno != EADDRINUSE)
+                throw std::system_error(errno, std::generic_category(), "bind UDP socket");
+        }
+        throw std::runtime_error("cannot reserve a matching TCP and UDP port");
     }
-    return ports;
-}
+
+private:
+    int socket_{-1};
+};
 
 void use_free_ports(
     const std::filesystem::path& root,
@@ -143,8 +165,7 @@ void use_free_ports(
 
     const auto gateway_path = root / "services" / "gateway.lua";
     auto gateway = read_file(gateway_path);
-    gateway = replace_all(gateway, "listen_port = 8000",
-                          "listen_port = " + std::to_string(gateway_port));
+    test_support::set_gateway_listener_ports(gateway, gateway_port);
     gateway = replace_all(gateway, "downstream_port = 7100",
                           "downstream_port = " + std::to_string(realm_port));
     gateway = replace_all(gateway, "metrics_port = 9103", "metrics_port = 0");
@@ -199,9 +220,10 @@ TEST(MeshHostE2ETest, AllInOneStartsAndStopsCleanly) {
     const test_support::TemporaryDirectory scratch("mesh-host-e2e-");
     ASSERT_TRUE(copy_configs_with_discovery_disabled(source, scratch.path()));
 
-    const auto ports = unused_tcp_ports(2);
-    const auto realm_port = ports.at(0);
-    const auto gateway_port = ports.at(1);
+    test_support::LoopbackPortReservations tcp;
+    const auto realm_port = tcp.reserve();
+    GatewayUdpConflict conflict;
+    const auto gateway_port = conflict.reserve_gateway_port(tcp);
     use_free_ports(scratch.path(), realm_port, gateway_port);
 
     const std::vector<ServiceSpec> specs{
@@ -209,9 +231,22 @@ TEST(MeshHostE2ETest, AllInOneStartsAndStopsCleanly) {
         {"gateway", {"realm"}, true},
     };
     MeshHost mesh(scratch.path(), specs, mesh_host::game_service_modules());
+    tcp.release();
     ASSERT_TRUE(mesh.start_all());
     EXPECT_TRUE(mesh.entry_ready());
     EXPECT_TRUE(tcp_port_accepts_connections(realm_port));
+    const auto& gateway = test_modules::edge_runtime(mesh.service("gateway"));
+    const auto tls = gateway.local_endpoint("client_tls_tcp");
+    ASSERT_TRUE(tls);
+    EXPECT_EQ(tls->protocol, network::TransportProtocol::TlsTcp);
+    EXPECT_EQ(tls->port, gateway_port);
+    if (network::platform_transport_capabilities().quic) {
+        const auto quic = gateway.local_endpoint("client_quic");
+        ASSERT_TRUE(quic);
+        EXPECT_EQ(quic->protocol, network::TransportProtocol::Quic);
+        EXPECT_NE(quic->port, 0);
+        EXPECT_NE(quic->port, gateway_port);
+    }
 
     std::string metrics_text;
     for (int attempt = 0; attempt < 1000; ++attempt) {
