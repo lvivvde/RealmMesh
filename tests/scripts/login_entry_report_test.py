@@ -109,6 +109,42 @@ class EntryReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.summary()
 
+    def test_incomplete_heartbeat_totals_allow_only_possible_lost_replies(self):
+        second = self.shards[1]
+        second.update(completed=0, failed=1, unexpected_disconnects=1)
+        second["phases"]["heartbeat"].update(failures=1, by_kind={"realm_timeout": 1})
+        for count in (3, 4, 2, 5):
+            with self.subTest(heartbeats=count):
+                for row in self.timeline[-2:]:
+                    row["heartbeats"] = count
+                if count in (3, 4):
+                    self.assertEqual(self.summary()["status"], "incomplete")
+                else:
+                    with self.assertRaisesRegex(ValueError, "client/server discrepancy"):
+                        self.summary()
+
+    def test_server_entries_cannot_exceed_realm_attempts_after_timeout(self):
+        second = self.shards[1]
+        second.update(completed=0, failed=1, realm_entered=0,
+                      peak_realm_sessions=0, last_realm_entry_ms=0)
+        second["phases"]["heartbeat"].update(attempts=0, p50_ms=0, p99_ms=0, max_ms=0)
+        for row in self.timeline[-2:]:
+            row["heartbeats"] = 2
+        realm = second["phases"]["realm"]
+        realm.update(failures=1, by_kind={"realm_timeout": 1})
+        self.assertEqual(self.summary()["status"], "incomplete")
+        realm.update(attempts=0, failures=0, by_kind={}, p50_ms=0, p99_ms=0, max_ms=0)
+        with self.assertRaisesRegex(ValueError, "client/server discrepancy"):
+            self.summary()
+
+    def test_shard_without_realm_entry_cannot_send_heartbeats(self):
+        second = self.shards[1]
+        second.update(completed=0, failed=1, realm_entered=0,
+                      peak_realm_sessions=0, last_realm_entry_ms=0)
+        second["phases"]["realm"].update(failures=1, by_kind={"realm_timeout": 1})
+        with self.assertRaisesRegex(ValueError, "heartbeat count mismatch"):
+            self.summary()
+
     def test_keeps_a_throttled_run_without_turning_it_into_a_pass(self):
         second = self.shards[1]
         second.update(completed=0, failed=1, realm_entered=0,
@@ -127,7 +163,9 @@ class EntryReportTest(unittest.TestCase):
         self.assertEqual(result["completed"], 1)
 
     def test_requires_real_account_budget_release_and_consumption_evidence(self):
+        cpu = dict(login_verify=1.5, queue=0, gateway=1, realm=1, mongod=0.1)
         proof = {
+            "cpu_seconds": cpu,
             "accounts": {"primary": True, "total": 2, "verified": 2, "distinct": 2},
             "budgets": {"gateway": {"conn_free": 3, "fetch_free": 1000}, "realm": {"conn_free": 5}},
             "bootstrap": [{"member": str(i), "cluster": "7"} for i in range(3)],
@@ -139,6 +177,10 @@ class EntryReportTest(unittest.TestCase):
         }
         plan = {**self.plan, "members": 3}
         entry_report.verify_evidence(plan, self.summary(), proof)
+        for invalid in (None, {}, dict(cpu, extra=0), dict(cpu, realm=-1),
+                        dict(cpu, login_verify=True), dict(cpu, queue=float("inf"))):
+            with self.subTest(cpu=invalid), self.assertRaisesRegex(ValueError, "CPU"):
+                entry_report.verify_evidence(plan, self.summary(), {**proof, "cpu_seconds": invalid})
         for change in ({"accounts": {**proof["accounts"], "distinct": 1}},
                        {"budgets": {"gateway": {"fetch_free": 1}}},
                        {"bootstrap": [{"member": str(i), "cluster": "8"} for i in range(3)]},

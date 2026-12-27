@@ -185,6 +185,30 @@ class M5PlanTest(unittest.TestCase):
         paths[0].write_text('{"shard_id": 2,' + original[1:])
         self.reconcile(digest, paths, expected=2)
 
+    def test_skipped_account_cannot_be_counted_as_disconnected(self):
+        digest = self.freeze()
+        paths = self.reports()
+        row = json.loads(paths[0].read_text())
+        row.update(completed=2, skipped=1, unexpected_disconnects=1)
+        row["phases"]["heartbeat"].update(failures=1, by_kind={"realm_timeout": 1})
+        paths[0].write_text(json.dumps(row))
+        self.reconcile(digest, paths, expected=2)
+
+    def test_fully_skipped_shard_has_no_phase_attempts(self):
+        digest = self.freeze()
+        paths = self.reports()
+        row = json.loads(paths[0].read_text())
+        row.update(completed=0, skipped=3, realm_entered=0,
+                   peak_realm_sessions=0, last_realm_entry_ms=0)
+        for phase in row["phases"].values():
+            phase.update(attempts=0, p50_ms=0, p99_ms=0, max_ms=0)
+        paths[0].write_text(json.dumps(row))
+        summary = json.loads(self.reconcile(digest, paths, expected=1))
+        self.assertEqual(summary["skipped"], 3)
+        row["phases"]["verify"].update(attempts=1, p50_ms=1, p99_ms=1, max_ms=1)
+        paths[0].write_text(json.dumps(row))
+        self.reconcile(digest, paths, expected=2)
+
     def test_reports_disconnections_and_skips_without_claiming_complete(self):
         digest = self.freeze()
         paths = self.reports()

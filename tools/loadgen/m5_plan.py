@@ -142,7 +142,7 @@ def validate_report(report, identity):
     disconnected = report["unexpected_disconnects"]
     require(completed + report["failed"] + report["skipped"] == report["robots"],
             "account totals do not balance")
-    require(completed + disconnected == entered and
+    require(disconnected <= report["failed"] and completed + disconnected == entered and
             completed <= report["peak_realm_sessions"] <= entered,
             "session totals do not balance")
     last = report["last_realm_entry_ms"]
@@ -156,6 +156,7 @@ def validate_report(report, identity):
         attempts, failures = phase["attempts"], phase["failures"]
         breakdown = phase["by_kind"]
         require(count(attempts) and count(failures) and failures <= attempts and
+                (attempts == 0 or report["skipped"] < report["robots"]) and
                 isinstance(breakdown, dict) and breakdown.keys() <= FAILURES and
                 all(count(n) and n > 0 for n in breakdown.values()) and
                 sum(breakdown.values()) == failures, "invalid counters for " + name)
@@ -166,7 +167,8 @@ def validate_report(report, identity):
         if name == "realm":
             require(successes == entered, "Realm entry count mismatch")
         elif name == "heartbeat":
-            require(failures == disconnected and successes >= 2 * completed,
+            require((attempts == 0 or entered > 0) and failures == disconnected and
+                    successes >= 2 * completed,
                     "heartbeat count mismatch")
         else:
             require(successes >= entered, "missing successful phase: " + name)

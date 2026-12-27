@@ -124,11 +124,13 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 
 连续可重试的 Attach 失败在没有服务端建议时，客户端默认按 200、400、800、1600 毫秒退避，之后维持 1600 毫秒。建议同时看 `phases.attach.failures`、`throttled`、`source_closures` 和末次观测到入场的时间。客户端记录一次失败时，网关也可能已记录限流或关闭，不能将这些计数相加作为失败人数。
 
-一个账号重新登录后可以用新的身份 Token 再次取号。当前容量验收要求验证和发号总数都不超过账号数。若超出，保留该轮并从分片核对验证、取号与 Handoff 的成功次数，再与服务端及各副本的映射总数比较。[实测中的一次重新取号](../research/queue-vm-entry-2026-12-26.md#同一账号重新取号)给出了复核例子。
+一个账号重新登录后可以用新的身份 Token 再次取号。当前容量验收要求验证和发号总数都不超过账号数。若同一账号在 Admission Grant 到期后重新登录，重复验证成功可能使总数超过账号数。脚本将超出总数的轮次判为 `invalid`。保留该轮并从分片核对验证、取号与 Handoff 的成功次数，再与服务端及各副本的映射总数比较。[实测中的一次重新取号](../research/queue-vm-entry-2026-12-26.md#同一账号重新取号)给出了复核例子。
 
 同时在线峰值只说明至少一个采样时刻的在线人数。`all_online_observed_s` 是连续采到全员在线的一段中，首尾样本时间差的最大值。未达到全员在线或仅有孤立采样时为零。结合 `maximum_sample_gap_ms` 查看最大采样间隔。采样无法证明相邻观测间没有瞬时变化。
 
 压测客户端在调用返回时也检查截止时间，超时后才收到的有效心跳仍记为失败。若慢连接占满本片所有收尾槽直到截止，未能发出的最终探测仍计入客户端心跳失败 `realm_timeout` 和 `unexpected_disconnects`。这类失败会影响完成数，但不能据此判定实际掉线。请对照该片的心跳分型、Realm 已认证心跳数和在线人数时间线，另查压测机的 CPU 占用。
+
+客户端每个分片的异常断线数不能超过失败账号数，已经跳过的账号不会进入 Realm。分片内全部账号都跳过时，各阶段尝试数必须为零。没有任何账号进入 Realm的分片不能报告心跳尝试。服务端记录的入场数不能超过客户端的 Realm 尝试数。即使有账号未完成，服务端心跳计数也须落在客户端成功次数与尝试次数之间，给响应丢失留下余量。`proof.json` 还须提供 Login Verifier、Queue、Gateway、Realm 和隔离 MongoDB 的 CPU 秒数，每一项都必须是有限非负数。
 
 `complete` 要求全部账号完成、已消费凭证与移交数一致、心跳和会话计数相符、最终无未完成会话且存储证明有效。出现过失败尝试仍须查看分阶段统计。`incomplete` 表示证据完整但存在失败或跳过，`invalid` 表示证据缺失、冲突、采样中断或服务失败。结果的退出码依次为 0、1、2。小规模结果不能证明跨物理机或[云端百万登录](m5-preparation.md)容量。
 
@@ -138,4 +140,4 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 python3 -B scripts/run-login-entry-acceptance.py --reconcile .local/acceptance/entry-local/round-1
 ```
 
-结果见[跨虚拟机 Queue 与实际入场实测](../research/queue-vm-entry-2026-12-26.md)。
+结果见[跨虚拟机 Queue 与实际入场实测](../research/queue-vm-entry-2026-12-26.md)。连续的可重试 Attach 失败会逐次延长本地等待。排查重试时要同时核对服务端等待建议、Admission Grant 剩余时间与登录总时限，具体边界见[本地等待与凭据到期对照](../research/queue-vm-entry-2026-12-26.md#本地等待遇到-admission-grant-到期)。

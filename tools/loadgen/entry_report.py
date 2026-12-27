@@ -102,7 +102,8 @@ def summarize(plan, shards, timeline):
     require(result["verified"] >= successes["verify"]
             and result["issued"] >= successes["tickets"]
             and result["handoffs"] >= successes["handoff"]
-            and result["heartbeats"] >= successes["heartbeat"]
+            and result["entries"] <= result["phases"]["realm"]["attempts"]
+            and successes["heartbeat"] <= result["heartbeats"] <= result["phases"]["heartbeat"]["attempts"]
             and result["peak_active"] <= result["entries"], "client/server discrepancy")
     complete = result["completed"] == plan["robots"]
     if complete:
@@ -113,6 +114,9 @@ def summarize(plan, shards, timeline):
 
 
 def verify_evidence(plan, result, proof):
+    cpu = proof.get("cpu_seconds")
+    require(isinstance(cpu, dict) and cpu.keys() == {"login_verify", "queue", "gateway", "realm", "mongod"}
+            and all(map(duration, cpu.values())), "missing or invalid service CPU time")
     accounts, budgets = proof["accounts"], proof["budgets"]
     require(accounts.get("primary") is True and all(accounts.get(k) == plan["robots"]
             for k in ("total", "verified", "distinct")), "unverified MongoDB accounts")
