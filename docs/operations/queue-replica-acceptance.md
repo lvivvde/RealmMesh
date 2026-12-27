@@ -225,5 +225,6 @@ etcd 连接超过 500 毫秒后进入回读。没有读到完整映射时，Queu
 运行单账号检查。回环夹具等真实 etcd 提交后丢弃第一次写事务的响应，检查 Queue 只提交一次写事务，随后读回号值映射与快照，客户端一次请求获得原号并成功入场。
 
 参阅[同机三成员实测](../research/queue-replicas-2026-12-26.md)、
-[跨虚拟机实测](../research/queue-vm-entry-2026-12-26.md)及
+[跨虚拟机复测](../research/queue-vm-entry-2026-12-26.md#12-月-27-日跨虚拟机复测)、
+[4 GiB VPS 回环对照](../research/queue-vm-entry-2026-12-26.md#vps-回环容量)及
 [实际入场链路压测](login-entry-acceptance.md)。

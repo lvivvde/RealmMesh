@@ -77,6 +77,27 @@ done
 
 做错峰对照时，在同一条命令中加入 `--shard-start-interval-ms 63`，把输出目录改成 `.local/acceptance/entry-2048-stagger`。每片 32 个账号的 31 个间隔各为 125 / 31 秒，将一个间隔平分到 64 片，取整为 63 毫秒。末片计划在第 3.969 秒启动，服务配置与每片起跑节奏保持不变。
 
+### 4 GiB VPS 的起跑节奏
+
+在 [2048 人对照](../research/queue-vm-entry-2026-12-26.md#vps-登录验证繁忙与起跑节奏)中，先将登录时限从 165 秒延长到 208 秒，再将每片起跑窗口从 125 秒延长到 188 秒。三组均保留 63 毫秒的分片启动间隔。第三组三轮均全员完成，未出现验证繁忙或验证重试。末位入场约在第 196 秒。每片保持 60 秒，连续采到全员在线 52.75 至 54.59 秒。
+
+复现第三组时，先准备启用 QUIC 的 Linux Release 构建。三个 etcd 投票成员、临时 MongoDB 和四个服务都在同一台测试机的隔离网络内。每轮使用独立输出目录。
+
+```sh
+(
+  ulimit -Sn 8192 || exit 1
+  python3 -B scripts/run-login-entry-acceptance.py --build-dir build/entry-release \
+    --skip-build --tls --members 3 --profile pressure --rounds 1 \
+    --robots 2048 --shards 64 --concurrency 3 --duration 208 --ramp-seconds 188 \
+    --realm-hold-ms 60000 --heartbeat-interval-ms 3000 --shard-start-interval-ms 63 \
+    --startup-timeout 660 --output-dir .local/acceptance/entry-2048-paced
+)
+```
+
+换机器后，先小批量运行并查看 `verify_busy`、客户端验证失败、末位入场和共同在线时长。若繁忙次数较高，固定时限和分片数，延长起跑窗口再比较。若验证无重试但末位入场接近时限，放大人数前须重新核对收尾时间与 Admission Grant 有效期。
+
+[2560 人三轮测量](../research/queue-vm-entry-2026-12-26.md#vps-2560-人连续三轮)改用每片 40 人、232 秒起跑窗口、93 毫秒分片间隔、242 秒时限和 30 秒保持。三轮最晚在第 241.963 秒采到全员入场，第二轮有两次额度发布失败。用这一档复测时应同时检查时限、共同在线和额度事件。按当前配置，末片偏移、登录、保持与收尾合计已达 297.859 秒。
+
 ### 4096 个账号错峰入场
 
 保持 64 个分片、每片 3 个登录槽，把每片账号增至 64 个。每片分 218 秒起跑，相邻账号的间隔约 3.46 秒。将这个间隔分给 64 片，每片延后 54 毫秒。末片计划偏移 3.402 秒，加上 242 秒登录时限、30 秒保持和 20 秒取证余量，合计 295.402 秒，接近 300 秒的 Admission Grant 有效期。不能直接沿用这个时限再加长保持。
@@ -122,7 +143,7 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 
 从启用 `check_budget_leases` 的轮次起，服务退出前还会在一次只读事务中检查 Gateway 和 Realm 各自的实例键与额度键均有租约且两者一致。现版使用单笔事务续约。为兼容既有夹具，结束检查最多等待五秒取得一致的快照。`proof.json` 的 `budget_lease_revision` 不得早于最终存储快照。复核还会检查两个服务的启动、停止事件并分别重算 `budget_publish_failures`，因此须保留 `gateway.log` 和 `realm.log`。即使全员都已完成，非零失败次数也需要排查。
 
-先核对 `verify_busy`。这个字段是 Login Verifier 的 `verify_busy_total` 在 `login_verify.before` 与 `login_verify.after` 两次采样间的增量。工作者未接收请求时返回错误码 `1005` 并记录一次。该请求不会进入 `verify_requests_total`，也没有执行账号核验。客户端的 `phases.verify.by_kind.verify_rejected` 包含多种拒绝，不能与服务端计数相加。旧报告的两份快照均无该指标时不生成 `verify_busy` 字段，缺一份、重复或计数回退时复核失败。
+先核对 `verify_busy`。这个字段是 Login Verifier 的 `verify_busy_total` 在 `login_verify.before` 与 `login_verify.after` 两次采样间的增量。工作者未接收请求时返回错误码 `1005` 并记录一次。该请求不会进入 `verify_requests_total`，也没有执行账号核验。客户端的 `phases.verify.by_kind.verify_rejected` 包含多种拒绝，不能与服务端计数相加。一次验证尝试若未收到 HTTP 响应，`WireLoginTransport` 最多重发一次。因此同一次客户端尝试可能在服务端计数两次，不能用客户端验证失败次数限制 `verify_busy`。旧报告的两份快照均无该指标时不生成 `verify_busy` 字段，缺一份、重复或计数回退时复核失败。
 
 连续可重试的 Attach 失败在没有服务端建议时，客户端默认按 200、400、800、1600 毫秒退避，之后维持 1600 毫秒。建议同时看 `phases.attach.failures`、`throttled`、`source_closures` 和末次观测到入场的时间。客户端记录一次失败时，网关也可能已记录限流或关闭，不能将这些计数相加作为失败人数。
 

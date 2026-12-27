@@ -78,14 +78,14 @@ flowchart LR
 | HTTPS 服务边：有界 HTTP/1.1 解析与 TLS 传输（#39） | 已实现 |
 | 集群：etcd v3 注册/发现、实例额度上报（`conn_free`/`fetch_free`） | 已实现。每个订阅按序交付快照，刷新失败时保留上一次完整快照。实例和额度在同一事务续约，回执丢失时核对租约归属。 |
 | AccountStore 抽象（#40）；MongoDB 为权威来源，配置账号表仅用于空库首次导入 | 已实现 |
-| 登录健全服 `login_verify`（#41） | 已实现 |
+| 登录健全服 `login_verify`（#41） | 已实现。`verify_busy_total` 单独记录验证工作者未接收请求而返回 `503` 与错误码 `1005` 的次数，[实际入场报告](docs/operations/login-entry-acceptance.md)按轮计算增量。 |
 | 排队调度服 `queue`（#42） | 已实现有界异步批量发号、同批共享进度、原号找回和崩溃恢复。[单节点](docs/research/queue-issuance-2026-12-26.md)、[同机三成员](docs/research/queue-replicas-2026-12-26.md)及[跨虚拟机](docs/research/queue-vm-entry-2026-12-26.md)验证了持久发号，三成员覆盖选主和失去多数票。 |
 | 网关三阶段管线与实例额度聚合（#43） | 已实现。正常提交准入消费时，以一笔 etcd 事务核对预留值和租约并写入消费结果。 |
 | 限流拉取管线（#44） | 已实现 |
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
-| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳。连续可重试的 Attach 失败触发逐次退避，本地等待最多持续到 Admission Grant 到期。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 与 512 账号的重试对照，以及 1024、2048、4096 账号分别保持 120、60、30 秒，单列共同在线时长。 |
+| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳。连续可重试的 Attach 失败触发逐次退避，本地等待最多持续到 Admission Grant 到期。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 与 512 账号的重试对照，以及 1024、2048、4096 账号分别保持 120、60、30 秒，单列共同在线时长。[4 GiB VPS 回环](docs/research/queue-vm-entry-2026-12-26.md#vps-登录验证繁忙与起跑节奏)调整起跑节奏后，2048 人和 [2560 人](docs/research/queue-vm-entry-2026-12-26.md#vps-2560-人连续三轮)各三轮全员完成。2560 人组有两次额度发布失败，4096 人原方案未全员完成。 |
 | [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |
@@ -526,7 +526,7 @@ Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/o
 
 `--tick-rate` 设置这个宿主进程每秒调度服务的次数，接受 1 到 1000 的整数，默认 20。浏览器试玩启动器为两个游戏宿主选用 60 Hz。
 
-独立部署 Queue 时，可用 `--service queue --tick-rate 25` 对照默认 20 Hz。该参数影响整个宿主进程。[跨虚拟机三成员验收](docs/research/queue-vm-entry-2026-12-26.md#优化后的完整矩阵)使用 160 并发、每号新建 TLS 连接，每轮确认 122880 个新号。25 Hz 时 Release 和 Debug 各有一轮低于 1700 号/秒，均未通过逐轮门槛。20 Hz 的三成员对照均低于目标。各虚拟机共用同一物理宿主，放行和实际入场另行计量。
+独立部署 Queue 时，可用 `--service queue --tick-rate 25` 对照默认 20 Hz。该参数影响整个宿主进程。[跨虚拟机三成员验收](docs/research/queue-vm-entry-2026-12-26.md#12-月-27-日跨虚拟机复测)使用 160 并发、每号新建 TLS 连接，每轮确认 122880 个新号。12 月 27 日首套完整矩阵中，三成员 25 Hz 的 Release 和 Debug 均逐轮达到 1700 号/秒，三成员 20 Hz 均低于目标。同一套 Release 程序独立再测时，主组一轮仅 1540.79 号/秒，整组未通过。四台虚拟机共用物理宿主，实际放行和入场另行计量。
 
 发号、放行、实际入场分别计数。Queue 默认每两秒最多放行 3000 人，单个默认 Gateway 最多提供 1000 个拉取名额，实际额度还受在途请求和 Realm 剩余连接数限制。按[多副本验收](docs/operations/queue-replica-acceptance.md)核对存储复制，按[实际入场压测](docs/operations/login-entry-acceptance.md)核对最终进入 Realm 并完成心跳的账号数。
 
