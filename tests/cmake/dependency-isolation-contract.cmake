@@ -11,3 +11,13 @@ add_test(
         -P "${PROJECT_SOURCE_DIR}/tests/cmake/dependency_isolation_test.cmake"
 )
 set_tests_properties(DependencyIsolationTest PROPERTIES LABELS integration)
+
+FetchContent_GetProperties(sol2_source SOURCE_DIR sol2_dir)
+add_test(
+    NAME Sol2PatchTest.ReapplyingPreservesTheHeader
+    COMMAND "${CMAKE_COMMAND}"
+        "-Dsource=${sol2_dir}"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/sol2-patch-test"
+        -P "${PROJECT_SOURCE_DIR}/tests/cmake/sol2_patch_test.cmake"
+)
+set_tests_properties(Sol2PatchTest.ReapplyingPreservesTheHeader PROPERTIES LABELS integration TIMEOUT 15)

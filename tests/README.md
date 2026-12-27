@@ -46,6 +46,8 @@
 
 ## 前置条件
 
+sol2 首次配置时按原始头文件摘要应用补丁，重复配置发现已修补则保留原内容和修改时间，未知内容会让配置失败。升级版本或更改补丁时需同步核对 `third_party/sol2/patches/apply.cmake` 中的两个摘要。配置后可用 `ctest --preset dev -R '^Sol2PatchTest[.]' --output-on-failure` 对独立副本验证首次修补、重复修补和冲突拒收。
+
 无 sudo 的 Ubuntu 24.04 可按 [README 的安装与环境设置](../README.md#无-sudo-的-ubuntu-2404) 运行
 `./scripts/build.sh --preset dev-make`。缺 Ninja 时可先用 `./scripts/test-fast.sh --preset dev-make`
 运行 Unit。全量 CTest 会另建 Ninja 工程。Linux 的 `DependencyIsolationTest` 用配置选定的
