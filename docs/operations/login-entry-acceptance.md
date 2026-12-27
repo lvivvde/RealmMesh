@@ -122,6 +122,10 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 
 从启用 `check_budget_leases` 的轮次起，服务退出前还会在一次只读事务中检查 Gateway 和 Realm 各自的实例键与额度键均有租约且两者一致。现版使用单笔事务续约。为兼容既有夹具，结束检查最多等待五秒取得一致的快照。`proof.json` 的 `budget_lease_revision` 不得早于最终存储快照。复核还会检查两个服务的启动、停止事件并分别重算 `budget_publish_failures`，因此须保留 `gateway.log` 和 `realm.log`。即使全员都已完成，非零失败次数也需要排查。
 
+连续可重试的 Attach 失败在没有服务端建议时，客户端默认按 200、400、800、1600 毫秒退避，之后维持 1600 毫秒。建议同时看 `phases.attach.failures`、`throttled`、`source_closures` 和末次观测到入场的时间。客户端记录一次失败时，网关也可能已记录限流或关闭，不能将这些计数相加作为失败人数。
+
+一个账号重新登录后可以用新的身份 Token 再次取号。当前容量验收要求验证和发号总数都不超过账号数。若超出，保留该轮并从分片核对验证、取号与 Handoff 的成功次数，再与服务端及各副本的映射总数比较。[实测中的一次重新取号](../research/queue-vm-entry-2026-12-26.md#同一账号重新取号)给出了复核例子。
+
 同时在线峰值只说明至少一个采样时刻的在线人数。`all_online_observed_s` 是连续采到全员在线的一段中，首尾样本时间差的最大值。未达到全员在线或仅有孤立采样时为零。结合 `maximum_sample_gap_ms` 查看最大采样间隔。采样无法证明相邻观测间没有瞬时变化。
 
 压测客户端在调用返回时也检查截止时间，超时后才收到的有效心跳仍记为失败。若慢连接占满本片所有收尾槽直到截止，未能发出的最终探测仍计入客户端心跳失败 `realm_timeout` 和 `unexpected_disconnects`。这类失败会影响完成数，但不能据此判定实际掉线。请对照该片的心跳分型、Realm 已认证心跳数和在线人数时间线，另查压测机的 CPU 占用。

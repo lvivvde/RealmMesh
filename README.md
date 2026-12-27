@@ -85,7 +85,7 @@ flowchart LR
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
-| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳，逐次对账放行、Handoff、Realm 入场、心跳与退出。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 账号集中登录、1024 账号保持 120 秒与 2048 账号保持 60 秒，分别记录同时在线时长。 |
+| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳。客户端对连续可重试的 Attach 失败逐次延长等待。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 与 512 账号的重试对照，以及 1024、2048、4096 账号分别保持 120、60、30 秒，单列共同在线时长。 |
 | [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |
@@ -404,6 +404,10 @@ CI 两平台显式 ON，专用目录上限 2GiB，仅恢复 ccache 对象。兼�
 是登记，`<构建目录>/realmmesh-build-dir.txt` 是该目录自带的身份。脚本入口都接受 `--preset NAME`
 （默认 `dev`），按这份记录找构建目录，不自行解析预设 JSON；预设未配置、登记与目录身份不符或目录来自另一
 棵源码树时直接失败并提示配置命令。`./scripts/build-dir.sh --preset NAME` 输出该预设已配置的构建目录。
+
+源码路径经过符号链接时，首次手动配置前用 `cd -P .` 切到物理路径。后续也从同一路径配置。
+`test-fast.sh` 与 `build.sh` 都使用物理路径。在同一个 Ninja 构建目录中交替使用链接路径和物理路径，
+可能让同一个依赖目标出现两种路径写法，触发额外编译。
 
 `scripts/build.sh [--preset NAME] [--jobs N]` 用同一个预设依次执行 `cmake --preset`、`cmake --build --preset` 和
 `ctest --preset -j 1`（配置 + 构建 ALL + 串行全量测试），并把仓库根的 `compile_commands.json` 符号链接指向所选

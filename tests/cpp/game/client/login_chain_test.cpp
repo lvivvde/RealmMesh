@@ -218,6 +218,7 @@ public:
                       std::string_view identity_token,
                       std::string_view admission_grant,
                       TimePoint deadline) override {
+        attach_times.push_back(Clock::now());
         deadlines.push_back(deadline);
         last_identity_token = std::string{identity_token};
         last_admission_grant = std::string{admission_grant};
@@ -284,6 +285,7 @@ public:
     std::string last_enter_realm_ticket;
     std::vector<net_client::EndpointCandidate> gateway_candidates;
     std::vector<net_client::EndpointCandidate> realm_candidates;
+    std::vector<TimePoint> attach_times;
     std::vector<TimePoint> deadlines;
 };
 
@@ -678,6 +680,35 @@ TEST(LoginChainTest, LoginDeadlineDuringGatewayBackoffPreventsRetryAndRestart) {
         EXPECT_EQ(transport.attach_calls, 1);
         EXPECT_EQ(transport.handoff_calls, 0);
     }
+}
+
+TEST(LoginChainTest, ConsecutiveAttachFailuresBackOffAndRespectServerDelay) {
+    ScriptedTransport transport;
+    transport.progress_results = {progress(100, 10.0)};
+    transport.me_results = {admitted_with("grant-1")};
+    const auto closed = PortStatus::error(
+        ChainFailure::AttachRejected, "未收到受理", false, PortFailureCategory::Timeout);
+    auto throttled = failure_of(ChainFailure::AttachRejected, "限流");
+    throttled.retry_after = std::chrono::seconds{1};
+    transport.attach_results = {closed, closed, throttled, closed, PortStatus::success()};
+
+    auto config = fast_config();
+    config.gateway_retry_delay = milliseconds{5};
+    LoginChain chain(transport, config);
+    const auto result =
+        run_full(chain, "alice", "secret", few_seconds_from_now());
+
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_EQ(transport.verify_calls, 1);
+    EXPECT_EQ(transport.ticket_calls, 1);
+    EXPECT_EQ(transport.handoff_calls, 1);
+    EXPECT_EQ(transport.gateway_closes, 5);
+    const auto& starts = transport.attach_times;
+    ASSERT_EQ(starts.size(), 5U);
+    EXPECT_GE(starts[1] - starts[0], milliseconds{5});
+    EXPECT_GE(starts[2] - starts[1], milliseconds{10});
+    EXPECT_GE(starts[3] - starts[2], std::chrono::seconds{1});
+    EXPECT_GE(starts[4] - starts[3], milliseconds{40});
 }
 
 TEST(LoginChainTest, ExhaustedAdmitGraceRetakesTicket) {

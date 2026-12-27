@@ -227,6 +227,7 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
     TimePoint deadline,
     std::unique_ptr<GatewaySession>& session_out) {
     session_out.reset();
+    auto attach_retry_delay = config_.gateway_retry_delay;
     const auto check_window = [this, deadline] {
         const auto now = Clock::now();
         if (now >= deadline) {
@@ -262,6 +263,7 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
                 admission_grant,
                 deadline);
             if (attached.ok) {
+                attach_retry_delay = config_.gateway_retry_delay;
                 auto handoff = transport_.await_handoff(*session, deadline);
                 if (handoff.status.ok) {
                     credentials_.enter_realm_ticket =
@@ -295,8 +297,13 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
                 if (attached.recovery == PortRecovery::Fail)
                     return Action::Failed;
                 suggested_delay = attached.retry_after;
+                retry_delay = attach_retry_delay;
+                constexpr auto cap = std::chrono::milliseconds{1600};
+                if (attach_retry_delay.count() > 0 && attach_retry_delay < cap)
+                    attach_retry_delay = std::min(attach_retry_delay * 2, cap);
             }
         } else {
+            attach_retry_delay = config_.gateway_retry_delay;
             failure_ = connected.status.failure == ChainFailure::None
                 ? ChainFailure::GatewayConnectFailed
                 : connected.status.failure;

@@ -170,6 +170,9 @@ Gateway 通过 etcd v3 JSON API 提交已预留的 Admission Grant。正常提�
 
 参考客户端在每次连接 Gateway 前、连接成功后发送 Attach 前都检查登录总时限和
 Admission Grant 的剩余窗口。服务端要求等待时按提示退避，最多等待 5 秒，且不越过登录总时限。
+连续发生可重试的 Attach 失败时，未收到等待建议的尝试按失败序号使用本地退避。
+默认依次等待 200、400、800、1600 毫秒，之后保持 1600 毫秒。收到有效建议的尝试也计入连续失败次数。
+成功 Attach、拨号失败或重新进入连接 Gateway 阶段会重置该序列。
 等待或拨号期间 Grant 到期，仍有登录时间才回到 Login Verifier。总时限到期后停止重试。
 
 EnterRealm 票据只绑定账号与 Realm，不再携带角色。Realm 处理 `EnterRealm`（1304）时只
