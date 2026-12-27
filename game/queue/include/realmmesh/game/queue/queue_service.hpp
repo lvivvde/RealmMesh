@@ -10,6 +10,7 @@
 #include "realmmesh/network/transport/message_transport.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -49,8 +50,10 @@ public:
     local_endpoints() const noexcept;
 
 private:
-    void release_frame();
-    void publish_metrics();
+    struct Issuance;
+    [[nodiscard]] std::size_t complete_issuance();
+    [[nodiscard]] bool release_frame();
+    void publish_metrics(std::size_t issued_batches, bool released_batch);
 
     QueueConfig config_;
     observability::MetricsRegistry* metrics_{nullptr};
@@ -61,6 +64,7 @@ private:
     std::unique_ptr<QueueCore> core_;
     std::unique_ptr<QueueTicketing> ticketing_;
     std::unique_ptr<QueueHandler> handler_;
+    std::unique_ptr<Issuance> issuance_;
     std::unique_ptr<network::HttpServer> server_;
     std::vector<network::TransportEndpoint> endpoints_;
     std::optional<BudgetAggregate> budgets_;

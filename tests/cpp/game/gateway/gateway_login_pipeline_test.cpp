@@ -701,6 +701,7 @@ TEST_F(
     static_cast<void>(advance(2ms, 2ms, RealmEndpoint{"first.dynamic", 7200}));
     EXPECT_EQ(command_count(PrimaryTransportCommandKind::SendHandoff), 0U);
     auto rendered = metrics_.render();
+    EXPECT_NE(rendered.find("edge_handoffs_total 0\n"), std::string::npos);
     EXPECT_NE(
         rendered.find("edge_sessions{stage=\"fetching\"} 1\n"),
         std::string::npos);
@@ -711,6 +712,7 @@ TEST_F(
     static_cast<void>(
         advance(30s, 30s, RealmEndpoint{"current.dynamic", 7300}));
     ASSERT_EQ(command_count(PrimaryTransportCommandKind::SendHandoff), 1U);
+    EXPECT_NE(metrics_.render().find("edge_handoffs_total 1\n"), std::string::npos);
     const auto granted = common::decode_enter_realm_granted(
         last_command(PrimaryTransportCommandKind::SendHandoff).payload);
     ASSERT_TRUE(granted.has_value());

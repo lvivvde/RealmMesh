@@ -1,6 +1,7 @@
 #include "realmmesh/game/common/identity_token.hpp"
 #include "realmmesh/game/common/json.hpp"
 #include "realmmesh/cluster/etcd_service_registry.hpp"
+#include "realmmesh/network/http/http1_response_parser.hpp"
 #include "realmmesh/test_support/etcd_process.hpp"
 
 #include "queue_test_https.hpp"
@@ -11,18 +12,22 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace realm::game::queue {
 namespace {
@@ -167,9 +172,9 @@ public:
     ChildProcess(const ChildProcess&) = delete;
     ChildProcess& operator=(const ChildProcess&) = delete;
 
-    void stop() noexcept {
+    void stop(int signal = SIGINT) noexcept {
         if (pid_ <= 0) return;
-        static_cast<void>(::kill(pid_, SIGINT));
+        static_cast<void>(::kill(pid_, signal));
         int status = 0;
         static_cast<void>(::waitpid(pid_, &status, 0));
         pid_ = -1;
@@ -258,12 +263,8 @@ void set_environment(std::string_view name, std::string_view value) {
         });
 }
 
-TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
-    test_support::EtcdProcess etcd;
-    etcd.wait_ready();
-    seed_budgets(etcd.endpoint());
-    ScratchConfigRoot config;
-    const auto port = test_support::unused_loopback_ports(1).front();
+void configure_queue(
+    const ScratchConfigRoot& config, std::uint16_t port, std::string_view endpoint) {
     const auto queue_config = config.path() / "services" / "queue.lua";
     auto contents = read_file(queue_config);
     contents = replace_all(
@@ -273,7 +274,7 @@ TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
     contents = replace_all(
         contents,
         "etcd_endpoint = \"http://127.0.0.1:2379\"",
-        "etcd_endpoint = \"" + etcd.endpoint() + "\"");
+        "etcd_endpoint = \"" + std::string{endpoint} + "\"");
     write_file(queue_config, contents);
 
     set_environment("REALMMESH_IDENTITY_KEY_SEED", identity_seed_hex);
@@ -284,6 +285,15 @@ TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
         "REALMMESH_TLS_CERTIFICATE_FILE", REALMMESH_TEST_TLS_CERTIFICATE);
     set_environment(
         "REALMMESH_TLS_PRIVATE_KEY_FILE", REALMMESH_TEST_TLS_PRIVATE_KEY);
+}
+
+TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
+    test_support::EtcdProcess etcd;
+    etcd.wait_ready();
+    seed_budgets(etcd.endpoint());
+    ScratchConfigRoot config;
+    const auto port = test_support::unused_loopback_ports(1).front();
+    configure_queue(config, port, etcd.endpoint());
 
     const auto first_identity =
         identity_token("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -306,6 +316,120 @@ TEST(QueueProcessRestartTest, RecoversAcknowledgedIssueFromAuthoritativeStore) {
             identity_token("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
         EXPECT_EQ(distinct.first, 2U);
     }
+}
+
+void confirm_issuance(
+    std::size_t concurrency, std::size_t connections_per_client, std::size_t depth) {
+    test_support::EtcdProcess etcd;
+    etcd.wait_ready();
+    ScratchConfigRoot config;
+    const auto port = test_support::unused_loopback_ports(1).front();
+    configure_queue(config, port, etcd.endpoint());
+    const auto connections = concurrency * connections_per_client;
+    std::vector<std::string> requests(connections);
+    std::string replay;
+    for (std::size_t i = 0; i < connections; ++i) {
+        for (std::size_t j = 0; j < depth; ++j) {
+            const auto index = std::to_string(i * depth + j);
+            const auto token = identity_token(
+                std::string(32 - index.size(), 'c') + index);
+            if (i == 0 && j == 0) replay = token;
+            requests[i] +=
+                "POST /v1/queue/tickets HTTP/1.1\r\nHost: localhost\r\n"
+                "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n";
+            if (j + 1 == depth) requests[i] += "Connection: close\r\n";
+            requests[i] += "\r\n";
+        }
+    }
+    ChildProcess primary(config.path());
+    wait_for_queue(port);
+    const auto solo = identity_token(std::string(32, 'b'));
+    const auto before = std::chrono::steady_clock::now();
+    ASSERT_EQ(issue(port, solo).first, 1U);
+    const auto solo_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - before).count();
+
+    std::vector<std::optional<std::string>> replies(connections);
+    std::vector<double> connection_ms(connections);
+    std::vector<std::jthread> workers;
+    const auto start = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < concurrency; ++i) {
+        workers.emplace_back([&, i] {
+            for (auto index = i; index < connections; index += concurrency) {
+                const auto begin = std::chrono::steady_clock::now();
+                replies[index] = https_exchange(port, requests[index], depth > 1);
+                connection_ms[index] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count();
+            }
+        });
+    }
+    workers.clear();
+    const auto seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+    primary.stop(SIGKILL);
+
+    std::vector<std::uint64_t> numbers;
+    std::pair<std::uint64_t, std::string> acknowledged;
+    for (const auto& reply : replies) {
+        ASSERT_TRUE(reply);
+        network::Http1ResponseParser parser;
+        network::ByteBuffer input;
+        input.append(std::as_bytes(std::span{*reply}));
+        std::uint64_t previous = 0;
+        for (std::size_t i = 0; i < depth; ++i) {
+            const auto parsed = parser.try_parse(input);
+            ASSERT_TRUE(parsed.response);
+            ASSERT_EQ(parsed.response->status, 202);
+            const auto body = JsonCodec::decode(parsed.response->body);
+            ASSERT_TRUE(body);
+            const auto number = static_cast<std::uint64_t>(
+                std::get<std::int64_t>(body->at("number")));
+            EXPECT_GT(number, previous);
+            previous = number;
+            if (numbers.empty()) {
+                acknowledged = {
+                    number, std::get<std::string>(body->at("queue_number_token"))};
+            }
+            numbers.push_back(number);
+        }
+        EXPECT_TRUE(input.empty());
+    }
+    std::sort(numbers.begin(), numbers.end());
+    ASSERT_EQ(numbers.size(), connections * depth);
+    for (std::size_t i = 0; i < numbers.size(); ++i) {
+        ASSERT_EQ(numbers[i], i + 2);
+    }
+    ChildProcess backup(config.path());
+    wait_for_queue(port);
+    EXPECT_EQ(issue(port, replay), acknowledged);
+    EXPECT_EQ(issue(port, identity_token(std::string(32, 'd'))).first,
+              numbers.size() + 2);
+    std::sort(connection_ms.begin(), connection_ms.end());
+    std::cout << (depth == 1 ? "queue fresh HTTPS issuance write load: "
+                             : "queue HTTPS issuance write load: ")
+              << static_cast<double>(numbers.size()) / seconds
+              << " confirmed numbers/s concurrency=" << concurrency
+              << " connections=" << connections << " depth=" << depth
+              << " solo_ms=" << solo_ms
+              << " connection_p50_ms=" << connection_ms[(connections - 1) / 2]
+              << " connection_p99_ms=" << connection_ms[(connections * 99 - 1) / 100]
+              << "\n";
+}
+
+TEST(QueueProcessRestartTest, ConfirmsPipelinedBurstAtDefaultTickRate) {
+#if defined(__APPLE__)
+    confirm_issuance(128, 1, 16);
+#else
+    confirm_issuance(160, 1, 16);
+#endif
+}
+
+TEST(QueueProcessRestartTest, ConfirmsFreshTlsPerTicketAtDefaultTickRate) {
+#if defined(__APPLE__)
+    confirm_issuance(96, 8, 1);
+#else
+    confirm_issuance(160, 16, 1);
+#endif
 }
 
 }

@@ -74,13 +74,17 @@ flowchart LR
 | # | 端点 | 服务 | 请求 | 成功响应 |
 |---|---|---|---|---|
 | 1 | `POST /v1/login/verify` | 健全服 | `{account, credential}` | `200 {identity_token, account_id, expires_in}` |
-| 2 | `POST /v1/queue/tickets` | 排队服 | Bearer 身份 Token | `202 {queue_number_token, number, estimated_wait_seconds}`；同 `sub` 幂等 |
+| 2 | `POST /v1/queue/tickets` | 排队服 | Bearer 身份 Token | `202 {queue_number_token, number, estimated_wait_seconds}`。按未过期身份 Token 的 `jti` 幂等，同一账号重新登录可产生不同取号尝试 |
 | 3 | `GET /v1/queue/progress` | 排队服 | — | `200 {released_number, admit_rate, server_time}`；CDN 缓存 1~2s；位次/ETA 客户端本地算 |
 | 4 | `GET /v1/queue/tickets/me` | 排队服 | Bearer 号牌 | `200 {status, position, estimated_wait_seconds, admit_grant?}`；首查与兜底；放行时 `admit_grant.admission_grant` 即网关准入凭据（ADR-0009） |
 | 5 | `GET /.well-known/jwks.json` | 健全服 | — | JWKS |
 | 6 | `/healthz`、`/metrics` | 两服务 | — | 健康 / Prometheus |
 
-错误模型：`{code, message, retry_after_seconds?}`；HTTP `401`/`403`/`429`（必带 retry_after）/`202`/`200`。code 分段沿用 edge.proto 的段号约定：`1xxx` 凭据段（`1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 玩家数据源暂不可用（HTTP `503`，ADR-0010 后新增）、`1005` 验签工作者满额（HTTP `503` + `Retry-After`，#98 后新增））、`2xxx` 排队段（`2001` 号牌无效/过期）；排队中非错误态用 `200+status=queued`。**这套 code 与 `Envelope.message_id` 是两个独立编号空间**，数值相同不代表同一含义（`edge.proto` 的 `1001`/`1002` 是已退役的消息编号）。网关边另有一套 `EdgeError.code`：`1001` 身份凭据无效、`1004` 满额拒绝 attach、`2001` 号牌无效、`2002` 未认证、`3002` 入场票据无效**（已被 ADR-0009 取代：网关不再接受号牌，`1001` 覆盖 Admission Grant 的全部校验失败，新增 `1005` 准入处理中、`1006` 准入存储不可用与限流 `429`）**。**边缘 block 行为不保证我方错误体**（如 Cloudflare 默认 403 HTML）。封禁/白名单 v1 显式细分，上线前评估切模糊拒绝（配置开关，TODO）。
+HTTP 错误体为 `{code, message, retry_after_seconds?}`。凭据段包含 `1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 玩家数据源暂不可用（ADR-0010）和 `1005` 验签工作者满额（#98）。后两者返回 HTTP `503`，满额时带 `Retry-After`。
+
+排队段包含 `2001` 号牌无效或过期和 `2002` 发号暂不可用。排队中返回 HTTP `200` 和 `status=queued`。取号等待超时、队列已满或存储暂不可用时，HTTP `503`、`2002` 和 `Retry-After: 1` 一起返回。参考客户端在登录总截止时间内退避并重用原身份 Token。发号持久化和响应丢失后的恢复见 [ADR-0006](../adr/0006-stateless-queue-number.md)。
+
+HTTP 的 `code`、网关 `EdgeError.code` 与 `Envelope.message_id` 各自独立。网关的 `2002` 表示未认证。按 ADR-0009，网关入口以 Admission Grant 为准，`1001` 覆盖准入凭据校验失败。其余错误及恢复规则见[协议](../protocol.md)。边缘拦截可能只返回 HTML 错误页。封禁与白名单 v1 显式细分，上线前评估模糊拒绝开关。
 
 ### 5.2 etcd 额度结构
 
@@ -121,7 +125,7 @@ stateDiagram-v2
 | 层 | 推演 | 结论 |
 |---|---|---|
 | 网关管线 | 10 万并发登录管线连接 ≈ 2~3 GB + 队列/表开销；管线驻留时长 ≈ 拉取耗时(秒级) | 单实例 10 万可行；洪峰需 ~10~17 实例分批消化 |
-| 排队服 | 取号目标 ≈1700/s；位次查询被 progress CDN 缓存卸载（源站 ≤5千 QPS）；已确认发号映射与水位需崩溃一致 | 原“单实例+冷备可行”仅为设计假设；2026-09-30 本机 Debug + 单节点 etcd 同步事务实测约 200 次/s，未证明 1700/s，目标环境门槛留待 #91 |
+| Queue Scheduler | 取号目标约 1700 号/秒。位次查询依赖 progress CDN 缓存（源站 ≤5千 QPS）。已确认发号映射与水位需崩溃一致 | 2026-09-30 单节点逐号提交实测约 200 次/s。2026-12-26 的[批量提交对照](../research/queue-issuance-2026-12-26.md)、[同机三成员](../research/queue-replicas-2026-12-26.md)和[跨虚拟机验收](../research/queue-vm-entry-2026-12-26.md#优化后的完整矩阵)记录了实际发号速率。三成员 25 Hz、160 并发、每号独立 TLS 连接，三轮各 122880 个新号，Release 与 Debug 分别最低 1556.69 和 1483.76 号/秒。恢复校验通过，容量仍未逐轮达标。放行与入场另行计量 |
 | 健全服 | verify ≈3400/s（百万/5 分钟内进入排队）；无状态水平扩展 | 2~3 实例富余 |
 | 业务服落点 | 洪峰 10 分钟末 ~100 万长连接在业务服侧；conn_free 双源并入放行阀门 | 业务服集群容量是放行速率的真实上限；实例数随容量模型扩展 |
 | CDN 卸载 | progress 全局单调可缓存，命中率 ≥99% | 轮询流量 O(1) 于源站 |

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <deque>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -204,25 +205,33 @@ TEST(EtcdServiceRegistryTest, RegistersRefreshesAndRevokesLeasedInstance) {
 TEST(EtcdServiceRegistryTest, RevokingAConcurrentRenewalDoesNotBlockSnapshotReads) {
     using namespace std::chrono_literals;
     struct DelayedRenewal final : IEtcdHttpClient {
-        std::promise<void> replacing, resume, revoking, release;
+        std::promise<void> granting, resume, revoking, release;
         std::vector<std::string> revoked;
+        std::mutex mutex;
         int grants{};
+        int transactions{};
 
         std::optional<std::string> post(
             std::string_view path, std::string_view body, std::string*) override {
             if (path == "/v3/kv/range") return gateway_snapshot();
-            if (path == "/v3/lease/grant")
-                return Json{{"ID", std::to_string(++grants)}}.dump();
-            if (path == "/v3/kv/txn") {
-                if (grants == 2) {
-                    replacing.set_value();
+            if (path == "/v3/lease/grant") {
+                const int lease = ++grants;
+                if (lease == 2) {
+                    granting.set_value();
                     EXPECT_EQ(resume.get_future().wait_for(3s), std::future_status::ready);
                 }
+                return Json{{"ID", std::to_string(lease)}}.dump();
+            }
+            if (path == "/v3/kv/txn") {
+                ++transactions;
                 return R"({"succeeded":true})";
             }
             EXPECT_EQ(path, "/v3/lease/revoke");
             const auto id = Json::parse(body).at("ID").get<std::string>();
-            revoked.push_back(id);
+            {
+                const std::scoped_lock lock(mutex);
+                revoked.push_back(id);
+            }
             if (id == "2") {
                 revoking.set_value();
                 EXPECT_EQ(release.get_future().wait_for(3s), std::future_status::ready);
@@ -242,15 +251,20 @@ TEST(EtcdServiceRegistryTest, RevokingAConcurrentRenewalDoesNotBlockSnapshotRead
     auto refresh = std::async(std::launch::async, [&] {
         return registry.refresh_registration(registration.id);
     });
-    ASSERT_EQ(http->replacing.get_future().wait_for(3s), std::future_status::ready);
-    EXPECT_TRUE(registry.unregister_instance(registration.id));
+    ASSERT_EQ(http->granting.get_future().wait_for(3s), std::future_status::ready);
+    auto unregister = std::async(std::launch::async, [&] {
+        return registry.unregister_instance(registration.id);
+    });
+    EXPECT_EQ(unregister.wait_for(500ms), std::future_status::ready);
     http->resume.set_value();
     ASSERT_EQ(http->revoking.get_future().wait_for(3s), std::future_status::ready);
     auto read = std::async(std::launch::async, [&] { return resolver.endpoints(); });
     EXPECT_EQ(read.wait_for(250ms), std::future_status::ready);
     http->release.set_value();
     EXPECT_EQ(read.get(), before);
+    EXPECT_TRUE(unregister.get());
     EXPECT_FALSE(refresh.get());
+    EXPECT_EQ(http->transactions, 1);
     EXPECT_EQ(http->revoked, (std::vector<std::string>{"1", "2"}));
 }
 
@@ -682,6 +696,56 @@ TEST(EtcdServiceRegistryTest, WatchIsNotReadyWhilePublishingChanges) {
     EXPECT_TRUE(http->complete());
 }
 
+constexpr std::string_view gateway_key = "/realmmesh/services/gateway/gateway-01";
+
+void expect_lease_compare(
+    const Json& request, std::string_view lease, std::string_view owner = gateway_key) {
+    const auto& compare = request.at("compare");
+    ASSERT_EQ(compare.size(), 1u);
+    const auto& condition = compare.at(0);
+    EXPECT_EQ(condition.at("key"), base64(owner));
+    EXPECT_EQ(condition.at("result"), "EQUAL");
+    if (lease.empty()) {
+        EXPECT_EQ(condition.at("target"), "VERSION");
+        EXPECT_EQ(condition.at("version"), "0");
+    } else {
+        EXPECT_EQ(condition.at("target"), "LEASE");
+        EXPECT_EQ(condition.at("lease"), std::string(lease));
+    }
+}
+
+void expect_attached_put(
+    const Json& operation, std::string_view lease, std::string_view key, std::string_view value) {
+    const auto& put = operation.at("requestPut");
+    EXPECT_EQ(put.at("key"), base64(key));
+    EXPECT_EQ(put.at("value"), base64(value));
+    EXPECT_EQ(put.at("lease"), std::string(lease));
+}
+
+void expect_leased_write(
+    const Json& request, std::string_view lease, std::string_view key, std::string_view value,
+    std::string_view owner = gateway_key) {
+    expect_lease_compare(request, lease, owner);
+    const auto& writes = request.at("success");
+    ASSERT_EQ(writes.size(), 1u);
+    expect_attached_put(writes.at(0), lease, key, value);
+}
+
+void expect_renewal(
+    const Json& request, std::string_view previous, std::string_view lease,
+    std::initializer_list<std::pair<std::string_view, std::string_view>> attached) {
+    expect_lease_compare(request, previous);
+    const auto& writes = request.at("success");
+    ASSERT_EQ(writes.size(), attached.size() + 1u);
+    const auto& instance = writes.at(0).at("requestPut");
+    EXPECT_EQ(instance.at("key"), base64(gateway_key));
+    EXPECT_EQ(instance.at("value"), encoded_gateway_value());
+    EXPECT_EQ(instance.at("lease"), std::string(lease));
+    std::size_t index = 1;
+    for (const auto& [key, value] : attached)
+        expect_attached_put(writes.at(index++), lease, key, value);
+}
+
 TEST(EtcdServiceRegistryTest, PutLeasedWritesKeyUnderRegistrationLease) {
     using Step = ScriptedEtcdHttpClient::Step;
     const std::string budget_key =
@@ -689,7 +753,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedWritesKeyUnderRegistrationLease) {
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/lease/grant", R"({"ID":"31","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
     EtcdServiceRegistry registry(test_options(), http);
@@ -704,9 +768,8 @@ TEST(EtcdServiceRegistryTest, PutLeasedWritesKeyUnderRegistrationLease) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 4U);
-    EXPECT_EQ(requests[2].at("key"), base64(budget_key));
-    EXPECT_EQ(requests[2].at("value"), base64(R"({"conn_free":99})"));
-    EXPECT_EQ(requests[2].at("lease"), "31");
+    expect_leased_write(requests[2], "31", budget_key, R"({"conn_free":99})");
+    EXPECT_EQ(requests[3].at("ID"), "31");
 }
 
 TEST(EtcdServiceRegistryTest, PutLeasedUnknownRegistrationReturnsFalse) {
@@ -727,10 +790,9 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/lease/grant", R"({"ID":"41","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/grant", R"({"ID":"42","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -745,15 +807,387 @@ TEST(EtcdServiceRegistryTest, RefreshRewritesLeasedKeysUnderNewLease) {
     EXPECT_TRUE(http->complete());
 
     const auto requests = http->requests();
-    ASSERT_EQ(requests.size(), 8U);
-    const auto& instance = requests[4].at("success").at(0).at("requestPut");
-    EXPECT_EQ(instance.at("key"), base64("/realmmesh/services/gateway/gateway-01"));
-    EXPECT_EQ(instance.at("lease"), "42");
-    EXPECT_EQ(requests[5].at("key"), base64(budget_key));
-    EXPECT_EQ(requests[5].at("value"), base64(budget_value));
-    EXPECT_EQ(requests[5].at("lease"), "42");
-    EXPECT_EQ(requests[6].at("ID"), "41");
-    EXPECT_EQ(requests[7].at("ID"), "42");
+    ASSERT_EQ(requests.size(), 7U);
+    expect_leased_write(requests[2], "41", budget_key, budget_value);
+    expect_renewal(requests[4], "41", "42", {{budget_key, budget_value}});
+    EXPECT_EQ(requests[5].at("ID"), "41");
+    EXPECT_EQ(requests[6].at("ID"), "42");
+}
+
+class PausedLeaseRenewal final : public IEtcdHttpClient {
+public:
+    explicit PausedLeaseRenewal(std::string_view pause_path)
+        : pause_path_(pause_path) {}
+
+    std::promise<void> paused, resume;
+    std::vector<Json> transactions;
+
+    std::optional<std::string> post(
+        std::string_view path, std::string_view body, std::string*) override {
+        const auto request = Json::parse(body);
+        std::unique_lock lock(mutex_);
+        if (path == "/v3/lease/grant") {
+            const auto lease = ++grants_;
+            if (path == pause_path_ && lease == 2) pause(lock);
+            return Json{{"ID", std::to_string(lease)}}.dump();
+        }
+        if (path == "/v3/lease/revoke") return "{}";
+        if (path != "/v3/kv/txn") {
+            ADD_FAILURE() << "unexpected etcd request: " << path;
+            return std::nullopt;
+        }
+        transactions.push_back(request);
+        const auto& put = request.at("success").at(0).at("requestPut");
+        if (path == pause_path_ && put.at("lease") == "2") pause(lock);
+        return R"({"succeeded":true})";
+    }
+
+private:
+    void pause(std::unique_lock<std::mutex>& lock) {
+        using namespace std::chrono_literals;
+        pause_path_ = {};
+        lock.unlock();
+        paused.set_value();
+        EXPECT_EQ(resume.get_future().wait_for(3s), std::future_status::ready);
+    }
+
+    std::mutex mutex_;
+    std::string_view pause_path_;
+    int grants_{};
+};
+
+TEST(EtcdServiceRegistryTest, RenewalCopiesUpdatesAcceptedDuringLeaseGrant) {
+    using namespace std::chrono_literals;
+    auto http = std::make_shared<PausedLeaseRenewal>("/v3/lease/grant");
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto registration = registry.register_instance(gateway_instance(), 9s);
+    ASSERT_EQ(registration.status, RegistryStatus::Success);
+    ASSERT_TRUE(registry.put_leased(registration.id, "/budget", "old"));
+    auto refresh = std::async(std::launch::async, [&] {
+        return registry.refresh_registration(registration.id);
+    });
+    ASSERT_EQ(http->paused.get_future().wait_for(3s), std::future_status::ready);
+    auto update = std::async(std::launch::async, [&] {
+        return registry.put_leased(registration.id, "/budget", "new") &&
+               registry.put_leased(registration.id, "/load", "first") &&
+               registry.put_leased(registration.id, "/active", "17");
+    });
+    EXPECT_EQ(update.wait_for(500ms), std::future_status::ready);
+    http->resume.set_value();
+    EXPECT_TRUE(update.get());
+    EXPECT_TRUE(refresh.get());
+
+    const auto& transactions = http->transactions;
+    ASSERT_EQ(transactions.size(), 6u);
+    expect_leased_write(transactions[1], "1", "/budget", "old");
+    expect_leased_write(transactions[2], "1", "/budget", "new");
+    expect_leased_write(transactions[3], "1", "/load", "first");
+    expect_leased_write(transactions[4], "1", "/active", "17");
+    expect_renewal(transactions[5], "1", "2",
+                   {{"/active", "17"}, {"/budget", "new"}, {"/load", "first"}});
+}
+
+TEST(EtcdServiceRegistryTest, RenewalOrdersWritesOnlyForTheMigratingRegistration) {
+    using namespace std::chrono_literals;
+    auto http = std::make_shared<PausedLeaseRenewal>("/v3/kv/txn");
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto registration = registry.register_instance(gateway_instance(), 9s);
+    ASSERT_EQ(registration.status, RegistryStatus::Success);
+    ASSERT_TRUE(registry.put_leased(registration.id, "/budget", "old"));
+    auto refresh = std::async(std::launch::async, [&] {
+        return registry.refresh_registration(registration.id);
+    });
+    ASSERT_EQ(http->paused.get_future().wait_for(3s), std::future_status::ready);
+    std::promise<void> writing;
+    auto update = std::async(std::launch::async, [&] {
+        writing.set_value();
+        return registry.put_leased(registration.id, "/budget", "new");
+    });
+    ASSERT_EQ(writing.get_future().wait_for(3s), std::future_status::ready);
+    auto independent = std::async(std::launch::async, [&] {
+        auto instance = gateway_instance();
+        instance.instance_id = "gateway-02";
+        const auto other = registry.register_instance(instance, 9s);
+        return other.status == RegistryStatus::Success &&
+               registry.put_leased(other.id, "/other", "independent");
+    });
+    EXPECT_EQ(independent.wait_for(500ms), std::future_status::ready);
+    EXPECT_EQ(update.wait_for(100ms), std::future_status::timeout);
+    http->resume.set_value();
+    EXPECT_TRUE(independent.get());
+    EXPECT_TRUE(refresh.get());
+    EXPECT_TRUE(update.get());
+
+    const auto& transactions = http->transactions;
+    ASSERT_EQ(transactions.size(), 6u);
+    expect_leased_write(transactions[1], "1", "/budget", "old");
+    expect_renewal(transactions[2], "1", "2", {{"/budget", "old"}});
+    expect_leased_write(transactions[4], "3", "/other", "independent",
+                        "/realmmesh/services/gateway/gateway-02");
+    expect_leased_write(transactions[5], "2", "/budget", "new");
+}
+
+TEST(EtcdServiceRegistryTest, FailedMigrationRetainsTheLastLeaseAndAcceptsUpdates) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"71"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"72"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"73"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto registration = registry.register_instance(gateway_instance(), 9s);
+    ASSERT_EQ(registration.status, RegistryStatus::Success);
+    ASSERT_TRUE(registry.put_leased(registration.id, "/budget", "old"));
+    EXPECT_FALSE(registry.refresh_registration(registration.id));
+    ASSERT_TRUE(registry.put_leased(registration.id, "/budget", "new"));
+    EXPECT_TRUE(registry.refresh_registration(registration.id));
+    EXPECT_TRUE(registry.unregister_instance(registration.id));
+    ASSERT_TRUE(http->complete());
+
+    const auto requests = http->requests();
+    ASSERT_EQ(requests.size(), 13u);
+    expect_leased_write(requests[2], "71", "/budget", "old");
+    expect_renewal(requests[4], "71", "72", {{"/budget", "old"}});
+    expect_renewal(requests[5], {}, "72", {{"/budget", "old"}});
+    EXPECT_EQ(requests[4].at("success"), requests[5].at("success"));
+    EXPECT_EQ(requests[6].at("ID"), "72");
+    expect_leased_write(requests[7], "71", "/budget", "new");
+    expect_renewal(requests[9], "71", "73", {{"/budget", "new"}});
+    expect_renewal(requests[10], {}, "73", {{"/budget", "new"}});
+    EXPECT_EQ(requests[9].at("success"), requests[10].at("success"));
+    EXPECT_EQ(requests[11].at("ID"), "71");
+    EXPECT_EQ(requests[12].at("ID"), "73");
+}
+
+TEST(EtcdServiceRegistryTest, LostRenewalReplyConfirmsTheLeaseWithoutRepeatingWrites) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"81"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"82"})", {}},
+        {"/v3/kv/txn", std::nullopt, "reply lost"},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    ASSERT_TRUE(registry.put_leased(id, "/budget", "old"));
+    ASSERT_TRUE(registry.put_leased(id, "/load", "11"));
+    ASSERT_TRUE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.put_leased(id, "/budget", "new"));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    expect_renewal(requests[5], "81", "82", {{"/budget", "old"}, {"/load", "11"}});
+    expect_lease_compare(requests[6], "82");
+    EXPECT_TRUE(requests[6].at("success").empty());
+    EXPECT_FALSE(requests[6].contains("failure"));
+    EXPECT_EQ(requests[7].at("ID"), "81");
+    expect_leased_write(requests[8], "82", "/budget", "new");
+    EXPECT_EQ(requests[9].at("ID"), "82");
+}
+
+TEST(EtcdServiceRegistryTest, UnconfirmedRenewalBlocksWritesUntilTheOwnerIsKnown) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"91"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"92"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":"true"})", {}},
+        {"/v3/kv/txn", std::nullopt, "comparison unavailable"},
+        {"/v3/lease/grant", R"({"ID":"93"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    ASSERT_TRUE(registry.put_leased(id, "/budget", "old"));
+    EXPECT_FALSE(registry.refresh_registration(id));
+    EXPECT_FALSE(registry.put_leased(id, "/budget", "unconfirmed"));
+    ASSERT_TRUE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.put_leased(id, "/budget", "new"));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    expect_lease_compare(requests[5], "92");
+    EXPECT_TRUE(requests[5].at("success").empty());
+    EXPECT_EQ(requests[7], requests[5]);
+    expect_renewal(requests[8], "92", "93", {{"/budget", "old"}});
+    EXPECT_EQ(requests[9].at("ID"), "92");
+    EXPECT_EQ(requests[10].at("ID"), "91");
+    expect_leased_write(requests[11], "93", "/budget", "new");
+    EXPECT_EQ(requests[12].at("ID"), "93");
+}
+
+TEST(EtcdServiceRegistryTest, DelayedRenewalsLoseAllLeasesBeforeTheNewOwnerLeaves) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"11"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"12"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", std::nullopt, "delayed create"},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/grant", R"({"ID":"13"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"12","TTL":"7"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", std::nullopt, "delayed create"},
+        {"/v3/kv/txn", std::nullopt, "no reply"},
+        {"/v3/lease/grant", R"({"ID":"14"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"12","TTL":"5"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"13","TTL":"8"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    ASSERT_TRUE(registry.put_leased(id, "/budget", "old"));
+    EXPECT_FALSE(registry.refresh_registration(id));
+    EXPECT_FALSE(registry.refresh_registration(id));
+    ASSERT_TRUE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    expect_renewal(requests[5], {}, "12", {{"/budget", "old"}});
+    expect_renewal(requests[11], {}, "13", {{"/budget", "old"}});
+    expect_renewal(requests[19], {}, "14", {{"/budget", "old"}});
+    EXPECT_EQ(requests[20].at("ID"), "12");
+    EXPECT_EQ(requests[21].at("ID"), "13");
+    EXPECT_EQ(requests[22].at("ID"), "11");
+    EXPECT_EQ(requests[23].at("ID"), "14");
+}
+
+TEST(EtcdServiceRegistryTest, UnregisterRetriesAnUnconfirmedLeaseRevocation) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"11"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"12"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", std::nullopt, "delayed create"},
+        {"/v3/kv/txn", std::nullopt, "no reply"},
+        {"/v3/lease/grant", R"({"ID":"13"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"12","TTL":"5"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", std::nullopt, "no reply"},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    EXPECT_FALSE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.refresh_registration(id));
+    ASSERT_TRUE(registry.put_leased(id, "/budget", "live"));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    EXPECT_EQ(requests[11].at("ID"), "12");
+    EXPECT_EQ(requests[12].at("ID"), "11");
+    expect_leased_write(requests[13], "13", "/budget", "live");
+    EXPECT_EQ(requests[14].at("ID"), "12");
+    EXPECT_EQ(requests[15].at("ID"), "13");
+}
+
+TEST(EtcdServiceRegistryTest, OnlyAnExpiredCandidateCanBeForgottenWithoutRevocation) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"11"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/grant", R"({"ID":"12"})", {}},
+        {"/v3/kv/txn", std::nullopt, "no reply"},
+        {"/v3/kv/txn", std::nullopt, "no reply"},
+        {"/v3/lease/grant", R"({"ID":"13"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"99","TTL":"-1"})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/grant", R"({"ID":"14"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":false})", {}},
+        {"/v3/lease/timetolive", R"({"ID":"12","TTL":"-1"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    EXPECT_FALSE(registry.refresh_registration(id));
+    EXPECT_FALSE(registry.refresh_registration(id));
+    EXPECT_FALSE(registry.put_leased(id, "/budget", "blocked"));
+    EXPECT_TRUE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    EXPECT_EQ(requests[7].at("ID"), "12");
+    EXPECT_EQ(requests[8].at("ID"), "13");
+    EXPECT_EQ(requests[11].at("ID"), "12");
+    expect_renewal(requests[12], "11", "14", {});
+    EXPECT_EQ(requests[13].at("ID"), "11");
+    EXPECT_EQ(requests[14].at("ID"), "14");
+}
+
+TEST(EtcdServiceRegistryTest, StaleOrInvalidRepliesCannotAuthorizeAnAttachedWrite) {
+    using namespace std::chrono_literals;
+    using Step = ScriptedEtcdHttpClient::Step;
+    auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
+        {"/v3/lease/grant", R"({"ID":"101"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", R"({"header":{"revision":"51"}})", {}},
+        {"/v3/kv/txn", R"({"error":"unavailable","succeeded":true})", {}},
+        {"/v3/kv/txn", "null", {}},
+        {"/v3/kv/txn", R"({"succeeded":1})", {}},
+        {"/v3/lease/grant", R"({"ID":"102"})", {}},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+        {"/v3/lease/revoke", R"({})", {}},
+    });
+    EtcdServiceRegistry registry(test_options(), http);
+    const auto id = registry.register_instance(gateway_instance(), 9s).id;
+    EXPECT_FALSE(registry.put_leased(id, gateway_key, "replaced"));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_FALSE(registry.put_leased(id, "/budget", "stale"));
+    EXPECT_TRUE(registry.refresh_registration(id));
+    EXPECT_TRUE(registry.unregister_instance(id));
+    ASSERT_TRUE(http->complete());
+    const auto requests = http->requests();
+    for (std::size_t i = 2; i < 6; ++i)
+        expect_leased_write(requests[i], "101", "/budget", "stale");
+    expect_renewal(requests[7], "101", "102", {});
 }
 
 TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
@@ -763,7 +1197,7 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/lease/grant", R"({"ID":"51","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", std::nullopt, "etcd down"},
+        {"/v3/kv/txn", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"52","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
         {"/v3/lease/revoke", R"({})", {}},
@@ -782,10 +1216,8 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureOfNewKeyIsNotTracked) {
 
     const auto requests = http->requests();
     ASSERT_EQ(requests.size(), 7U);
-    const auto& writes = requests[4].at("success");
-    ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.at(0).at("requestPut").at("key"),
-              base64("/realmmesh/services/gateway/gateway-01"));
+    expect_leased_write(requests[2], "51", budget_key, R"({"conn_free":1})");
+    expect_renewal(requests[4], "51", "52", {});
     EXPECT_EQ(requests[5].at("ID"), "51");
     EXPECT_EQ(requests[6].at("ID"), "52");
 }
@@ -797,11 +1229,10 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
     auto http = std::make_shared<ScriptedEtcdHttpClient>(std::vector<Step>{
         {"/v3/lease/grant", R"({"ID":"61","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", R"({})", {}},
-        {"/v3/kv/put", std::nullopt, "etcd down"},
+        {"/v3/kv/txn", R"({"succeeded":true})", {}},
+        {"/v3/kv/txn", std::nullopt, "etcd down"},
         {"/v3/lease/grant", R"({"ID":"62","TTL":"9"})", {}},
         {"/v3/kv/txn", R"({"succeeded":true})", {}},
-        {"/v3/kv/put", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
         {"/v3/lease/revoke", R"({})", {}},
     });
@@ -819,9 +1250,12 @@ TEST(EtcdServiceRegistryTest, PutLeasedFailureKeepsPreviousTrackedValue) {
     EXPECT_TRUE(http->complete());
 
     const auto requests = http->requests();
-    ASSERT_EQ(requests.size(), 9U);
-    EXPECT_EQ(requests[6].at("value"), base64(R"({"conn_free":98})"));
-    EXPECT_EQ(requests[6].at("lease"), "62");
+    ASSERT_EQ(requests.size(), 8U);
+    expect_leased_write(requests[2], "61", budget_key, R"({"conn_free":98})");
+    expect_leased_write(requests[3], "61", budget_key, R"({"conn_free":50})");
+    expect_renewal(requests[5], "61", "62", {{budget_key, R"({"conn_free":98})"}});
+    EXPECT_EQ(requests[6].at("ID"), "61");
+    EXPECT_EQ(requests[7].at("ID"), "62");
 }
 
 }

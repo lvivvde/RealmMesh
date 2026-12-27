@@ -4,10 +4,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,6 +54,8 @@ std::string base64_encode(std::string_view input) {
 
 class ScriptedEtcdClient final : public cluster::IEtcdHttpClient {
 public:
+    void fail_next_call() { fail_next_call_ = true; }
+
     void enqueue(std::optional<std::string> response) {
         scripted_.push_back(std::move(response));
     }
@@ -63,6 +70,9 @@ public:
         std::string_view json_body,
         std::string* error) override {
         calls_.emplace_back(std::string(path), std::string(json_body));
+        if (std::exchange(fail_next_call_, false)) {
+            throw std::runtime_error("etcd transport failed");
+        }
         if (scripted_.empty()) {
             if (error != nullptr) *error = "no scripted response";
             return std::nullopt;
@@ -77,8 +87,43 @@ public:
     }
 
 private:
+    bool fail_next_call_{false};
     std::deque<std::optional<std::string>> scripted_;
     std::vector<std::pair<std::string, std::string>> calls_;
+};
+
+class ReceiptCountStore final : public QueueStateStore {
+public:
+    explicit ReceiptCountStore(std::size_t count) : count_(count) {}
+
+    std::optional<BudgetAggregate> refresh_budgets() const override {
+        return std::nullopt;
+    }
+
+    std::optional<QueueSnapshot> load_snapshot() const override {
+        return std::nullopt;
+    }
+
+    std::optional<QueueIssueBatch> issue_batch(
+        std::span<const QueueIssueIdentity>,
+        std::chrono::system_clock::time_point now,
+        QueueSnapshot snapshot) const override {
+        QueueIssueBatch batch{.receipts = {}, .snapshot = std::move(snapshot)};
+        while (batch.receipts.size() < count_) {
+            batch.receipts.push_back(
+                {QueueIssueStatus::Issued, batch.snapshot.next_number++, now});
+        }
+        return batch;
+    }
+
+    bool issuance_blocked() const noexcept override { return false; }
+
+    bool save_snapshot(const QueueSnapshot&, std::int64_t) const override {
+        return false;
+    }
+
+private:
+    std::size_t count_;
 };
 
 std::string range_response(
@@ -184,6 +229,94 @@ TEST(QueueStoreTest, NewIssueCommitsMappingAndSnapshotInOneTransaction) {
     const auto transaction = Json::parse(client->calls()[1].second);
     ASSERT_EQ(transaction.at("compare").size(), 1U);
     ASSERT_EQ(transaction.at("success").size(), 2U);
+}
+
+TEST(QueueStoreTest, SingleIssueRejectsUnexpectedReceiptCount) {
+    const auto now = std::chrono::system_clock::time_point{
+        std::chrono::seconds{1'700'000'001}};
+    const QueueIssueRequest request{
+        .identity_jti = "a",
+        .issued_at = now,
+        .identity_expires_at = now + std::chrono::minutes{30},
+        .snapshot = snapshot_with_release_batch(),
+    };
+    for (const auto count : {0U, 2U}) {
+        SCOPED_TRACE(count);
+        const auto result = ReceiptCountStore{count}.issue_or_recover(request);
+        EXPECT_EQ(result.status, QueueIssueStatus::Unavailable);
+        EXPECT_EQ(result.number, 0U);
+    }
+}
+
+TEST(QueueStoreTest, OneBatchCommitsOneSnapshotAndOneMappingPerIdentity) {
+    auto client = std::make_shared<ScriptedEtcdClient>();
+    client->enqueue(R"({"ID":"123"})");
+    client->enqueue(R"({"ID":"124"})");
+    client->enqueue(R"({"succeeded":true})");
+    const EtcdQueueStore store(test_options(), client);
+    const auto now = std::chrono::system_clock::time_point{
+        std::chrono::seconds{1'700'000'001}};
+    const std::array identities{
+        QueueIssueIdentity{"a", now + std::chrono::minutes{30}},
+        QueueIssueIdentity{"b", now + std::chrono::minutes{25}},
+        QueueIssueIdentity{"a", now + std::chrono::minutes{30}},
+        QueueIssueIdentity{"c", now + std::chrono::minutes{30}},
+    };
+
+    auto snapshot = snapshot_with_release_batch();
+    const auto result = store.issue_batch(identities, now, snapshot);
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->receipts.size(), identities.size());
+    EXPECT_EQ(result->receipts[0].number, 9U);
+    EXPECT_EQ(result->receipts[1].number, 10U);
+    EXPECT_EQ(result->receipts[2].number, 9U);
+    EXPECT_EQ(result->receipts[2].status, QueueIssueStatus::Recovered);
+    EXPECT_EQ(result->receipts[3].number, 11U);
+    snapshot.next_number = 12;
+    EXPECT_EQ(result->snapshot, snapshot);
+
+    ASSERT_EQ(client->calls().size(), 3U);
+    ASSERT_EQ(client->calls()[2].first, "/v3/kv/txn");
+    const auto transaction = Json::parse(client->calls()[2].second);
+    ASSERT_EQ(transaction.at("compare").size(), 3U);
+    ASSERT_EQ(transaction.at("success").size(), 4U);
+    const auto& puts = transaction.at("success");
+    EXPECT_EQ(puts[0]["requestPut"]["key"], base64_encode(snapshot_key));
+    EXPECT_EQ(puts[0].at("requestPut").at("value"), base64_encode(
+        R"({"admit_rate":100,"next_number":12,"release_batches":[{"first_number":3,"last_number":5,"released_at":1700000000}],"release_batches_pruned_through":2,"released_number":5,"updated_at":1700000001})"));
+    EXPECT_EQ(puts[1].at("requestPut").at("value"), base64_encode(
+        R"({"identity_expires_at":1700001801,"issued_at":1700000001,"number":9})"));
+    EXPECT_EQ(puts[2].at("requestPut").at("value"), base64_encode(
+        R"({"identity_expires_at":1700001501,"issued_at":1700000001,"number":10})"));
+    EXPECT_EQ(puts[3].at("requestPut").at("value"), base64_encode(
+        R"({"identity_expires_at":1700001801,"issued_at":1700000001,"number":11})"));
+    EXPECT_EQ(puts[1]["requestPut"]["lease"], "123");
+    EXPECT_EQ(puts[2]["requestPut"]["lease"], "124");
+    EXPECT_EQ(puts[3]["requestPut"]["lease"], "123");
+}
+
+TEST(QueueStoreTest, InvalidBatchNeverStartsAPartialCommit) {
+    auto client = std::make_shared<ScriptedEtcdClient>();
+    const EtcdQueueStore store(test_options(), client);
+    const auto now = std::chrono::system_clock::now();
+    const QueueIssueIdentity identity{"a", now + std::chrono::minutes{30}};
+    const std::array identities{identity, QueueIssueIdentity{"b", now}};
+    EXPECT_THROW(static_cast<void>(store.issue_batch(identities, now, {})),
+                 std::invalid_argument);
+    const std::array conflicting{
+        identity, QueueIssueIdentity{"a", now + std::chrono::minutes{20}}};
+    EXPECT_THROW(static_cast<void>(store.issue_batch(conflicting, now, {})),
+                 std::invalid_argument);
+    const std::vector too_many(queue_issue_batch_limit + 1, identity);
+    EXPECT_THROW(static_cast<void>(store.issue_batch(too_many, now, {})),
+                 std::invalid_argument);
+    auto snapshot = snapshot_with_release_batch();
+    snapshot.next_number = std::numeric_limits<std::int64_t>::max();
+    const std::array distinct{
+        identity, QueueIssueIdentity{"b", identity.identity_expires_at}};
+    EXPECT_THROW(static_cast<void>(store.issue_batch(distinct, now, snapshot)),
+                 std::invalid_argument);
+    EXPECT_TRUE(client->calls().empty());
 }
 
 TEST(QueueStoreTest, ExistingIdentityRecoversOriginalNumberAndIssueTime) {
@@ -324,6 +457,31 @@ TEST(QueueStoreTest, UnreadableAmbiguousCommitPoisonsFurtherIssuance) {
         QueueIssueStatus::Unavailable);
     EXPECT_FALSE(store.save_snapshot(first.snapshot, 1'700'000'002));
     EXPECT_EQ(client->calls().size(), 3U);
+}
+
+TEST(QueueStoreTest, LeaseGrantExceptionAllowsRetryBeforeFirstTransaction) {
+    auto client = std::make_shared<ScriptedEtcdClient>();
+    client->fail_next_call();
+    client->enqueue(R"({"ID":"123"})");
+    client->enqueue(R"({"succeeded":true})");
+    const EtcdQueueStore store(test_options(), client);
+    const auto now = std::chrono::system_clock::now();
+    const std::array identities{
+        QueueIssueIdentity{"a", now + std::chrono::minutes{30}},
+        QueueIssueIdentity{"b", now + std::chrono::minutes{30}},
+    };
+    EXPECT_FALSE(store.issue_batch(identities, now, {}));
+    EXPECT_FALSE(store.issuance_blocked());
+    ASSERT_EQ(client->calls().size(), 1U);
+    EXPECT_EQ(client->calls().front().first, "/v3/lease/grant");
+    const auto retry = store.issue_batch(identities, now, {});
+    ASSERT_TRUE(retry);
+    ASSERT_EQ(retry->receipts.size(), 2U);
+    EXPECT_EQ(retry->receipts[0].number, 1U);
+    EXPECT_EQ(retry->receipts[1].number, 2U);
+    ASSERT_EQ(client->calls().size(), 3U);
+    EXPECT_EQ(client->calls()[1].first, "/v3/lease/grant");
+    EXPECT_EQ(client->calls()[2].first, "/v3/kv/txn");
 }
 
 TEST(QueueStoreTest, ReusesOneLeaseForSameExpiryBucket) {

@@ -8,9 +8,11 @@ import {
   preview,
   rollback,
 } from "./world.js";
+import { friendPanel } from "./friends.mjs";
 
 const el = (id) => document.getElementById(id);
 const field = el("field");
+const friends = friendPanel(el, node, pump);
 const socketUrl = new URL("play", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 let ws;
@@ -58,7 +60,7 @@ function send(op, args = {}) {
   }
   updatePartyControls();
   if (op === "quest" || op === "travel") el("questAction").disabled = true;
-  if (playing) {
+  if (playing && op !== "friend") {
     partyHintPending = false;
     if (sceneHintPending && snapshot) {
       peersBeforeHint = peerPositions(snapshot);
@@ -71,8 +73,8 @@ function send(op, args = {}) {
     nextState = now + idleRefreshMs;
   }
   const request = { op, ...args };
-  if (playing && panelVisible("rank")) request.rankHints = true;
-  if (playing && panelVisible("party")) request.partyAccessoryHints = true;
+  if (playing && op !== "friend" && panelVisible("rank")) request.rankHints = true;
+  if (playing && op !== "friend" && panelVisible("party")) request.partyAccessoryHints = true;
   ws.send(JSON.stringify(request));
   return true;
 }
@@ -144,6 +146,12 @@ function popup(name, open = el(name).hidden) {
   }
 }
 for (const id of ["map", "bag"]) el(id + "Btn").onclick = () => popup(id);
+el("friendBtn").onclick = () => {
+  if (!playing) return;
+  cancelMovement();
+  popup("bag", false);
+  friends.open(snapshot);
+};
 document
   .querySelectorAll("[data-close]")
   .forEach((b) => (b.onclick = () => popup(b.dataset.close, false)));
@@ -275,6 +283,7 @@ function showInventory(character) {
   );
 }
 el("leaveBtn").onclick = () => {
+  friends.reset();
   cancelMovement();
   pause();
   showInventory(null);
@@ -322,6 +331,7 @@ function node(tag, text, className) {
   return item;
 }
 function showRoles(roles) {
+  friends.reset();
   playing = false;
   unconfirmedSupply = null;
   snapshot = null;
@@ -348,7 +358,7 @@ function showRoles(roles) {
         ? role.name
         : "等级 " + role.level + " · " + role.exp + " 经验";
     b.onclick = () => {
-      if (send("select", { id: role.id, partyHints: true })) {
+      if (send("select", { id: role.id, partyHints: true, friendHints: true })) {
         el("hero").textContent = role.name;
         message("正在进入场景…");
       }
@@ -737,6 +747,7 @@ function update(msg, repliedOp) {
   showQuest(msg);
   showRanks(msg);
   showParty(msg);
+  friends.update(msg);
   showMap(msg);
   draw(msg, el("hero").textContent);
   if (msg.dialogue) {
@@ -763,6 +774,7 @@ function connect(rejoin = false) {
     el("connection").classList.add("online");
   };
   ws.onclose = () => {
+    friends.reset();
     cancelMovement();
     unconfirmedSupply = null;
     pendingOp = null;
@@ -777,9 +789,13 @@ function connect(rejoin = false) {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
+    if (Object.hasOwn(msg, "friendNotice")) {
+      if (playing && ws.protocol === "realmmesh-scene-v1") friends.notice(msg.friendNotice);
+      return;
+    }
     if (msg.leaderboardChanged === true || msg.partyAccessoryChanged === true) {
       // 桥会核对在途回包的队友饰品，仍旧时才会再次提醒。
-      if (msg.partyAccessoryChanged === true && pendingOp) return;
+      if (msg.partyAccessoryChanged === true && pendingOp && pendingOp !== "friend") return;
       const visible = msg.leaderboardChanged === true ? panelVisible("rank") :
         panelVisible("party") && snapshot?.party?.status === "grouped";
       if (playing && visible && ws.protocol === "realmmesh-scene-v1") {
@@ -808,7 +824,9 @@ function connect(rejoin = false) {
     }
     const repliedOp = pendingOp;
     pendingOp = null;
-    if (msg.error) {
+    if (repliedOp === "friend") {
+      friends.receive(msg);
+    } else if (msg.error) {
       cancelMovement();
       rollback();
       showQuest(snapshot);
@@ -919,6 +937,7 @@ const keys = {
 window.addEventListener("keydown", (e) => {
   if (
     !playing ||
+    el("friends").open ||
     e.altKey ||
     e.ctrlKey ||
     e.metaKey ||
@@ -1012,6 +1031,11 @@ function pump() {
   )
     return;
   const now = performance.now();
+  const friendRequest = friends.take(now);
+  if (friendRequest) {
+    send("friend", friendRequest);
+    return;
+  }
   if (
     approach &&
     snapshot.adventure?.npcs.some((n) => n.id === approach.id && n.nearby)
@@ -1035,7 +1059,7 @@ function pump() {
     : partyHintPending ? 0 : nextState;
   const due = movement ? nextMove : stateDue;
   if (now < due) {
-    pumpTimer = setTimeout(pump, Math.ceil(due - now));
+    pumpTimer = setTimeout(pump, Math.ceil(Math.min(due, friends.refreshDue()) - now));
   } else if (movement) {
     if (send("move", movement)) {
       preview(movement.dir ?? "", movement.dx, movement.dy);

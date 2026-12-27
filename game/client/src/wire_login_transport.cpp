@@ -2,6 +2,7 @@
 #include <array>
 #include <deque>
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/friend_session.hpp"
 #include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 
@@ -11,10 +12,12 @@
 #include "realmmesh/network/transport/transport_config.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +31,21 @@ namespace realm_v1 = ::realmmesh::protocol::realm::v1;
 namespace net_client = ::realm::network::client;
 
 inline constexpr std::int64_t queue_http_error_invalid_number = 2001;
+inline constexpr std::int64_t queue_http_error_issuance_unavailable = 2002;
+
+[[nodiscard]] std::chrono::seconds queue_retry_after(
+    const network::Http1Response& response) {
+    if (response.status != 503 ||
+        net_client::extract_json_int_field(response.body, "code") !=
+            queue_http_error_issuance_unavailable) return {};
+    const auto* delay = response.header("Retry-After");
+    if (!delay) return {};
+    std::uint32_t seconds{};
+    const auto* end = delay->data() + delay->size();
+    const auto [next, error] = std::from_chars(delay->data(), end, seconds);
+    if (error != std::errc{} || next != end) return {};
+    return std::chrono::seconds{seconds};
+}
 
 [[nodiscard]] TimePoint request_deadline(TimePoint deadline,
                                         std::chrono::milliseconds budget) {
@@ -173,6 +191,7 @@ template <typename T>
 class WireRealmSession final : public RealmSession,
                                public SceneSession,
                                public ChatSession,
+                               public FriendSession,
                                public PartySession {
 public:
     WireRealmSession(
@@ -199,7 +218,44 @@ public:
     }
     [[nodiscard]] SceneSession* scene() noexcept override { return this; }
     [[nodiscard]] ChatSession* chat() noexcept override { return this; }
+    [[nodiscard]] FriendSession* friends() noexcept override { return this; }
     [[nodiscard]] PartySession* party() noexcept override { return this; }
+    [[nodiscard]] bool displaced() const noexcept override { return displaced_; }
+
+    RealmReply<common::friend_wire::FriendCommandResult> friend_command(
+        const common::friend_wire::FriendCommand& command, TimePoint deadline) override {
+        using Result = common::friend_wire::FriendCommandResult;
+        const bool may_write = stream_ && !command.mutation_id().empty();
+        RealmExchange exchange;
+        try {
+            exchange = call(
+                [&](std::uint64_t id) { return common::encode_friend_command(command, id); },
+                common::friend_wire::FRIEND_COMMAND_RESULT, deadline);
+        } catch (const std::invalid_argument&) {
+            return malformed<Result>();
+        }
+        auto reply = reply_from<Result>(exchange);
+        if (reply.ok()) {
+            auto result = common::decode_friend_command_result(exchange.payload, command.operation());
+            if (result) {
+                reply.value = std::move(*result);
+                return reply;
+            }
+            reply.status = RealmCallStatus::Malformed;
+        }
+        if (may_write && reply.status != RealmCallStatus::Rejected) {
+            reply.value.set_status(common::friend_wire::UNAVAILABLE);
+            reply.value.set_outcome_unknown(true);
+        }
+        return reply;
+    }
+
+    std::optional<common::friend_wire::FriendNotice> poll_friend(TimePoint deadline) override {
+        while (!friend_notice_ && stream_ && Clock::now() < deadline) {
+            if (!receive_notice(deadline)) break;
+        }
+        return std::exchange(friend_notice_, std::nullopt);
+    }
 
     RealmReply<common::PartyState> party_command(
         const common::PartyCommand& command, TimePoint deadline) override {
@@ -393,6 +449,7 @@ public:
     }
 
     void close() noexcept override {
+        friend_notice_.reset();
         party_change_.reset();
         notices_.clear();
         scene_bytes_ = 0;
@@ -638,16 +695,30 @@ private:
                 return false;
         }
     }
-    bool receive_notice(TimePoint deadline) {
-        const auto payload = edge().receive_frame(deadline);
-        if (!payload) return false;
-        if (common::decode_realm_session_displaced(*payload)) {
-            close();
+    bool accept_displacement(std::span<const std::byte> payload) {
+        if (!common::decode_realm_session_displaced(payload) ||
+            common::realm_request_id(payload) != 0) {
             return false;
         }
-        return notice(*payload);
+        displaced_ = true;
+        close();
+        return true;
+    }
+    bool receive_notice(TimePoint deadline) {
+        const auto payload = edge().receive_frame(deadline);
+        return payload && !accept_displacement(*payload) && notice(*payload);
     }
     bool notice(std::span<const std::byte> payload) {
+        if (auto update = common::decode_friend_notice(payload)) {
+            if (friend_notice_) {
+                update->set_requests_changed(
+                    update->requests_changed() || friend_notice_->requests_changed());
+                update->set_friends_changed(
+                    update->friends_changed() || friend_notice_->friends_changed());
+            }
+            friend_notice_ = std::move(*update);
+            return true;
+        }
         if (const auto m = common::decode_chat_message(payload)) {
             chat_message(*m);
             return true;
@@ -808,6 +879,7 @@ private:
             chat_message(m);
         }
     }
+    std::optional<common::friend_wire::FriendNotice> friend_notice_;
     std::optional<common::PartyState> party_change_;
     std::deque<SceneNotice> notices_;
     std::size_t scene_bytes_{0};
@@ -818,7 +890,7 @@ private:
     std::array<std::uint64_t, 2> chat_watermarks_{};
     std::array<std::optional<common::SendChat>, 2> chat_unknown_{};
     net_client::EdgeClientConnection& edge() {
-        if (!edge_.has_value()) edge_.emplace(*stream_);
+        if (!edge_.has_value()) edge_.emplace(stream_, common::friend_frame_max);
         return *edge_;
     }
 
@@ -833,7 +905,10 @@ private:
     [[nodiscard]] RealmExchange call(
         Encode encode, std::uint32_t expected, TimePoint deadline) {
         RealmExchange exchange;
-        if (stream_ == nullptr) return exchange;
+        if (stream_ == nullptr) {
+            if (displaced_) exchange.status = RealmCallStatus::Displaced;
+            return exchange;
+        }
         const auto request_id = next_request_id_++;
         if (!edge().send_frame(encode(request_id), deadline)) {
             return exchange;
@@ -868,8 +943,8 @@ private:
             if (const auto message_id = common::realm_message_id(*payload)) {
                 if (*message_id ==
                     realm_v1::MESSAGE_ID_S2C_REALM_SESSION_DISPLACED) {
-                    close();
-                    exchange.status = RealmCallStatus::Displaced;
+                    exchange.status = accept_displacement(*payload)
+                        ? RealmCallStatus::Displaced : RealmCallStatus::Malformed;
                     return exchange;
                 }
                 if (static_cast<std::uint32_t>(*message_id) == expected &&
@@ -882,6 +957,13 @@ private:
             }
             const auto edge_id = common::edge_message_id(*payload);
             if (!edge_id.has_value()) {
+                if (const auto id = common::friend_command_result_id(*payload)) {
+                    if (expected != common::friend_wire::FRIEND_COMMAND_RESULT || *id != request_id)
+                        continue;
+                    exchange.status = RealmCallStatus::Ok;
+                    exchange.payload = std::move(*payload);
+                    return exchange;
+                }
                 exchange.status = RealmCallStatus::Malformed;
                 return exchange;
             }
@@ -912,6 +994,7 @@ private:
     std::shared_ptr<net_client::ISecureByteStream> stream_;
     std::optional<net_client::EdgeClientConnection> edge_;
     std::uint64_t next_request_id_{1};
+    bool displaced_{false};
 };
 
 }
@@ -976,7 +1059,7 @@ WireLoginTransport::WireLoginTransport(WireEndpoints endpoints,
 
 WireLoginTransport::~WireLoginTransport() = default;
 
-std::optional<WireLoginTransport::HttpResponse> WireLoginTransport::call(
+std::optional<network::Http1Response> WireLoginTransport::call(
     HttpSegment segment,
     std::string_view method,
     std::string_view target,
@@ -1008,9 +1091,7 @@ std::optional<WireLoginTransport::HttpResponse> WireLoginTransport::call(
         auto response = connection->request(
             method, target, host, bearer, body,
             request_deadline(deadline, options_.request_timeout));
-        if (response.has_value()) {
-            return HttpResponse{response->status, std::move(response->body)};
-        }
+        if (response) return response;
         connection.reset();
     }
     return std::nullopt;
@@ -1075,7 +1156,9 @@ PortValue<TicketResult> WireLoginTransport::take_ticket(
         *number < 0) {
         result.status = PortStatus::error(
             ChainFailure::TicketRejected,
-            "取号被拒: http_status=" + std::to_string(response->status));
+            "取号被拒: http_status=" + std::to_string(response->status),
+            false, PortFailureCategory::Protocol, PortRecovery::Retry,
+            queue_retry_after(*response));
         return result;
     }
     result.value.queue_number_token = *token;

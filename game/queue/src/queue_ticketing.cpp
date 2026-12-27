@@ -78,21 +78,34 @@ IssuedQueueTicket QueueTicketing::issue(
         return {};
     }
     core_->restore(issued.snapshot, now);
-    const auto token = queue_numbers_.issue(common::QueueNumberV2Issue{
+    return sign(identity, {issued.status, issued.number, issued.issued_at}, now);
+}
+
+IssuedQueueTicket QueueTicketing::sign(
+    const common::IdentityClaims& identity,
+    const QueueIssueReceipt& issued,
+    std::chrono::system_clock::time_point now) const {
+    return sign_with_progress(identity, issued, progress(now));
+}
+
+IssuedQueueTicket QueueTicketing::sign_with_progress(
+    const common::IdentityClaims& identity,
+    const QueueIssueReceipt& issued,
+    Progress current) const {
+    auto token = queue_numbers_.issue(common::QueueNumberV2Issue{
         .identity_jti = identity.jti,
         .number = issued.number,
         .issued_at = issued.issued_at,
         .identity_expires_at = identity.expires_at,
     });
-    const auto released = core_->released_number();
-    const auto position =
-        issued.number > released ? issued.number - released : 0U;
+    const auto position = issued.number > current.released_number
+                              ? issued.number - current.released_number
+                              : 0U;
     return {
         .status = issued.status,
-        .queue_number_token = token,
+        .queue_number_token = std::move(token),
         .number = issued.number,
-        .estimated_wait_seconds =
-            estimate_wait(position, core_->admit_rate(now)),
+        .estimated_wait_seconds = estimate_wait(position, current.admit_rate),
     };
 }
 
@@ -157,6 +170,11 @@ std::uint64_t QueueTicketing::released_number() const noexcept {
 std::uint64_t QueueTicketing::admit_rate(
     std::chrono::system_clock::time_point now) const {
     return core_->admit_rate(now);
+}
+
+QueueTicketing::Progress QueueTicketing::progress(
+    std::chrono::system_clock::time_point now) const {
+    return {released_number(), admit_rate(now)};
 }
 
 }

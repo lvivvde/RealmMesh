@@ -6,6 +6,9 @@ enum MessageId {
     MESSAGE_ID_UNSPECIFIED = 0;
     FRIEND_REQUEST = 1901;
     FRIEND_REPLY = 1902;
+    FRIEND_COMMAND = 1911;
+    FRIEND_COMMAND_RESULT = 1912;
+    FRIEND_NOTICE = 1913;
 }
 
 enum Operation {
@@ -19,6 +22,14 @@ enum Operation {
     BLOCK = 7;
     LIST_BLOCKLIST = 8;
     UNBLOCK = 9;
+    WATCH_UPDATES = 10;
+    SYNC_PRESENCE = 11;
+}
+
+enum Presence {
+    PRESENCE_UNSPECIFIED = 0;
+    ONLINE = 1;
+    OFFLINE = 2;
 }
 
 enum Status {
@@ -44,6 +55,22 @@ message Character {
     uint64 character_id = 2;
 }
 
+message PresenceUpdate {
+    uint64 account_id = 1;
+    uint64 character_id = 2;
+    bytes session_id = 3;
+    bool leaving = 4;
+    bool watch_updates = 5;
+}
+
+message PresenceState {
+    bytes session_id = 1;
+    uint32 pending_count = 2;
+    bytes requests_stamp = 3;
+    bytes friends_stamp = 4;
+    bool snapshot_unavailable = 5;
+}
+
 message FriendRequest {
     Operation operation = 1;
     uint64 account_id = 2;
@@ -52,6 +79,7 @@ message FriendRequest {
     bytes mutation_id = 5;
     int64 issued_at_ms = 6;
     int64 deadline_ms = 7;
+    repeated PresenceUpdate presence_updates = 8;
 }
 
 message Entry {
@@ -59,9 +87,31 @@ message Entry {
     string name = 2;
     int64 since_ms = 3;
     int64 expires_at_ms = 4;
+    Presence presence = 5;
 }
 
 message FriendReply {
     Status status = 1;
     repeated Entry entries = 2;
+    repeated PresenceState presence_states = 3;
+}
+
+message FriendCommand {
+    reserved 2, 3, 7;
+    Operation operation = 1;
+    Character target = 4;
+    bytes mutation_id = 5;
+    int64 issued_at_ms = 6;
+}
+
+message FriendCommandResult {
+    Status status = 1;
+    repeated Entry entries = 2;
+    bool outcome_unknown = 3;
+}
+
+message FriendNotice {
+    uint32 pending_count = 1;
+    bool requests_changed = 2;
+    bool friends_changed = 3;
 }

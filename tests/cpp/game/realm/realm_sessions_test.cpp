@@ -138,6 +138,31 @@ protected:
     std::optional<RealmSessions> sessions_;
 };
 
+TEST_F(RealmSessionsTest, FriendCommandRequiresSelectionAndDoesNotDependOnScene) {
+    auto& realm = sessions();
+    common::friend_wire::FriendCommand list;
+    list.set_operation(common::friend_wire::LIST_FRIENDS);
+    const auto command = common::encode_friend_command(list, 17);
+    EXPECT_FALSE(realm.handle(first, command));
+    realm.enter(first, account);
+    ASSERT_TRUE(realm.handle(first, command));
+    EXPECT_EQ(error_code(reply(first)), common::edge_error_phase_mismatch);
+    EXPECT_EQ(common::edge_request_id(reply(first)), 17u);
+    outbox_.sent.clear();
+    static_cast<void>(enter_game(first));
+    ASSERT_TRUE(realm.handle(first, command));
+    const auto& bytes = reply(first, 3);
+    EXPECT_EQ(common::friend_command_result_id(bytes), 17u);
+    const auto result = common::decode_friend_command_result(bytes, list.operation());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->status(), common::friend_wire::UNAVAILABLE);
+    EXPECT_FALSE(result->outcome_unknown());
+    EXPECT_FALSE(realm.handle(first, bytes));
+    EXPECT_FALSE(realm.handle(first, common::encode_friend_reply(
+        common::friend_result(common::friend_wire::OK), 17)));
+    EXPECT_EQ(realm.phase(first), RealmSessionPhase::InGame);
+}
+
 TEST_F(RealmSessionsTest, FriendCallsRequireTheCurrentSelectedCharacter) {
     auto& realm = sessions();
     common::friend_wire::FriendRequest inbox;

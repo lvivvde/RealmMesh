@@ -6,6 +6,7 @@
 #include "realmmesh/network/client/http1_client_connection.hpp"
 #include "realmmesh/network/client/preferred_transport_connector.hpp"
 #include "realmmesh/network/client/tls_tcp_client_dialer.hpp"
+#include "realmmesh/network/http/http1_response.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -94,13 +95,9 @@ public:
         TimePoint deadline) override;
 
 private:
-    struct HttpResponse final {
-        int status{0};
-        std::string body;
-    };
     enum class HttpSegment { LoginVerify, Queue };
 
-    [[nodiscard]] std::optional<HttpResponse> call(
+    [[nodiscard]] std::optional<network::Http1Response> call(
         HttpSegment segment,
         std::string_view method,
         std::string_view target,

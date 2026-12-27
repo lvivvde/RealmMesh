@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <barrier>
 #include <chrono>
 #include <limits>
 #include <stdexcept>
@@ -45,6 +46,62 @@ TEST(MetricsRegistryTest, GaugeSetWithLabelsRendersLabelSeries) {
     EXPECT_TRUE(contains_line(text, "# TYPE edge_budget gauge"));
     EXPECT_TRUE(contains_line(text, "edge_budget{kind=\"conn_free\"} 42"));
     EXPECT_TRUE(contains_line(text, "edge_budget{kind=\"fetch_free\"} 3"));
+}
+
+TEST(MetricsRegistryTest, ScalarUpdatesPreserveOtherSeriesAndSkipZeroIncrements) {
+    MetricsRegistry registry;
+    registry.counter_add("events_total", 7, {{"source", "local"}});
+    registry.counter_add("batches_total", 6, {{"source", "local"}});
+    registry.gauge_set("active", 4, {{"source", "local"}});
+    registry.histogram_observe("duration_seconds", 0.25);
+    registry.update_scalars({{"events_total", 1}, {"other_total", 9}},
+                            {{"active", 3}, {"capacity", 11}});
+    registry.update_scalars({{"events_total", 5}}, {{"active", 0}},
+                            {{"batches_total", 2}, {"unused_total", 0}});
+    registry.update_scalars({}, {}, {{"batches_total", 3}, {"unused_total", 0}});
+
+    const auto text = registry.render();
+    EXPECT_TRUE(contains_line(text, "# TYPE events_total counter"));
+    EXPECT_TRUE(contains_line(text, "events_total 5"));
+    EXPECT_TRUE(contains_line(text, "events_total{source=\"local\"} 7"));
+    EXPECT_TRUE(contains_line(text, "batches_total 5"));
+    EXPECT_TRUE(contains_line(text, "batches_total{source=\"local\"} 6"));
+    EXPECT_TRUE(contains_line(text, "# TYPE active gauge"));
+    EXPECT_TRUE(contains_line(text, "active 0"));
+    EXPECT_TRUE(contains_line(text, "active{source=\"local\"} 4"));
+    EXPECT_TRUE(contains_line(text, "other_total 9"));
+    EXPECT_TRUE(contains_line(text, "capacity 11"));
+    EXPECT_TRUE(contains_line(text, "duration_seconds_count 1"));
+    EXPECT_EQ(text.find("unused_total"), std::string::npos);
+}
+
+TEST(MetricsRegistryTest, ConcurrentRenderSeesOneCompleteScalarUpdate) {
+    MetricsRegistry registry;
+    const auto publish = [&](double batch) {
+        registry.update_scalars({{"events_total", 2 * batch}}, {{"active", batch}},
+                                {{"batches_total", 1}});
+    };
+    const auto matches = [](const std::string& text, int batch) {
+        return contains_line(text, "events_total " + std::to_string(2 * batch)) &&
+               contains_line(text, "active " + std::to_string(batch)) &&
+               contains_line(text, "batches_total " + std::to_string(batch));
+    };
+    publish(1);
+    constexpr int batches = 256;
+    std::barrier cycle{2};
+    std::thread writer([&] {
+        for (int batch = 2; batch <= batches; ++batch) {
+            cycle.arrive_and_wait();
+            publish(batch);
+        }
+    });
+    for (int batch = 2; batch <= batches; ++batch) {
+        cycle.arrive_and_wait();
+        const auto text = registry.render();
+        EXPECT_TRUE(matches(text, batch - 1) || matches(text, batch)) << text;
+    }
+    writer.join();
+    EXPECT_TRUE(matches(registry.render(), batches));
 }
 
 TEST(MetricsRegistryTest, HistogramRendersBucketsSumAndCount) {

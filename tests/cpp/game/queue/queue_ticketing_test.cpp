@@ -76,6 +76,35 @@ TEST(QueueTicketingTest, IssuesIdentityBoundQueueNumberV2) {
     EXPECT_EQ(claims->expires_at, at(90));
 }
 
+TEST(QueueTicketingTest, SharedProgressMatchesPerTicketSigning) {
+    QueueCore core(100);
+    const auto now = at(100);
+    core.restore(QueueSnapshot{
+        .released_number = 30,
+        .next_number = 35,
+        .admit_rate = 3,
+        .release_batches = {{1, 10, at(70)}, {11, 30, at(95)}},
+    }, now);
+    TestQueueStateStore store;
+    const QueueTicketing ticketing(core, store, number_codec(), grant_issuer());
+    const auto progress = ticketing.progress(now);
+    EXPECT_EQ(ticketing.released_number(), 30U);
+    EXPECT_EQ(ticketing.admit_rate(now), 2U);
+    EXPECT_EQ(ticketing.admit_rate(at(105)), 0U);
+    EXPECT_EQ(progress.released_number, ticketing.released_number());
+    EXPECT_EQ(progress.admit_rate, ticketing.admit_rate(now));
+
+    const auto claims = identity();
+    const QueueIssueReceipt receipt{QueueIssueStatus::Recovered, 34, at(80)};
+    const auto individual = ticketing.sign(claims, receipt, now);
+    const auto shared = ticketing.sign_with_progress(claims, receipt, progress);
+    EXPECT_EQ(shared.status, individual.status);
+    EXPECT_EQ(shared.number, individual.number);
+    EXPECT_EQ(shared.queue_number_token, individual.queue_number_token);
+    EXPECT_EQ(shared.estimated_wait_seconds, individual.estimated_wait_seconds);
+    EXPECT_EQ(shared.estimated_wait_seconds, 2U);
+}
+
 TEST(QueueTicketingTest, ReturnsQueuedShapeBeforeRelease) {
     QueueCore core(100);
     TestQueueStateStore store;

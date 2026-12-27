@@ -10,7 +10,8 @@ namespace realm::network {
 
 class TcpListener final {
 public:
-    TcpListener(std::string_view address, std::uint16_t port, int backlog = 128);
+    static constexpr int default_backlog = 128;
+    TcpListener(std::string_view address, std::uint16_t port, int backlog = default_backlog);
     ~TcpListener();
 
     TcpListener(const TcpListener&) = delete;

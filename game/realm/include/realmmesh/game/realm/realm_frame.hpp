@@ -19,6 +19,7 @@ struct EdgeEvent;
 
 namespace realm::observability {
 class Logger;
+class MetricsRegistry;
 }
 
 namespace realm::game::realm {
@@ -30,7 +31,8 @@ public:
     RealmFrame(
         std::size_t max_events_per_frame,
         std::uint64_t conn_capacity,
-        RealmSessions& sessions);
+        RealmSessions& sessions,
+        observability::MetricsRegistry* metrics = nullptr);
     ~RealmFrame();
 
     void started(
@@ -55,6 +57,9 @@ private:
     std::unordered_map<edge::EdgeConnectionId, common::SessionTicketClaims>
         authenticated_;
     RealmSessions* sessions_;
+    observability::MetricsRegistry* metrics_;
+    std::uint64_t entries_{0};
+    std::uint64_t heartbeats_{0};
 
     std::uint64_t conn_capacity_{0};
     std::uint64_t conn_active_{0};

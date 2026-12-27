@@ -8,18 +8,20 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#include "realmmesh/friends/v1/friends.pb.h"
+#include "realmmesh/game/common/friend_protocol.hpp"
 
 namespace realm::network::client {
 struct TlsClientOptions;
 }
 
 namespace realm::game::common {
-namespace friend_wire = ::realmmesh::protocol::friends::v1;
 inline constexpr auto friend_alpn = "realmmesh-friend/1";
-inline constexpr std::uint32_t friend_list_max = 256;
-inline constexpr std::size_t friend_frame_max = 32768;
 inline constexpr auto friend_call_timeout = std::chrono::seconds{5};
+inline constexpr int friend_presence_batch = 32;
+inline constexpr std::size_t friend_presence_id_size = 16;
+inline constexpr std::size_t friend_stamp_size = 16;
+inline constexpr auto friend_presence_lease = std::chrono::seconds{10};
+inline constexpr auto friend_presence_refresh = std::chrono::seconds{2};
 
 [[nodiscard]] std::optional<
     std::pair<std::uint64_t, friend_wire::FriendRequest>>

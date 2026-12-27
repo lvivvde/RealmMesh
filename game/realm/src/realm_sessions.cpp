@@ -5,6 +5,8 @@
 #include "realmmesh/game/common/chat_protocol.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
 #include "realmmesh/game/common/friend_client.hpp"
+#include "realmmesh/game/common/friend_protocol.hpp"
+#include "realm_friends.hpp"
 #include "realmmesh/game/common/scene_protocol.hpp"
 #include "realmmesh/game/realm/character_name.hpp"
 #include "realmmesh/game/realm/realm_chat.hpp"
@@ -53,9 +55,11 @@ RealmSessions::RealmSessions(
     const RealmConfig& config,
     observability::Logger* logger,
     RealmScenes* scenes,
-    RealmChat* chat)
+    RealmChat* chat,
+    RealmFriends* friends)
     : scenes_(scenes),
       chat_(chat),
+      friends_(friends),
       rule_(rule),
       outbox_(outbox),
       config_(config),
@@ -95,6 +99,7 @@ void RealmSessions::closed(edge::EdgeConnectionId session) {
         online_.erase(online);
     }
     disconnect_party(found->second);
+    if (friends_) friends_->closed(session);
     if (chat_) chat_->closed(session);
     if (scenes_ != nullptr) scenes_->closed(session);
     sessions_.erase(found);
@@ -115,7 +120,11 @@ RealmSessions::FriendCall RealmSessions::prepare_friend_call(
     edge::EdgeConnectionId id,
     common::friend_wire::FriendRequest request,
     std::chrono::steady_clock::time_point deadline) {
-    if (request.account_id() != 0 || request.has_actor()) return {};
+    if (request.account_id() != 0 || request.has_actor() ||
+        !request.presence_updates().empty() ||
+        request.operation() < common::friend_wire::APPLY ||
+        request.operation() > common::friend_wire::UNBLOCK)
+        return {};
     const auto found = sessions_.find(id);
     if (found == sessions_.end()) return {};
     auto& session = found->second;
@@ -194,7 +203,22 @@ bool RealmSessions::handle(
     }
     const auto message = common::realm_message_id(payload);
     const auto found = sessions_.find(id);
-    if (!message.has_value() || found == sessions_.end()) return false;
+    if (found == sessions_.end()) return false;
+    if (!message) {
+        auto decoded = common::decode_friend_command(payload);
+        if (!decoded) return false;
+        auto& [request_id, command] = *decoded;
+        if (found->second.phase != RealmSessionPhase::InGame) {
+            send_error(id, request_id, common::edge_error_phase_mismatch, "character not selected");
+        } else if (friends_) {
+            friends_->submit(*this, id, request_id, std::move(command));
+        } else {
+            common::friend_wire::FriendCommandResult unavailable;
+            unavailable.set_status(common::friend_wire::UNAVAILABLE);
+            outbox_.send(id, common::encode_friend_command_result(unavailable, request_id));
+        }
+        return true;
+    }
 
     using common::RealmMessageId;
     std::optional<Request> request;
@@ -355,6 +379,7 @@ void RealmSessions::complete(std::size_t max_completions) {
             publish_party_member(member);
     }
     if (chat_) chat_->complete(max_completions);
+    if (friends_) friends_->complete(max_completions);
     for (auto& completion : pool_.drain(max_completions)) {
         const auto pending = pending_.find(completion.id);
         if (pending == pending_.end()) continue;
@@ -730,6 +755,8 @@ void RealmSessions::finish(
                             realm_id,
                             chosen->character_id});
                 if (chat_) chat_->selected(id, chosen->character_id);
+                if (friends_)
+                    friends_->selected(id, session.account_id, chosen->character_id);
                 outbox_.send(id, common::encode(reply, request.request_id));
             },
             [&](const LetterRequest& letter) {

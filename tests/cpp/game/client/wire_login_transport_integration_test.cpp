@@ -93,6 +93,7 @@ public:
     std::atomic<int> unauthorized_remaining{1};
     std::atomic<int> unauthorized_code{2001};
     std::atomic<int> queued_remaining{1};
+    std::optional<network::Http1Response> first_ticket_failure;
     int admit_grace_seconds{300};
 
     [[nodiscard]] int count_of(std::string_view target) const {
@@ -141,6 +142,8 @@ private:
                 R"("expires_in":600})");
         }
         if (request.method == "POST" && request.target == "/v1/queue/tickets") {
+            if (first_ticket_failure)
+                return *std::exchange(first_ticket_failure, std::nullopt);
             const auto issued = ++tickets_issued_;
             return json_response(
                 202,
@@ -620,6 +623,60 @@ TEST(WireLoginTransportIntegrationTest, PlayerDataUnavailableDeclineRestartsLogi
     EXPECT_EQ(edge.handoff_sent.load(), 1);
     EXPECT_EQ(http.count_of("/v1/login/verify"), 2);
     EXPECT_EQ(http.count_of("/v1/queue/tickets"), 2);
+}
+
+TEST(WireLoginTransportIntegrationTest, BusyQueueRetriesWithTheSameIdentity) {
+    HttpStub http;
+    http.first_ticket_failure = json_response(503, R"({"code":2002})");
+    http.first_ticket_failure->headers.emplace_back("Retry-After", "1");
+    const PollDriver driver(&http, nullptr, nullptr);
+    WireEndpoints endpoints;
+    endpoints.login_verify_port = http.port();
+    endpoints.queue_port = http.port();
+    endpoints.verify_peer = false;
+    WireEnterRealmRedeemer redeemer;
+    WireLoginTransport transport(endpoints, redeemer, fast_wire_options());
+    LoginChain chain(transport);
+    const auto start = Clock::now();
+    const auto result = chain.run(LoginRun::tickets(
+        "alice", "secret", start + std::chrono::seconds{5}));
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_GE(Clock::now() - start, std::chrono::seconds{1});
+    const auto observed = http.observed();
+    ASSERT_EQ(observed.size(), 3U);
+    EXPECT_EQ(observed[0].target, "/v1/login/verify");
+    EXPECT_EQ(observed[1].target, "/v1/queue/tickets");
+    EXPECT_EQ(observed[1].authorization, "Bearer identity-1");
+    EXPECT_EQ(observed[2].target, observed[1].target);
+    EXPECT_EQ(observed[2].authorization, observed[1].authorization);
+}
+
+TEST(WireLoginTransportIntegrationTest, OnlyExplicitQueueBackoffWithinBudgetCanRetry) {
+    const auto rejected = [](int status, std::string body, std::string delay) {
+        HttpStub http;
+        http.first_ticket_failure = json_response(status, std::move(body));
+        if (!delay.empty())
+            http.first_ticket_failure->headers.emplace_back("Retry-After", std::move(delay));
+        const PollDriver driver(&http, nullptr, nullptr);
+        WireEndpoints endpoints;
+        endpoints.login_verify_port = http.port();
+        endpoints.queue_port = http.port();
+        endpoints.verify_peer = false;
+        WireEnterRealmRedeemer redeemer;
+        WireLoginTransport transport(endpoints, redeemer, fast_wire_options());
+        LoginChain chain(transport);
+        const auto result = chain.run(LoginRun::tickets(
+            "alice", "secret", Clock::now() + std::chrono::seconds{3}));
+        ASSERT_NE(result.failure(), nullptr);
+        EXPECT_EQ(result.failure()->reason, ChainFailure::TicketRejected);
+        EXPECT_EQ(http.count_of("/v1/login/verify"), 1);
+        EXPECT_EQ(http.count_of("/v1/queue/tickets"), 1);
+    };
+    rejected(503, R"({"code":2002})", "8");
+    rejected(503, R"({"code":2002})", "1s");
+    rejected(503, R"({"code":2002})", "");
+    rejected(503, R"({"code":2001})", "1");
+    rejected(401, R"({"code":2002})", "1");
 }
 
 TEST(WireLoginTransportIntegrationTest, NonExpiryUnauthorizedIsTransient) {

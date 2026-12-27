@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -202,6 +203,10 @@ public:
         gateway_candidates.assign(candidates.begin(), candidates.end());
         PortValue<std::unique_ptr<GatewaySession>> result;
         result.status = pick(gateway_results, gateway_calls++);
+        if (gateway_calls == 1 && first_gateway_delay > milliseconds::zero()) {
+            std::this_thread::sleep_until(
+                std::min(deadline, Clock::now() + first_gateway_delay));
+        }
         if (result.status.ok) {
             result.value =
                 std::make_unique<ScriptedGatewaySession>(gateway_closes);
@@ -269,6 +274,7 @@ public:
     int realm_redeem_calls{0};
     int gateway_closes{0};
     int realm_closes{0};
+    milliseconds first_gateway_delay{0};
 
     std::string last_account;
     std::string last_credential;
@@ -568,6 +574,110 @@ TEST(LoginChainTest, AttachRejectionRetriesGatewayWithinGrace) {
     EXPECT_EQ(transport.attach_calls, 2);
     EXPECT_EQ(transport.handoff_calls, 1);
     EXPECT_EQ(transport.gateway_closes, 2);
+}
+
+TEST(LoginChainTest, GrantExpiryDuringBackoffRestartsAfterTheSuggestedDelay) {
+    using namespace std::chrono_literals;
+    ScriptedTransport transport;
+    transport.verify_results = {verified("identity-1"), verified("identity-2")};
+    transport.me_results = {admitted_with("grant-1", 1s), admitted_with("grant-2")};
+    transport.attach_results = {
+        PortStatus::error(ChainFailure::AttachRejected, "网关限流", false,
+                          PortFailureCategory::Protocol, PortRecovery::Retry, 1s),
+        PortStatus::success()};
+
+    LoginChain chain(transport, fast_config());
+    const auto started = Clock::now();
+    const auto result = run_full(chain, "alice", "secret", few_seconds_from_now());
+
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_GE(Clock::now() - started, 1s);
+    EXPECT_EQ(transport.verify_calls, 2);
+    EXPECT_EQ(transport.ticket_calls, 2);
+    EXPECT_EQ(transport.gateway_calls, 2);
+    EXPECT_EQ(transport.attach_calls, 2);
+    EXPECT_EQ(transport.last_identity_token, "identity-2");
+    EXPECT_EQ(transport.last_admission_grant, "grant-2");
+}
+
+TEST(LoginChainTest, GrantExpiryDuringDialClosesTheSessionWithoutAttaching) {
+    using namespace std::chrono_literals;
+    ScriptedTransport transport;
+    transport.me_results = {admitted_with("grant-1", 1s), admitted_with("grant-2")};
+    transport.first_gateway_delay = 1s;
+
+    LoginChain chain(transport, fast_config());
+    const auto result = run_full(chain, "alice", "secret", few_seconds_from_now());
+
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_EQ(transport.verify_calls, 2);
+    EXPECT_EQ(transport.gateway_calls, 2);
+    EXPECT_EQ(transport.gateway_closes, 2);
+    EXPECT_EQ(transport.attach_calls, 1);
+    EXPECT_EQ(transport.last_admission_grant, "grant-2");
+}
+
+TEST(LoginChainTest, ExpiredGrantDoesNotWaitForAnUnnecessaryDialRetry) {
+    using namespace std::chrono_literals;
+    ScriptedTransport transport;
+    transport.me_results = {admitted_with("grant-1", 1s), admitted_with("grant-2")};
+    transport.first_gateway_delay = 1s;
+    transport.gateway_results = {
+        failure_of(ChainFailure::GatewayConnectFailed), PortStatus::success()};
+    auto config = fast_config();
+    config.gateway_retry_delay = 10s;
+
+    LoginChain chain(transport, config);
+    const auto result = run_full(chain, "alice", "secret", few_seconds_from_now());
+
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_EQ(transport.verify_calls, 2);
+    EXPECT_EQ(transport.gateway_calls, 2);
+    EXPECT_EQ(transport.attach_calls, 1);
+    EXPECT_EQ(transport.last_admission_grant, "grant-2");
+}
+
+TEST(LoginChainTest, LoginDeadlineDuringDialPreventsAttachAndRestart) {
+    using namespace std::chrono_literals;
+    ScriptedTransport transport;
+    transport.me_results = {admitted_with("grant")};
+    transport.first_gateway_delay = 1s;
+
+    LoginChain chain(transport, fast_config());
+    const auto result = run_full(chain, "alice", "secret", Clock::now() + 50ms);
+
+    ASSERT_FALSE(result.succeeded());
+    EXPECT_EQ(failure_of(result).stage, LoginStage::Idle);
+    EXPECT_EQ(transport.verify_calls, 1);
+    EXPECT_EQ(transport.gateway_calls, 1);
+    EXPECT_EQ(transport.gateway_closes, 1);
+    EXPECT_EQ(transport.attach_calls, 0);
+    EXPECT_EQ(transport.handoff_calls, 0);
+}
+
+TEST(LoginChainTest, LoginDeadlineDuringGatewayBackoffPreventsRetryAndRestart) {
+    using namespace std::chrono_literals;
+    for (const auto recovery : {PortRecovery::Retry, PortRecovery::Restart}) {
+        SCOPED_TRACE(static_cast<int>(recovery));
+        ScriptedTransport transport;
+        transport.me_results = {admitted_with("grant")};
+        transport.attach_results = {
+            PortStatus::error(ChainFailure::AttachRejected, "稍后重试", false,
+                              PortFailureCategory::Protocol, recovery, 1s),
+            PortStatus::success()};
+
+        LoginChain chain(transport, fast_config());
+        const auto deadline = Clock::now() + 50ms;
+        const auto result = run_full(chain, "alice", "secret", deadline);
+
+        ASSERT_FALSE(result.succeeded());
+        EXPECT_EQ(failure_of(result).stage, LoginStage::Idle);
+        EXPECT_GE(Clock::now(), deadline);
+        EXPECT_EQ(transport.verify_calls, 1);
+        EXPECT_EQ(transport.gateway_calls, 1);
+        EXPECT_EQ(transport.attach_calls, 1);
+        EXPECT_EQ(transport.handoff_calls, 0);
+    }
 }
 
 TEST(LoginChainTest, ExhaustedAdmitGraceRetakesTicket) {

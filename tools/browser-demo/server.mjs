@@ -25,6 +25,7 @@ const files = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/world.js", ["world.js", "text/javascript"]],
   ["/client.js", ["client.js", "text/javascript"]],
+  ["/friends.mjs", ["friends.mjs", "text/javascript"]],
   ["/client.css", ["client.css", "text/css"]],
   ...["frontier", "camp", "ruins", "figures"].map(name => [
     "/" + name + ".webp", [name + ".webp", "image/webp"],
@@ -169,6 +170,7 @@ sockets.on("connection", (ws) => {
     },
   });
   let pending;
+  let friendOwner;
   let deferredInvite;
   let partyHintOutstanding = false;
   let rankSubscribed = false;
@@ -236,6 +238,14 @@ sockets.on("connection", (ws) => {
     try {
       const request = JSON.parse(data.toString());
       if (typeof request?.op !== "string") return ws.close(1007);
+      if (request.op === "friend") {
+        pending = request;
+        child.stdin.write(JSON.stringify(request) + "\n");
+        return;
+      }
+      if (request.op === "select") {
+        request.friendHints = ws.protocol === sceneProtocol && request.friendHints === true;
+      }
       accessorySubscribed = ws.protocol === sceneProtocol && request.partyAccessoryHints === true && views.has(ws);
       accessoryHintOutstanding = false;
       if (!accessorySubscribed) {
@@ -263,9 +273,15 @@ sockets.on("connection", (ws) => {
     }
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
-    if (!pending || ws.readyState !== 1) return;
+    if (ws.readyState !== 1) return;
     try {
       const message = JSON.parse(line);
+      if (Object.hasOwn(message, "friendNotice")) {
+        if (friendOwner && friendOwner === views.get(ws)?.self &&
+            friendOwner === message.friendNotice.ownerId) ws.send(line);
+        return;
+      }
+      if (!pending) return;
       if (Object.hasOwn(message, "position")) {
         ws.send(line);
         return;
@@ -278,6 +294,7 @@ sockets.on("connection", (ws) => {
       flushAccessory();
       if (request.op === "select" && matchesCharacterId(request.id, message.self) && message.party &&
           views.get(ws)?.self === message.self) {
+        friendOwner = request.friendHints ? message.self : undefined;
         views.get(ws).wakeForInvite = ws.protocol === sceneProtocol && request.partyHints === true
           ? wakeForInvite : undefined;
       }

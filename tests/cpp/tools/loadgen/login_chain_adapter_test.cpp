@@ -1,3 +1,4 @@
+#include "realmmesh/loadgen/detail/realm_session_hold.hpp"
 #include "realmmesh/loadgen/login_chain_adapter.hpp"
 #include "realmmesh/loadgen/login_chain_metrics.hpp"
 #include "realmmesh/loadgen/loadgen.hpp"
@@ -5,21 +6,33 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <exception>
+#include <functional>
+#include <future>
 #include <memory>
+#include <stdexcept>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace realm::loadgen {
 namespace {
 
 using std::chrono::milliseconds;
+using namespace std::chrono_literals;
 
 class TestGatewaySession final : public client::GatewaySession {};
 class TestRealmSession final : public client::RealmSession {
 public:
-    [[nodiscard]] bool heartbeat(client::TimePoint) override {
-        return !closed_;
+    std::function<bool(client::TimePoint)> on_heartbeat;
+    unsigned* closes{};
+    [[nodiscard]] bool heartbeat(client::TimePoint deadline) override {
+        return !closed_ && (!on_heartbeat || on_heartbeat(deadline));
     }
-    void close() noexcept override { closed_ = true; }
+    void close() noexcept override {
+        closed_ = true;
+        if (closes) ++*closes;
+    }
     [[nodiscard]] client::RealmReply<client::RealmRoster> list_characters(
         client::TimePoint) override {
         return {};
@@ -56,6 +69,236 @@ public:
 private:
     bool closed_{false};
 };
+
+void check_blocked_heartbeat(bool regular_in_flight) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 10ms;
+    config.heartbeat_interval = regular_in_flight ? 1ms : 10s;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    const auto login_deadline = started + 10s;
+    detail::RealmSessionHold hold(config, report, started, 2);
+    std::promise<void> finish_logins;
+    const auto may_finish = finish_logins.get_future().share();
+    if (!regular_in_flight) finish_logins.set_value();
+    std::promise<void> peer_probed;
+    auto peer_result = peer_probed.get_future();
+    bool peer_reached_before_deadline = false;
+    std::vector<client::TimePoint> slow_checks, peer_checks;
+    unsigned slow_closes{}, peer_closes{};
+
+    auto slow = std::make_unique<TestRealmSession>();
+    slow->closes = &slow_closes;
+    slow->on_heartbeat = [&](client::TimePoint deadline) {
+        slow_checks.push_back(deadline);
+        if (slow_checks.size() != 2) return true;
+        if (regular_in_flight) finish_logins.set_value();
+        peer_reached_before_deadline = peer_result.wait_until(deadline) == std::future_status::ready;
+        return regular_in_flight && peer_reached_before_deadline;
+    };
+    hold.enter(std::move(slow), login_deadline);
+    auto peer = std::make_unique<TestRealmSession>();
+    peer->closes = &peer_closes;
+    peer->on_heartbeat = [&](client::TimePoint deadline) {
+        peer_checks.push_back(deadline);
+        if (peer_checks.size() == 2) peer_probed.set_value();
+        return true;
+    };
+    hold.enter(std::move(peer), login_deadline);
+
+    const auto finish = [&, may_finish] {
+        const auto state = may_finish.wait_until(login_deadline);
+        hold.worker_finished();
+        return state;
+    };
+    auto first = std::async(std::launch::async, finish);
+    auto second = std::async(std::launch::async, finish);
+    hold.maintain();
+    EXPECT_EQ(first.get(), std::future_status::ready);
+    EXPECT_EQ(second.get(), std::future_status::ready);
+
+    EXPECT_TRUE(peer_reached_before_deadline);
+    EXPECT_EQ(slow_closes, 1U);
+    EXPECT_EQ(peer_closes, 1U);
+    EXPECT_EQ(report.realm_entered, 2U);
+    EXPECT_EQ(report.peak_realm_sessions, 2U);
+    EXPECT_EQ(report.heartbeat.attempts, regular_in_flight ? 5U : 4U);
+    EXPECT_EQ(report.heartbeat.failures, regular_in_flight ? 0U : 1U);
+    EXPECT_EQ(report.unexpected_disconnects, report.heartbeat.failures);
+    ASSERT_EQ(peer_checks.size(), 2U);
+    ASSERT_EQ(slow_checks.size(), regular_in_flight ? 3U : 2U);
+    EXPECT_EQ(slow_checks.back(), peer_checks.back());
+    EXPECT_GE(peer_checks.back(), started + config.realm_hold + 3s);
+    EXPECT_LE(peer_checks.back(), client::Clock::now() + 3s);
+    if (regular_in_flight) {
+        EXPECT_LT(slow_checks[1], slow_checks[2]);
+    } else {
+        EXPECT_EQ(report.heartbeat.by_kind.at(FailureKind::ConnectionError), 1U);
+    }
+}
+
+TEST(RealmSessionHoldTest, SlowFinalProbeCannotConsumeTheHealthyPeersDeadline) {
+    check_blocked_heartbeat(false);
+}
+
+TEST(RealmSessionHoldTest, RegularProbeCrossingTheWindowStillGetsOneFinalProbe) {
+    check_blocked_heartbeat(true);
+}
+
+TEST(RealmSessionHoldTest, ZeroHoldUsesOnlyTheLoginDeadline) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    const auto deadline = started + 10s;
+    detail::RealmSessionHold hold(config, report, started, 1);
+    auto session = std::make_unique<TestRealmSession>();
+    unsigned closes{};
+    session->closes = &closes;
+    session->on_heartbeat = [&](client::TimePoint received) { return received == deadline; };
+    hold.enter(std::move(session), deadline);
+    hold.worker_finished();
+    hold.maintain();
+    EXPECT_EQ(report.heartbeat.attempts, 1U);
+    EXPECT_EQ(report.heartbeat.failures, 0U);
+    EXPECT_EQ(closes, 1U);
+}
+
+TEST(RealmSessionHoldTest, LateSuccessCountsAsTimeoutAndClosesWithoutAnotherProbe) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 1ms;
+    LoadgenReport report;
+    detail::RealmSessionHold hold(config, report, client::Clock::now(), 1);
+    auto session = std::make_unique<TestRealmSession>();
+    unsigned calls{}, closes{};
+    session->closes = &closes;
+    session->on_heartbeat = [&](client::TimePoint deadline) {
+        if (++calls == 1) std::this_thread::sleep_until(deadline + 1ms);
+        return true;
+    };
+    hold.enter(std::move(session), client::Clock::now() + 50ms);
+    hold.worker_finished();
+    hold.maintain();
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(closes, 1U);
+    EXPECT_EQ(report.realm_entered, 1U);
+    EXPECT_EQ(report.unexpected_disconnects, 1U);
+    EXPECT_EQ(report.heartbeat.attempts, 1U);
+    ASSERT_EQ(report.heartbeat.failures, 1U);
+    EXPECT_EQ(report.heartbeat.by_kind.at(FailureKind::RealmTimeout), 1U);
+}
+
+TEST(RealmSessionHoldTest, FailedInitialProbeLeavesNoSessionForFinalChecks) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 1s;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    detail::RealmSessionHold hold(config, report, started, 2);
+    auto session = std::make_unique<TestRealmSession>();
+    unsigned closes{};
+    session->closes = &closes;
+    session->on_heartbeat = [](client::TimePoint) { return false; };
+    hold.enter(std::move(session), started + 10s);
+    auto first = std::async(std::launch::async, [&] { hold.worker_finished(); });
+    hold.worker_finished();
+    hold.maintain();
+    first.get();
+    EXPECT_EQ(report.heartbeat.attempts, 1U);
+    EXPECT_EQ(report.unexpected_disconnects, 1U);
+    EXPECT_EQ(closes, 1U);
+}
+
+TEST(RealmSessionHoldTest, FailedWorkerLaunchReleasesWaitingWorkersAndClosesSessions) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 10s;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    detail::RealmSessionHold hold(config, report, started, 3);
+    auto session = std::make_unique<TestRealmSession>();
+    unsigned closes{};
+    session->closes = &closes;
+    hold.enter(std::move(session), started + 10s);
+    auto finished = std::async(std::launch::async, [&] { hold.worker_finished(); });
+    auto ramping = std::async(std::launch::async, [&] { return hold.wait_for_start(started + 10s); });
+    hold.cancel(std::make_exception_ptr(std::runtime_error("worker launch failed")));
+    hold.cancel(std::make_exception_ptr(std::logic_error("later error")));
+    hold.maintain();
+    finished.get();
+    EXPECT_FALSE(ramping.get());
+    EXPECT_THROW(hold.rethrow_if_failed(), std::runtime_error);
+    EXPECT_EQ(closes, 1U);
+    EXPECT_EQ(report.heartbeat.attempts, 1U);
+}
+
+TEST(RealmSessionHoldTest, FinalProbeExceptionClosesItsOwnSession) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 1ms;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    detail::RealmSessionHold hold(config, report, started, 1);
+    auto session = std::make_unique<TestRealmSession>();
+    unsigned calls{}, closes{};
+    session->closes = &closes;
+    session->on_heartbeat = [&](client::TimePoint) {
+        if (++calls == 2) throw std::runtime_error("probe failed");
+        return true;
+    };
+    hold.enter(std::move(session), started + 10s);
+    hold.worker_finished();
+    EXPECT_THROW(hold.maintain(), std::runtime_error);
+    EXPECT_EQ(calls, 2U);
+    EXPECT_EQ(closes, 1U);
+}
+
+TEST(RealmSessionHoldTest, FinalWorkerFailureCancelsPendingProbesAndClosesBothSessions) {
+    LoadgenConfig config;
+    config.target = LoadgenLoginTarget::Full;
+    config.realm_hold = 1ms;
+    config.heartbeat_interval = 10s;
+    LoadgenReport report;
+    const auto started = client::Clock::now();
+    detail::RealmSessionHold hold(config, report, started, 2);
+    unsigned calls{}, closes{}, pending_calls{}, pending_closes{};
+    auto failing = std::make_unique<TestRealmSession>();
+    failing->closes = &closes;
+    failing->on_heartbeat = [&](client::TimePoint) {
+        if (++calls == 2) throw std::runtime_error("worker probe failed");
+        return true;
+    };
+    hold.enter(std::move(failing), started + 10s);
+    auto pending = std::make_unique<TestRealmSession>();
+    pending->closes = &pending_closes;
+    pending->on_heartbeat = [&](client::TimePoint) {
+        ++pending_calls;
+        return true;
+    };
+    hold.enter(std::move(pending), started + 10s);
+
+    const auto finish = [&] {
+        try {
+            hold.worker_finished();
+        } catch (...) {
+            hold.cancel(std::current_exception());
+        }
+    };
+    auto first = std::async(std::launch::async, finish);
+    auto second = std::async(std::launch::async, finish);
+    first.get();
+    second.get();
+    hold.maintain();
+    hold.cancel(std::make_exception_ptr(std::logic_error("later error")));
+    EXPECT_THROW(hold.rethrow_if_failed(), std::runtime_error);
+    EXPECT_EQ(calls, 2U);
+    EXPECT_EQ(closes, 1U);
+    EXPECT_EQ(pending_calls, 1U);
+    EXPECT_EQ(pending_closes, 1U);
+    EXPECT_EQ(report.heartbeat.attempts, 2U);
+}
 
 template <typename T>
 [[nodiscard]] client::PortValue<T> value_with(client::PortStatus status,

@@ -41,6 +41,7 @@ namespace realm::game::realm {
 class TrainingRule;
 class RealmScenes;
 class RealmChat;
+class RealmFriends;
 
 class RealmOutbox {
 public:
@@ -81,7 +82,8 @@ public:
         const RealmConfig& config,
         observability::Logger* logger = nullptr,
         RealmScenes* scenes = nullptr,
-        RealmChat* chat = nullptr);
+        RealmChat* chat = nullptr,
+        RealmFriends* friends = nullptr);
     RealmSessions(
         common::RealmCharacterStore& store,
         TrainingRule& rule,
@@ -226,6 +228,7 @@ private:
 
     RealmScenes* scenes_{nullptr};
     RealmChat* chat_{nullptr};
+    RealmFriends* friends_{nullptr};
     common::RealmCharacterStore* local_store_{nullptr};
     TrainingRule& rule_;
     RealmOutbox& outbox_;

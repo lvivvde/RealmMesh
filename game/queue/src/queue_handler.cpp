@@ -94,6 +94,40 @@ QueueHandler::QueueHandler(
 
 network::Http1Response QueueHandler::handle(
     const network::Http1Request& request) const {
+    auto result = prepare(request);
+    if (auto* response = std::get_if<network::Http1Response>(&result)) {
+        return std::move(*response);
+    }
+    const auto& identity = std::get<common::IdentityClaims>(result);
+    const auto now = clock_();
+    if (now >= identity.expires_at) return invalid_identity();
+    return issue_response(ticketing_->issue(identity, now));
+}
+
+network::Http1Response QueueHandler::issue_response(
+    const IssuedQueueTicket& issued) {
+    if (issued.status == QueueIssueStatus::Unavailable) {
+        auto response = error_response(
+            503,
+            error_issuance_unavailable,
+            "queue issuance temporarily unavailable");
+        response.headers.emplace_back("Retry-After", "1");
+        return response;
+    }
+    return json_response(
+        202,
+        {{"queue_number_token", JsonValue(issued.queue_number_token)},
+         {"number", static_cast<std::int64_t>(issued.number)},
+         {"estimated_wait_seconds",
+          static_cast<std::int64_t>(issued.estimated_wait_seconds)}});
+}
+
+network::Http1Response QueueHandler::invalid_identity() {
+    return error_response(401, error_invalid_credentials, "invalid credentials");
+}
+
+QueueHandler::Prepared QueueHandler::prepare(
+    const network::Http1Request& request) const {
     const std::string_view path = request_path(request.target);
 
     if (path == "/v1/queue/tickets") {
@@ -107,27 +141,12 @@ network::Http1Response QueueHandler::handle(
             return error_response(
                 401, error_invalid_credentials, "missing bearer credential");
         }
-        const auto identity = identity_codec_->validate(
+        auto identity = identity_codec_->validate(
             *credential, identity_issuer_, now);
-        if (!identity.has_value()) {
-            return error_response(
-                401, error_invalid_credentials, "invalid credentials");
+        if (!identity || now >= identity->expires_at) {
+            return invalid_identity();
         }
-        const auto issued = ticketing_->issue(*identity, now);
-        if (issued.status == QueueIssueStatus::Unavailable) {
-            auto response = error_response(
-                503,
-                error_issuance_unavailable,
-                "queue issuance temporarily unavailable");
-            response.headers.emplace_back("Retry-After", "1");
-            return response;
-        }
-        return json_response(
-            202,
-            {{"queue_number_token", JsonValue(issued.queue_number_token)},
-             {"number", static_cast<std::int64_t>(issued.number)},
-             {"estimated_wait_seconds", static_cast<std::int64_t>(
-                  issued.estimated_wait_seconds)}});
+        return std::move(*identity);
     }
 
     if (path == "/v1/queue/progress") {
@@ -139,11 +158,11 @@ network::Http1Response QueueHandler::handle(
             metrics_->counter_add("progress_requests_total");
         }
         const auto now = clock_();
+        const auto progress = ticketing_->progress(now);
         network::Http1Response response = json_response(
             200,
-            {{"released_number",
-              static_cast<std::int64_t>(ticketing_->released_number())},
-             {"admit_rate", static_cast<std::int64_t>(ticketing_->admit_rate(now))},
+            {{"released_number", static_cast<std::int64_t>(progress.released_number)},
+             {"admit_rate", static_cast<std::int64_t>(progress.admit_rate)},
              {"server_time",
               std::chrono::duration_cast<std::chrono::seconds>(
                   now.time_since_epoch())

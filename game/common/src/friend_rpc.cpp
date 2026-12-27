@@ -75,22 +75,6 @@ bool usable(const network::TransportEndpoint& endpoint) {
            ::inet_pton(AF_INET, endpoint.address.c_str(), &address) == 1;
 }
 
-bool resolves_mutation(friend_wire::Status status) {
-    switch (status) {
-    case friend_wire::OK:
-    case friend_wire::REQUEST_PENDING:
-    case friend_wire::FRIEND_ADDED:
-    case friend_wire::ALREADY_FRIENDS:
-    case friend_wire::CHARACTER_NOT_FOUND:
-    case friend_wire::REQUEST_NOT_FOUND:
-    case friend_wire::LIST_FULL:
-    case friend_wire::BLOCKED:
-        return true;
-    default:
-        return false;
-    }
-}
-
 bool has_service_identity(const network::client::TlsClientOptions& tls) {
     const auto& name = tls.server_identity;
     return tls.verify_peer && !name.empty() && !name.starts_with('.') &&
@@ -170,7 +154,7 @@ void record_attempt(FriendCallResult& result, Exchange attempt, bool mutation) {
     if (!mutation || !attempt.dispatched) return;
     if (result.reply.status() == friend_wire::UNAVAILABLE)
         result.outcome_unknown = true;
-    else if (resolves_mutation(result.reply.status()))
+    else if (friend_mutation_confirmed(result.reply.status()))
         result.outcome_unknown = false;
 }
 

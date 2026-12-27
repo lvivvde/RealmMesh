@@ -1,4 +1,5 @@
 #include "friend_store.hpp"
+#include "friend_documents.hpp"
 #include "realmmesh/game/common/character_name_limits.hpp"
 #include "realmmesh/game/common/player_data_config.hpp"
 #include "realmmesh/game/common/player_data_mongo_uri.hpp"
@@ -17,6 +18,7 @@
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/transaction.hpp>
 #include <optional>
+#include <sodium.h>
 #include <stdexcept>
 #include <thread>
 
@@ -29,12 +31,6 @@ using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 using common::friend_result;
 using Session = mongocxx::client_session;
-using Key = std::pair<std::uint32_t, std::uint64_t>;
-struct EntryTime {
-    std::int64_t since;
-    std::int64_t lifetime_ms{};
-};
-using Entries = std::map<Key, EntryTime>;
 constexpr auto default_lifetime = duration_cast<milliseconds>(days{7}).count();
 constexpr auto replay_window = duration_cast<milliseconds>(days{1}).count();
 
@@ -54,6 +50,10 @@ bool listing(Operation op) {
 Status validate(
     const FriendRequest& request, std::int64_t now, const FriendConfig& settings) {
     if (request.deadline_ms() <= now) return UNAVAILABLE;
+    if (request.operation() == SYNC_PRESENCE)
+        return valid_presence(request) ? OK : INVALID;
+    if (!request.presence_updates().empty() || request.operation() == WATCH_UPDATES)
+        return INVALID;
     if (!Operation_IsValid(request.operation()) ||
         request.operation() == OPERATION_UNSPECIFIED || !request.account_id() ||
         !request.actor().realm_id() || !request.actor().character_id())
@@ -80,18 +80,23 @@ auto binary(const std::string& value) {
         reinterpret_cast<const std::uint8_t*>(value.data())};
 }
 
-auto owner_key(Key owner) {
+}
+
+bsoncxx::document::value owner_key(Key owner) {
     return make_document(
         kvp("realm", std::int64_t{owner.first}),
         kvp("id", std::bit_cast<std::int64_t>(owner.second)));
 }
 
-struct Lists {
-    Entries friends;
-    Entries requests;
-    Entries blocklist;
-    bool blocklist_format{};
-};
+Key read_key(bsoncxx::document::view view) {
+    const auto realm = view["realm"].get_int64().value;
+    const auto id = std::bit_cast<std::uint64_t>(view["id"].get_int64().value);
+    if (realm < 1 || realm > std::numeric_limits<std::uint32_t>::max() || !id)
+        throw std::runtime_error("invalid stored friend character");
+    return {static_cast<std::uint32_t>(realm), id};
+}
+
+namespace {
 
 Entries read_entries(
     bsoncxx::array::view array_view, std::optional<std::int64_t> request_now) {
@@ -108,21 +113,14 @@ Entries read_entries(
                 throw std::runtime_error("invalid stored friend request lifetime");
             if (since + time.lifetime_ms <= *request_now) continue;
         }
-        const auto realm = view["realm"].get_int64().value;
-        const auto id = std::bit_cast<std::uint64_t>(view["id"].get_int64().value);
-        if (realm < 1 || realm > std::numeric_limits<std::uint32_t>::max() || !id)
-            throw std::runtime_error("invalid stored friend character");
-        entries.emplace(Key{static_cast<std::uint32_t>(realm), id}, time);
+        entries.emplace(read_key(view), time);
     }
     return entries;
 }
 
-Lists load(
-    mongocxx::database& db, Session& session, Key owner, std::int64_t now) {
-    auto row = db["friend_lists"].find_one(
-        session, make_document(kvp("_id", owner_key(owner))));
-    if (!row) return {};
-    auto view = row->view();
+}
+
+Lists read_lists(bsoncxx::document::view view, std::int64_t now) {
     Lists lists;
     lists.requests = read_entries(view["requests"].get_array().value, now);
     const auto friends = view["friends"];
@@ -135,6 +133,14 @@ Lists load(
         lists.blocklist_format = true;
     }
     return lists;
+}
+
+namespace {
+Lists load(
+    mongocxx::database& db, Session& session, Key owner, std::int64_t now) {
+    auto row = db["friend_lists"].find_one(
+        session, make_document(kvp("_id", owner_key(owner))));
+    return row ? read_lists(row->view(), now) : Lists{};
 }
 
 auto pack_entries(const Entries& entries) {
@@ -194,12 +200,17 @@ FriendReply describe(
     mongocxx::database& db,
     Session& session,
     const Entries& entries,
-    bool pending) {
+    Operation operation,
+    std::int64_t now) {
     FriendReply reply = friend_result(OK);
     if (entries.empty()) return reply;
     array ids;
-    for (const auto& [character, time] : entries)
+    std::set<Key> contacts;
+    for (const auto& [character, time] : entries) {
         ids.append(std::bit_cast<std::int64_t>(character.second));
+        if (operation == LIST_FRIENDS) contacts.insert(character);
+    }
+    const auto online = online_contacts(db, session, contacts, now);
     bsoncxx::validator validator;
     validator.check_utf8(true);
     mongocxx::options::find options;
@@ -221,7 +232,10 @@ FriendReply describe(
             return friend_result(UNAVAILABLE);
         entry->set_name(std::string(name));
         entry->set_since_ms(time.since);
-        if (pending) entry->set_expires_at_ms(time.since + time.lifetime_ms);
+        if (operation == LIST_REQUESTS)
+            entry->set_expires_at_ms(time.since + time.lifetime_ms);
+        if (operation == LIST_FRIENDS)
+            entry->set_presence(online.contains(character) ? ONLINE : OFFLINE);
     }
     if (static_cast<std::size_t>(reply.entries_size()) != entries.size())
         return friend_result(UNAVAILABLE);
@@ -291,6 +305,8 @@ FriendReply transact(
     Session& session,
     const FriendRequest& request,
     const FriendConfig& settings) {
+    if (request.operation() == SYNC_PRESENCE)
+        return sync_presence(db, session, request);
     const auto actor = key(request.actor());
     const auto target = key(request.target());
     if (!character_exists(db, session, actor, request.account_id()))
@@ -301,10 +317,10 @@ FriendReply transact(
     auto own = load(db, session, actor, now);
     if (listing(request.operation())) {
         if (request.operation() == LIST_BLOCKLIST)
-            return describe(db, session, own.blocklist, false);
+            return describe(db, session, own.blocklist, LIST_BLOCKLIST, now);
         const bool pending = request.operation() == LIST_REQUESTS;
         return describe(
-            db, session, pending ? own.requests : own.friends, pending);
+            db, session, pending ? own.requests : own.friends, request.operation(), now);
     }
     auto mutations = db["friend_mutations"];
     const auto filter =
@@ -354,6 +370,8 @@ FriendStore::FriendStore(const common::PlayerDataConfig& config)
               common::player_data_mongo_uri(config.uri, config.options)}),
       database_(config.database),
       write_timeout_(config.options.socket_timeout) {
+    if (sodium_init() < 0)
+        throw std::runtime_error("failed to initialize libsodium");
     auto client = pool_.acquire();
     auto db = (*client)[database_];
     if (!db.run_command(make_document(kvp("hello", 1))).view()["setName"])
@@ -362,6 +380,10 @@ FriendStore::FriendStore(const common::PlayerDataConfig& config)
     ttl.expire_after(seconds{0});
     db["friend_mutations"].create_index(
         make_document(kvp("expires_at", 1)), ttl);
+    auto presence = db["friend_presence"];
+    presence.create_index(make_document(kvp("expires_at", 1)), ttl);
+    presence.create_index(make_document(
+        kvp("_id.owner", 1), kvp("closed", 1), kvp("expires_at", 1)));
 }
 
 FriendReply FriendStore::handle(

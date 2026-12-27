@@ -113,10 +113,12 @@ LoginChain::LoginChain(LoginChainTransport& transport, LoginChainConfig config)
 
 void LoginChain::wait_for(std::chrono::milliseconds duration,
                           TimePoint deadline) {
-    const auto left = time_left(deadline);
-    if (left.count() > 0) {
-        std::this_thread::sleep_for(std::min(duration, left));
-    }
+    if (duration <= std::chrono::milliseconds::zero()) return;
+    const auto now = Clock::now();
+    if (now >= deadline) return;
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - now);
+    std::this_thread::sleep_until(duration > left ? deadline : now + duration);
 }
 
 bool LoginChain::within_admission_grant_window(TimePoint now) const {
@@ -129,8 +131,15 @@ LoginResult LoginChain::fail(LoginStage stage) const {
 }
 
 LoginChain::Action LoginChain::take_ticket(TimePoint deadline) {
-    const auto result =
-        transport_.take_ticket(credentials_.identity_token, deadline);
+    auto result = transport_.take_ticket(credentials_.identity_token, deadline);
+    while (!result.status.ok &&
+           result.status.recovery == PortRecovery::Retry &&
+           result.status.retry_after > std::chrono::seconds::zero() &&
+           result.status.retry_after < time_left(deadline)) {
+        wait_for(result.status.retry_after, deadline);
+        if (Clock::now() >= deadline) break;
+        result = transport_.take_ticket(credentials_.identity_token, deadline);
+    }
     if (!result.status.ok) {
         failure_ = result.status.failure;
         failure_detail_ = result.status.detail;
@@ -218,20 +227,33 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
     TimePoint deadline,
     std::unique_ptr<GatewaySession>& session_out) {
     session_out.reset();
-    for (;;) {
-        if (Clock::now() >= deadline) {
+    const auto check_window = [this, deadline] {
+        const auto now = Clock::now();
+        if (now >= deadline) {
             failure_ = ChainFailure::GatewayConnectFailed;
             failure_detail_ = "网关段超出总窗口";
             return Action::Failed;
         }
+        if (!within_admission_grant_window(now)) {
+            failure_ = ChainFailure::TicketRejected;
+            failure_detail_ = "Admission Grant 窗口耗尽，重新验证身份";
+            return Action::RestartLogin;
+        }
+        return Action::Advanced;
+    };
+    for (;;) {
+        if (const auto action = check_window(); action != Action::Advanced)
+            return action;
         set_stage(LoginStage::GatewayConnecting);
 
         bool restart_login = false;
-        std::chrono::seconds restart_after{0};
-        std::chrono::milliseconds retry_delay = config_.gateway_retry_delay;
+        std::chrono::seconds suggested_delay{0};
+        auto retry_delay = config_.gateway_retry_delay;
         auto connected =
             transport_.connect_gateway(config_.gateway_endpoints, deadline);
         if (connected.status.ok && connected.value != nullptr) {
+            if (const auto action = check_window(); action != Action::Advanced)
+                return action;
             auto session = std::move(connected.value);
             const auto& admission_grant = credentials_.admission_grant;
             const auto attached = transport_.attach(
@@ -256,40 +278,23 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
                     failure_detail_ = handoff.status.detail;
                     return Action::Failed;
                 }
-                if (handoff.status.recovery == PortRecovery::Restart) {
-                    restart_login = true;
-                    restart_after = handoff.status.retry_after;
-                } else {
+                suggested_delay = handoff.status.retry_after;
+                restart_login = handoff.status.recovery == PortRecovery::Restart;
+                if (!restart_login) {
                     failure_ = handoff.status.failure;
                     failure_detail_ = handoff.status.detail;
-                    if (handoff.status.retry_after >
-                        std::chrono::seconds::zero()) {
-                        retry_delay = std::chrono::duration_cast<
-                            std::chrono::milliseconds>(
-                            std::min(handoff.status.retry_after,
-                                     std::chrono::seconds{5}));
-                    }
                 }
-            } else if (attached.recovery == PortRecovery::Fail) {
-                failure_ = attached.failure == ChainFailure::None
-                    ? ChainFailure::AttachRejected
-                    : attached.failure;
-                failure_detail_ = attached.detail;
-                return Action::Failed;
             } else if (attached.recovery == PortRecovery::Restart) {
                 restart_login = true;
-                restart_after = attached.retry_after;
+                suggested_delay = attached.retry_after;
             } else {
                 failure_ = attached.failure == ChainFailure::None
                     ? ChainFailure::AttachRejected
                     : attached.failure;
                 failure_detail_ = attached.detail;
-                if (attached.retry_after > std::chrono::seconds::zero()) {
-                    retry_delay = std::chrono::duration_cast<
-                        std::chrono::milliseconds>(
-                        std::min(attached.retry_after,
-                                 std::chrono::seconds{5}));
-                }
+                if (attached.recovery == PortRecovery::Fail)
+                    return Action::Failed;
+                suggested_delay = attached.retry_after;
             }
         } else {
             failure_ = connected.status.failure == ChainFailure::None
@@ -298,25 +303,18 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
             failure_detail_ = connected.status.detail;
         }
 
+        if (suggested_delay > std::chrono::seconds::zero()) {
+            wait_for(std::min(suggested_delay, std::chrono::seconds{5}), deadline);
+        } else if (!restart_login && within_admission_grant_window(Clock::now())) {
+            wait_for(retry_delay, deadline);
+        }
         if (restart_login) {
             failure_ = ChainFailure::TicketRejected;
-            failure_detail_ = "Admission Grant 无效,重新验证身份";
-            if (restart_after > std::chrono::seconds::zero()) {
-                failure_detail_ = "玩家数据暂不可用,退避后重新验证身份";
-                wait_for(std::min(restart_after, std::chrono::seconds{5}),
-                         deadline);
-            }
+            failure_detail_ = suggested_delay > std::chrono::seconds::zero()
+                ? "玩家数据暂不可用，退避后重新验证身份"
+                : "Admission Grant 无效，重新验证身份";
             return Action::RestartLogin;
         }
-        if (!within_admission_grant_window(Clock::now())) {
-            failure_ = ChainFailure::TicketRejected;
-            failure_detail_ = "Admission Grant 窗口耗尽,重新验证身份";
-            return Action::RestartLogin;
-        }
-        if (Clock::now() >= deadline) {
-            return Action::Failed;
-        }
-        wait_for(retry_delay, deadline);
     }
 }
 
@@ -376,14 +374,13 @@ LoginResult LoginChain::run(LoginRun request) {
 
     const auto target = request.target();
     const auto deadline = request.deadline();
-    if (Clock::now() >= deadline) {
-        failure_ = ChainFailure::DeadlineExceeded;
-        failure_detail_ = "登录总窗口已耗尽";
-        set_stage(LoginStage::Idle);
-        return fail(LoginStage::Idle);
-    }
-
     for (;;) {
+        if (Clock::now() >= deadline) {
+            failure_ = ChainFailure::DeadlineExceeded;
+            failure_detail_ = "登录总窗口已耗尽";
+            set_stage(LoginStage::Idle);
+            return fail(LoginStage::Idle);
+        }
         set_stage(LoginStage::Verifying);
         const auto verified = transport_.verify(
             request.account(), request.credential(), deadline);

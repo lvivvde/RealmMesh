@@ -12,6 +12,7 @@
 #include "constrained_tls_stream.hpp"
 #include "realmmesh/cluster/etcd_service_registry.hpp"
 #include "realmmesh/game/client/chat_session.hpp"
+#include "realmmesh/game/client/friend_session.hpp"
 #include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/common/edge_protocol.hpp"
@@ -545,12 +546,285 @@ protected:
     test_support::LoopbackPortReservations scene_b_ports_;
     std::uint16_t port_b_{0};
 };
+class FriendSceneJourneyTest : public SceneTransferJourneyTest {
+protected:
+    void prepare_services(const std::string& database) override {
+        SceneTransferJourneyTest::prepare_services(database);
+        const auto tls = std::filesystem::path(REALMMESH_TEST_SERVICE_TLS_DIRECTORY);
+        set_environment("REALMMESH_FRIEND_CERTIFICATE_FILE", (tls / "friend.pem").string());
+        set_environment("REALMMESH_FRIEND_PRIVATE_KEY_FILE", (tls / "friend.key").string());
+        rewrite(realm_root_.path() / "services/realm.lua", "enable_friends = false",
+                "enable_friends = true");
+        const auto root = friend_root_.path();
+        copy_configs(root, "return { services = { { name = \"friend\" } } }");
+        test_support::point_player_data_at(root, player_data(), database);
+        rewrite(root / "common/discovery.lua", "enabled = false", "enabled = true");
+        rewrite(root / "common/discovery.lua", "http://127.0.0.1:2379", etcd_.endpoint());
+        friend_port_ = test_support::unused_loopback_ports(1).front();
+        rewrite(root / "services/friend.lua", "listen_port = 7400",
+                "listen_port = " + std::to_string(friend_port_));
+        rewrite(root / "services/friend.lua", "metrics_port = 9108", "metrics_port = 0");
+        start_friend();
+    }
+    void start_friend() {
+        friend_.emplace(friend_root_.path());
+        wait_for_port(friend_port_, "friend");
+    }
+    static common::friend_wire::FriendCommand friend_action(
+        common::friend_wire::Operation operation, std::uint64_t target = 0,
+        char mutation = 'a') {
+        common::friend_wire::FriendCommand command;
+        command.set_operation(operation);
+        if (target) {
+            command.mutable_target()->set_character_id(target);
+            command.mutable_target()->set_realm_id(1);
+            command.set_mutation_id(std::string(16, mutation));
+            command.set_issued_at_ms(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        }
+        return command;
+    }
+    static common::friend_wire::FriendCommandResult friend_call(
+        client::RealmSession& session, const common::friend_wire::FriendCommand& command) {
+        auto reply = session.friends()->friend_command(command, soon());
+        EXPECT_TRUE(reply.ok());
+        return std::move(reply.value);
+    }
+    static void expect_friend_notice(
+        client::RealmSession& session, std::uint32_t pending, bool requests, bool friends) {
+        const auto notice = session.friends()->poll_friend(client::Clock::now() + 10s);
+        ASSERT_TRUE(notice);
+        EXPECT_EQ(notice->pending_count(), pending);
+        EXPECT_EQ(notice->requests_changed(), requests);
+        EXPECT_EQ(notice->friends_changed(), friends);
+    }
+    void stop_extra_scene() override {
+        friend_.reset();
+        verify_closed_ports({friend_port_});
+        SceneTransferJourneyTest::stop_extra_scene();
+        ::unsetenv("REALMMESH_FRIEND_CERTIFICATE_FILE");
+        ::unsetenv("REALMMESH_FRIEND_PRIVATE_KEY_FILE");
+    }
+    test_support::TemporaryDirectory friend_root_{"friend-scene-"};
+    std::optional<MeshProcess> friend_;
+    std::uint16_t friend_port_{};
+};
+
+TEST_F(FriendSceneJourneyTest, NoticesTrackApplicationsAndSelectedFriendsWithoutListPolling) {
+    namespace wire = common::friend_wire;
+    std::uint64_t ca{}, cb{};
+    auto a = selected(ca);
+    auto b = selected(cb, "scene-second", "second-secret");
+    ASSERT_TRUE(a && b && a->friends() && b->friends());
+    const auto watch = friend_action(wire::WATCH_UPDATES);
+    const auto list = friend_action(wire::LIST_FRIENDS);
+    const auto expect_presence = [&](wire::Presence presence) {
+        const auto friends = friend_call(*b, list);
+        ASSERT_EQ(friends.status(), wire::OK);
+        ASSERT_EQ(friends.entries_size(), 1);
+        EXPECT_EQ(friends.entries(0).character().character_id(), ca);
+        EXPECT_EQ(friends.entries(0).presence(), presence);
+    };
+    ASSERT_EQ(friend_call(*b, watch).status(), wire::OK);
+    expect_friend_notice(*b, 0, true, true);
+    ASSERT_EQ(friend_call(*b, watch).status(), wire::OK);
+    const auto apply = friend_action(wire::APPLY, cb);
+    ASSERT_EQ(friend_call(*a, apply).status(), wire::REQUEST_PENDING);
+    expect_friend_notice(*b, 1, true, false);
+    const auto inbox = friend_call(*b, friend_action(wire::LIST_REQUESTS));
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).presence(), wire::PRESENCE_UNSPECIFIED);
+    ASSERT_EQ(friend_call(*a, apply).status(), wire::REQUEST_PENDING);
+    EXPECT_FALSE(b->friends()->poll_friend(client::Clock::now() + 2500ms));
+    ASSERT_EQ(friend_call(*b, friend_action(wire::ACCEPT, ca, 'b')).status(), wire::FRIEND_ADDED);
+    expect_friend_notice(*b, 0, true, true);
+    expect_presence(wire::ONLINE);
+    EXPECT_FALSE(a->friends()->poll_friend(client::Clock::now() + 250ms));
+    ASSERT_TRUE(a->heartbeat(soon()));
+    auto replacement = login();
+    ASSERT_TRUE(replacement && replacement->friends());
+    expect_friend_notice(*b, 0, false, true);
+    expect_presence(wire::OFFLINE);
+    ASSERT_TRUE(replacement->select_character(ca, soon()).ok());
+    expect_friend_notice(*b, 0, false, true);
+    expect_presence(wire::ONLINE);
+    a->close();
+    ASSERT_EQ(friend_call(*replacement, watch).status(), wire::OK);
+    expect_friend_notice(*replacement, 0, true, true);
+    ASSERT_EQ(friend_call(*b, friend_action(wire::BLOCK, ca, 'c')).status(), wire::OK);
+    expect_friend_notice(*replacement, 0, false, true);
+    expect_friend_notice(*b, 0, false, true);
+    EXPECT_TRUE(friend_call(*replacement, list).entries().empty());
+    const auto blocked = friend_call(*b, friend_action(wire::LIST_BLOCKLIST));
+    ASSERT_EQ(blocked.entries_size(), 1);
+    EXPECT_EQ(blocked.entries(0).presence(), wire::PRESENCE_UNSPECIFIED);
+    replacement->close();
+    EXPECT_FALSE(b->friends()->poll_friend(client::Clock::now() + 2600ms));
+    ASSERT_TRUE(b->heartbeat(soon()));
+}
+
+TEST_F(FriendSceneJourneyTest, DamagedInboxKeepsRenewingAndRecoversWithoutFalseNotices) {
+    namespace wire = common::friend_wire;
+    std::uint64_t ca{}, cb{};
+    auto a = selected(ca);
+    auto b = selected(cb, "scene-second", "second-secret");
+    ASSERT_TRUE(a && b && a->friends() && b->friends());
+    ASSERT_EQ(friend_call(*a, friend_action(wire::APPLY, cb)).status(), wire::REQUEST_PENDING);
+    ASSERT_EQ(friend_call(*b, friend_action(wire::WATCH_UPDATES)).status(), wire::OK);
+    expect_friend_notice(*b, 1, true, true);
+    const std::string inbox =
+        "const owner = db.friend_lists.findOne({'requests.0': {$exists: true}})._id;";
+    ASSERT_EQ(player_data().eval(database_, inbox + R"(
+        db.friend_lists.updateOne({_id:owner}, {$set:{'requests.0.realm':NumberLong('-1')}});
+        print(db.friend_presence.updateOne({'_id.owner':owner},
+            {$set:{expires_at:new Date(0)}}).modifiedCount))"), "1");
+    EXPECT_FALSE(b->friends()->poll_friend(client::Clock::now() + 4500ms));
+    EXPECT_EQ(player_data().eval(database_, inbox + R"(
+        print(db.friend_presence.countDocuments({
+            '_id.owner':owner,closed:false,expires_at:{$gt:new Date()}})))"), "1");
+    ASSERT_EQ(player_data().eval(database_, inbox + R"(
+        print(db.friend_lists.updateOne({_id:owner},
+            {$set:{'requests.0.realm':NumberLong('1')}}).modifiedCount))"), "1");
+    expect_friend_notice(*b, 1, true, true);
+    const auto requests = friend_call(*b, friend_action(wire::LIST_REQUESTS));
+    ASSERT_EQ(requests.entries_size(), 1);
+    EXPECT_EQ(requests.entries(0).character().character_id(), ca);
+}
+
+TEST_F(FriendSceneJourneyTest, WatchRecoversAnOfflineApplicationAfterServiceRestart) {
+    namespace wire = common::friend_wire;
+    std::uint64_t ca{}, cb{};
+    auto a = selected(ca);
+    auto b = selected(cb, "scene-second", "second-secret");
+    ASSERT_TRUE(a && b && a->friends() && b->friends());
+    b->close();
+    const auto watch = friend_action(wire::WATCH_UPDATES);
+    ASSERT_EQ(friend_call(*a, watch).status(), wire::OK);
+    expect_friend_notice(*a, 0, true, true);
+    ASSERT_EQ(friend_call(*a, friend_action(wire::APPLY, cb)).status(), wire::REQUEST_PENDING);
+    friend_.reset();
+    wait_instance_expired("friend", "friend-dev-01");
+    auto back = login("scene-second", "second-secret");
+    ASSERT_TRUE(back && back->friends());
+    const auto premature = back->friends()->friend_command(watch, soon());
+    ASSERT_EQ(premature.status, RealmCallStatus::Rejected);
+    EXPECT_EQ(premature.error_code, common::edge_error_phase_mismatch);
+    ASSERT_TRUE(back->select_character(cb, soon()).ok());
+    const auto subscribed = back->friends()->friend_command(watch, client::Clock::now() + 2s);
+    ASSERT_TRUE(subscribed.ok());
+    ASSERT_EQ(subscribed.value.status(), wire::OK);
+    EXPECT_FALSE(back->friends()->poll_friend(client::Clock::now() + 200ms));
+    ASSERT_TRUE(back->heartbeat(soon()));
+    start_friend();
+    expect_friend_notice(*back, 1, true, true);
+    ASSERT_EQ(friend_call(*back, friend_action(wire::REJECT, ca, 'b')).status(), wire::OK);
+    expect_friend_notice(*back, 0, true, false);
+    EXPECT_TRUE(friend_call(*back, friend_action(wire::LIST_REQUESTS)).entries().empty());
+}
+
+TEST_F(FriendSceneJourneyTest, StalledFriendCallLeavesRealmResponsiveAcrossDisplacement) {
+    namespace wire = common::friend_wire;
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_TRUE(player && player->friends());
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    wire::FriendCommand list;
+    list.set_operation(wire::LIST_FRIENDS);
+    auto query = [&](client::RealmSession& session, client::TimePoint deadline) {
+        return session.friends()->friend_command(list, deadline);
+    };
+    ASSERT_EQ(query(*player, soon()).value.status(), wire::OK);
+    friend_->pause();
+    const auto waiting = query(*player, client::Clock::now() + 250ms);
+    ASSERT_FALSE(waiting.ok());
+    const auto responsive = client::Clock::now() + 2s;
+    const auto subscribed = player->friends()->friend_command(
+        friend_action(wire::WATCH_UPDATES), responsive);
+    ASSERT_TRUE(subscribed.ok());
+    EXPECT_EQ(subscribed.value.status(), wire::OK);
+    const auto busy = query(*player, responsive);
+    ASSERT_TRUE(busy.ok());
+    EXPECT_EQ(busy.value.status(), wire::BUSY);
+    EXPECT_FALSE(busy.value.outcome_unknown());
+    ASSERT_TRUE(player->heartbeat(responsive));
+    ASSERT_TRUE(player->scene()->move_in_scene(2, 1, 1, responsive).ok());
+    auto replacement = login();
+    ASSERT_TRUE(replacement && replacement->friends());
+    friend_->resume();
+    EXPECT_FALSE(player->heartbeat(soon()));
+    const auto roster = replacement->list_characters(soon());
+    ASSERT_TRUE(roster.ok());
+    ASSERT_TRUE(replacement->select_character(id, soon()).ok());
+    const auto current = query(*replacement, soon());
+    ASSERT_TRUE(current.ok());
+    EXPECT_EQ(current.value.status(), wire::OK);
+    EXPECT_TRUE(current.value.entries().empty());
+    EXPECT_TRUE(replacement->heartbeat(soon()));
+}
+
+TEST_F(FriendSceneJourneyTest, OfflineCrossRealmBlockSurvivesFriendRestartAndSceneKeepsMoving) {
+    namespace wire = common::friend_wire;
+    common::MongoPlayerDataStore players(player_data().uri(), database_);
+    players.provision_character({.character_id = 92004, .account_id = second_account_id,
+                                 .realm_id = 2, .name = "RemoteHero"});
+    std::uint64_t id{};
+    auto player = selected(id);
+    ASSERT_TRUE(player && player->friends());
+    wire::FriendCommand block;
+    block.set_operation(wire::BLOCK);
+    block.set_mutation_id(std::string(16, 'a'));
+    block.set_issued_at_ms(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    block.mutable_target()->set_realm_id(2);
+    block.mutable_target()->set_character_id(92004);
+    auto call = [&](const auto& command) {
+        return player->friends()->friend_command(command, client::Clock::now() + 8s);
+    };
+    const auto blocked = call(block);
+    ASSERT_TRUE(blocked.ok());
+    ASSERT_EQ(blocked.value.status(), wire::OK);
+    wire::FriendCommand list;
+    list.set_operation(wire::LIST_BLOCKLIST);
+    ASSERT_TRUE(scene_enter(*player, 1).ok());
+    friend_.reset();
+    wait_instance_expired("friend", "friend-dev-01");
+    const auto offline = call(list);
+    ASSERT_TRUE(offline.ok());
+    EXPECT_EQ(offline.value.status(), wire::UNAVAILABLE);
+    EXPECT_FALSE(offline.value.outcome_unknown());
+    ASSERT_TRUE(player->heartbeat(soon()));
+    ASSERT_TRUE(scene_move(*player, 2, 1, 1).ok());
+    start_friend();
+    const auto deadline = client::Clock::now() + 8s;
+    auto recovered = call(list);
+    while (recovered.ok() && recovered.value.status() == wire::UNAVAILABLE &&
+           client::Clock::now() < deadline) {
+        std::this_thread::sleep_for(50ms);
+        recovered = call(list);
+    }
+    ASSERT_TRUE(recovered.ok());
+    ASSERT_EQ(recovered.value.status(), wire::OK);
+    ASSERT_EQ(recovered.value.entries_size(), 1);
+    const auto& peer = recovered.value.entries(0);
+    EXPECT_EQ(peer.character().realm_id(), 2u);
+    EXPECT_EQ(peer.character().character_id(), 92004u);
+    EXPECT_EQ(peer.name(), "RemoteHero");
+    auto unblocked = block;
+    unblocked.set_operation(wire::UNBLOCK);
+    unblocked.set_mutation_id(std::string(16, 'b'));
+    EXPECT_EQ(call(unblocked).value.status(), wire::OK);
+    EXPECT_EQ(call(block).value.status(), wire::OK);
+    const auto replayed = call(list);
+    ASSERT_EQ(replayed.value.status(), wire::OK);
+    EXPECT_EQ(replayed.value.entries_size(), 0);
+}
+
 #ifdef REALMMESH_DEMO_NODE
-class BrowserSceneJourneyTest : public SceneTransferJourneyTest {
+class BrowserSceneJourneyTest : public FriendSceneJourneyTest {
 protected:
     std::pair<int, int> second_scene_entry() const override { return {0, 0}; }
     void prepare_services(const std::string& database) override {
-        SceneTransferJourneyTest::prepare_services(database);
+        FriendSceneJourneyTest::prepare_services(database);
         enable_realm_metrics();
     }
 };

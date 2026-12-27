@@ -25,3 +25,8 @@ target_include_directories(realm_httplib SYSTEM INTERFACE
     ${cpp_httplib_source_SOURCE_DIR}
 )
 target_compile_features(realm_httplib INTERFACE cxx_std_17)
+target_compile_definitions(realm_httplib INTERFACE CPPHTTPLIB_OPENSSL_SUPPORT)
+if(APPLE)
+    target_compile_definitions(realm_httplib INTERFACE CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES)
+endif()
+target_link_libraries(realm_httplib INTERFACE OpenSSL::SSL OpenSSL::Crypto)

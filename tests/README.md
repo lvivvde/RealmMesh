@@ -168,6 +168,34 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 `M5PlanTest.FreezeAndReconcile` 检查离线计划和报告对账，复现命令见[本地准备](../docs/operations/m5-preparation.md)。
 这些回环用例不运行云端 M5，不能给出百万连接的容量结论。
 
+### Queue Scheduler 多副本验收
+
+`QueueStoreEtcdIntegrationTest.MeasuresBatchedIssuance*` 在进程内调用真实本地 etcd，分别从空快照和带 150 批放行历史的快照提交 1700 个新号。对照每千个新号的进程 CPU 时间时保持相同编译配置，核对 54 笔事务、冷启快照和身份映射。该计数排除独立的 etcd 进程和外部客户端。完整容量验收另走 HTTPS，带上签名、网络和复制开销。
+
+`QueueReplicaAcceptanceTest.QuorumAndCapacity` 在全量 CTest 中检查投票成员、同版本哈希、少数派拒绝、运行失败回收和判定规则。真实三成员冒烟单独运行 `python3 scripts/run-queue-replica-acceptance.py --preset dev --profile smoke`。容量矩阵使用 `--profile capacity`，每组每轮 160 个客户端各取 768 个号，每号使用独立 TLS 连接。25 Hz 三成员每轮均须达到每秒 1700 个确认，同时通过所有对照与故障验证。详见[多副本验收说明](../docs/operations/queue-replica-acceptance.md)。
+
+另用 `--profile follower` 验证发号过程中暂停一个跟随节点、两票继续写入、原成员在发号结束前追平。脚本记录水位及恢复耗时，这组故障对照不计入容量判定。
+
+对已有输出使用 `python3 -B scripts/run-queue-replica-acceptance.py --reconcile <组目录>`。离线用例同时修改单轮结果和汇总，检查时间窗口、CPU 开销、副本校验、少数派拒发和恢复步骤相互矛盾时能否拒收。
+
+`QueueReplicaAcceptanceTest.EtcdMutualTls` 以真实 etcd 检查 CA、服务器地址、客户端证书、私钥和连接复用。指定 `--tls` 可在回环启用双向 TLS。指定 `--voters` 则需要独立 Linux 压测机和三个独立 Linux 投票节点，客户端 API 与 Raft 连接强制双向 TLS。见[跨虚拟机准备](../docs/operations/queue-replica-acceptance.md#跨虚拟机运行)。
+
+### 实际入场与会话保持
+
+`RealmSessionHoldTest.*` 用受控会话验证迟到回包、慢探测、常规心跳跨过保持窗口、工作线程启动失败以及最终探测抛错后的回收。正常登录和保持用例还须核对真实会话及心跳计数。
+
+`LoginChainTest.GrantExpiry*` 和 `LoginChainTest.LoginDeadline*` 检查拨号和退避后是否还允许 Attach 或重新验证。等待写入时过期的身份由 `QueueServiceTest.ExpiresWaitingRequestsBeforeTheyReachStorage` 检查状态码、重试提示和实际入库批次。
+
+`EtcdAdmissionCommitTest.*` 对照原预留、换租约、旧编码、多次提交和存储回复不明确的路径。执行 `python3 -B tests/scripts/login_entry_acceptance_test.py build/dev-ninja -k gateway_commits` 可单跑四服务回环。第一名玩家核对消费键读取、预留与提交三次访问，另有一次租约授予。第二名玩家由夹具在 etcd 重复同一笔提交，以真实冲突响应替代首次成功回复，检查修改版本未变且仍完成入场。探活不计入消费键访问。
+
+`QueueServiceTest.ConcurrentScrapesKeepIssueAndReleaseMetricsConsistent` 一边通过 HTTPS 发号，一边读取指标。每次抓取都要满足已发号数减去放行水位等于队列长度。每批只放一人时，放行批次数也应等于放行水位。即使最终数据完整，`LoginEntryAcceptanceTest` 的时间线中途出现单行矛盾也会拒收。
+
+`EtcdServiceRegistryTest.Renewal*` 分别暂停租约授予和续约事务，检查最新值与实例一起迁移，同一注册后续写入绑定新租约，其他注册仍能更新。`EtcdServiceRegistryTest.DelayedRenewals*` 覆盖多笔结果未知的补登记。执行 `python3 -B tests/scripts/login_entry_acceptance_test.py build/dev-ninja -k lost_renewal` 可在真实 etcd 提交后丢弃续约回执，检查客户端只读核对租约、保留有效额度并撤销旧租约。入场夹具还会核对两份额度与实例注册的租约，并从 Gateway 与 Realm 日志复核发布失败次数。
+
+`LoginEntryAcceptanceTest.*` 核对账号分片、实际放行额度、消费记录、服务快照、连续全员在线时长与客户端终态。四服务回环每次单独启动并回收一份隔离的 `mongod`，与完整 CTest 共享实例分开。另一个回环用例在 etcd 确认写入后断开双向 TLS 连接，要求 Queue 仅回读映射和快照，客户端取号一次即可进入 Realm。对缺失、混用、摘要不符和时间线与原始快照矛盾的证据均应拒收。
+
+运行 `python3 -B scripts/run-login-entry-acceptance.py --profile pressure --tls` 做三轮 250 个独立账号、64 个登录槽的压力对照。用 `--reconcile <本轮目录>` 离线复核。可用 `--shard-start-interval-ms` 指定相邻分片计划启动时间差。回环测试刻意把间隔拉长至 1.2 秒，检查等候期间持续采样，篡改启动顺序、启动偏移和 Gateway 超预算计数都会导致复核失败。详见[实际入场压测](../docs/operations/login-entry-acceptance.md)。
+
 ## 四进程登录放行
 
 构建后运行 `ctest --preset dev -j1 -V -R 'DevServicesScriptTest.FourProcessRelease'`。
@@ -312,9 +340,25 @@ Unknown 三种结果。Chat 每种非零结果必须有对应的 `chat_send_dura
 没有登记时写`.local/acceptance/chat-reference-loop/`，失败证据同样上传。阶段门禁要求两平台各
 保留三次独立完整运行，不能用报告器合成测试或单次本机通过替代。
 
+## Queue 持久发号
+
+运行 `ctest --preset dev -j1 -V -R '^(QueueStore(EtcdIntegration)?Test|QueueServiceTest|QueueProcessRestartTest|QueueHandlerTest|QueueTicketingTest|HttpServerTest|WireLoginTransportIntegrationTest)[.]'`。故障用例核对同批重复身份、混合新旧身份、丢失提交回复、部分批次确认、等待超时、放行水位和强制终止后的原号找回。真实 etcd 使用隔离的数据目录与端口。
+
+客户端用例验证收到 `503/2002` 和有效的 `Retry-After` 时沿用原身份重试，退避不能超过登录总窗口。暂停存储后第 257 个请求被拒绝的补充实验见[故障验证](../docs/research/queue-issuance-2026-12-26.md#故障验证)。
+
+只做性能对照时运行 `ctest --preset dev -j1 -V -R 'Measures(Batched)?IssuanceWriteLoadAgainstTarget|Confirms(PipelinedBurst|FreshTlsPerTicket)AtDefaultTickRate' --repeat until-fail:3`，避免同时运行其他重负载任务。两项存储测试各发 1700 个新号码。独立进程测试分别使用流水线和每号一条新 TLS 连接，计入建连、HTTP 收发和签名。四项均纳入 Linux M2 报告。连接耗时包含这条连接上所有请求，只有每号新建连接的一组可直接读作单号延迟。[实测与限制](../docs/research/queue-issuance-2026-12-26.md)
+
 ## 好友服务
 
 运行 `ctest --preset dev -j1 -R '^(RealmSessionsTest[.]Friend|Friend(Journey|FaultJourney|Protocol)Test|ConfigsLoadSmokeTest[.]Friend)' --output-on-failure`。追加 `--repeat until-fail:3` 可连续验证三轮。
+
+玩家端运行 `ctest --preset dev -j1 -R '^(FriendCommandTest|SceneSessionTest[.]Friend|RealmSessionsTest[.]Friend|ConfigsLoadSmokeTest[.]RealmFriends|FriendSceneJourneyTest|BrowserFriendTest|BrowserSceneJourneyTest)' --output-on-failure`。协议和客户端用例覆盖伪造操作者、关联号、256 项完整名单、交错通知和断线后原编号确认。`FriendSceneJourneyTest` 走真实登录、选角与好友服务，验证跨 Realm 离线目标、重启恢复、原编号重放、暂停握手时的并发拒绝、心跳、移动和顶替。
+
+运行 `ctest --preset dev -j1 -R 'PresenceBatch|OnlyFriendsSee|RequestStamps|FriendSceneJourneyTest' --output-on-failure` 验证在线状态和好友通知。双实例用例覆盖批内授权、跨 Realm 可见范围、会话撤销与晚到续期、到期未清理的租约、申请等量换人和过期。双玩家旅程验证离线申请、未订阅的在线角色、重复订阅、幂等重放、被顶替后重新选角、拉黑后不再提示和重启恢复。
+
+`PresenceBatchIsolatesDamagedListsWithoutLosingLeases` 在同一批内覆盖多会话、损坏名单、正常名单和未建档的空名单。`DamagedInboxKeepsRenewingAndRecoversWithoutFalseNotices` 通过真实角色会话验证续期、暂缓通知与恢复后的完整提示。浏览器用例用虚拟时钟验证 500 毫秒后只补读一次、切换或关闭时取消、新通知取代旧计划，以及修改操作不自动重放。
+
+浏览器旅程需要在配置前运行 `npm ci --prefix tools/browser-demo`。WebSocket 用例检查离线申请、拒绝重申、同意、删除与重放、交叉申请、拉黑隐私、订阅限定和空闲会话顶替。设置 `REALMMESH_DEMO_PLAYWRIGHT` 和 `REALMMESH_DEMO_CHROME` 后另验双窗口自动更新申请数、状态变化、未确认修改的恢复与满名单交互，详见[浏览器演示](../docs/operations/browser-demo.md)。
 
 `RealmSessionsTest` 的好友用例覆盖未选角、顶替、关闭和预填操作者身份。`FriendJourneyTest.RealmSessionBindsOnlyItsSelectedCharacterUntilDisplaced` 在隔离库中选角，由工作线程通过真实好友 RPC 向另一 Realm 申请。用例核对截止、原编号重试和冲突，顶替后再执行旧会话准备的拉黑任务，要求零次拨号，另一实例仍能查到原申请。
 

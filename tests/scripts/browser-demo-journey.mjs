@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { checkFriendPanel } from './browser-friends.mjs';
 
 const serverFile = new URL('../../tools/browser-demo/server.mjs', import.meta.url);
 const WebSocket = createRequire(serverFile)('ws');
@@ -34,9 +36,21 @@ async function connect(receiveWakeups = false) {
   assert.equal(ws.protocol, receiveWakeups ? protocol : '');
   const events = new EventEmitter();
   let hints = 0, partyHints = 0, rankHints = 0, accessoryHints = 0, acceptsPartyHints = false;
+  const friendUpdates = [];
+  let friendOwner;
   ws.on('message', data => {
     const packet = JSON.parse(data);
-    if (packet.sceneChanged === true) {
+    if (packet.friendNotice) {
+      assert.ok(friendOwner, '未订阅的连接不应收到好友提醒');
+      const {ownerId, pendingCount, friendsChanged, requestsChanged} = packet.friendNotice;
+      assert.deepEqual(packet, {friendNotice:{ownerId, pendingCount, friendsChanged, requestsChanged}});
+      assert.equal(ownerId, friendOwner);
+      assert.ok(Number.isInteger(pendingCount) && pendingCount >= 0 && pendingCount <= 256);
+      assert.equal(typeof friendsChanged, 'boolean');
+      assert.equal(typeof requestsChanged, 'boolean');
+      friendUpdates.push(packet.friendNotice);
+      events.emit('friendNotice');
+    } else if (packet.sceneChanged === true) {
       assert.ok(receiveWakeups, '旧协议不应收到额外推送');
       assert.deepEqual(packet, {sceneChanged:true}, '通知只能提示刷新');
       hints++;
@@ -61,7 +75,10 @@ async function connect(receiveWakeups = false) {
     }
   });
   const send = async (op, args = {}) => {
-    if (op === 'select') acceptsPartyHints = receiveWakeups && args.partyHints === true;
+    if (op === 'select') {
+      acceptsPartyHints = receiveWakeups && args.partyHints === true;
+      friendOwner = receiveWakeups && args.friendHints === true ? args.id : undefined;
+    }
     const response = waitForEvent(events, 'reply', op);
     ws.send(JSON.stringify({op, ...args}));
     const [msg] = await response;
@@ -76,6 +93,10 @@ async function connect(receiveWakeups = false) {
   send.partyHintCount = () => partyHints;
   send.rankHintCount = () => rankHints;
   send.accessoryHintCount = () => accessoryHints;
+  send.expectFriendNotice = async (pendingCount, requestsChanged, friendsChanged) => {
+    if (!friendUpdates.length) await waitForEvent(events, 'friendNotice');
+    assert.deepEqual(friendUpdates.shift(), {ownerId:friendOwner, pendingCount, requestsChanged, friendsChanged});
+  };
   send.expectAccessoryHint = async before => {
     if (accessoryHints === before) await once(events, 'accessoryHint', {signal:AbortSignal.timeout(5000)});
     assert.equal(accessoryHints, before + 1);
@@ -88,8 +109,9 @@ async function connect(receiveWakeups = false) {
     if (partyHints === before) await once(events, 'partyHint', {signal:AbortSignal.timeout(5000)});
     assert.equal(partyHints, before + 1);
   };
+  send.waitForClose = () => waitForEvent(ws, 'close');
   send.disconnect = async () => {
-    const closed = waitForEvent(ws, 'close');
+    const closed = send.waitForClose();
     ws.close();
     await closed;
   };
@@ -145,6 +167,71 @@ async function sceneStateReads() {
   const sample = (await response.text()).match(/^scene_command_duration_seconds_count\{operation="state"\} (\d+)$/m);
   assert.ok(sample, '缺少 Realm 状态查询计数');
   return Number(sample[1]);
+}
+
+function mutation(action, targetId) {
+  return {action, realmId:1, targetId, mutationId:randomBytes(16).toString('hex'), issuedAtMs:Date.now()};
+}
+
+async function friendCommand(send, command, expected = 'OK') {
+  const {friend} = await send('friend', command);
+  assert.equal(friend.action, command.action);
+  assert.equal(friend.status, expected, JSON.stringify(friend));
+  assert.equal(friend.outcomeUnknown, false);
+  if (command.targetId) assert.deepEqual(friend.entries, []);
+  if (command.action !== 'list') {
+    for (const entry of friend.entries) assert.equal(Object.hasOwn(entry, 'presence'), false);
+  }
+  return friend.entries;
+}
+
+async function checkFriendship(a, alpha, b, beta, offlineRequest) {
+  const list = send => friendCommand(send, {action:'list'});
+  const requests = send => friendCommand(send, {action:'requests'});
+  const blocked = send => friendCommand(send, {action:'blocklist'});
+  const inbox = await requests(a);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].name, 'SceneBeta');
+  assert.equal(inbox[0].realmId, 1);
+  assert.equal(inbox[0].id, beta);
+  assert.ok(inbox[0].expiresAtMs > inbox[0].sinceMs);
+  await friendCommand(b, offlineRequest, 'REQUEST_PENDING');
+  assert.deepEqual(await requests(a), inbox);
+  await friendCommand(a, mutation('reject', beta));
+  assert.deepEqual(await requests(a), []);
+  await friendCommand(b, mutation('apply', alpha), 'REQUEST_PENDING');
+  const accept = mutation('accept', beta);
+  await friendCommand(a, accept, 'FRIEND_ADDED');
+  await b.expectFriendNotice(0, false, true);
+  assert.deepEqual(await requests(a), []);
+  const left = await list(a), right = await list(b);
+  assert.deepEqual(left.map(item => item.id), [beta]);
+  assert.deepEqual(right.map(item => item.id), [alpha]);
+  assert.equal(left[0].presence, 'ONLINE');
+  assert.equal(right[0].presence, 'ONLINE', '旧客户端选角后也显示在线');
+  assert.equal(left[0].sinceMs, right[0].sinceMs);
+  await friendCommand(b, mutation('remove', alpha));
+  await b.expectFriendNotice(0, false, true);
+  await friendCommand(a, accept, 'FRIEND_ADDED');
+  assert.deepEqual(await list(a), []);
+  assert.deepEqual(await list(b), []);
+  await friendCommand(a, mutation('apply', beta), 'REQUEST_PENDING');
+  await b.expectFriendNotice(1, true, false);
+  assert.deepEqual((await requests(b)).map(item => item.id), [alpha]);
+  await friendCommand(b, mutation('apply', alpha), 'FRIEND_ADDED');
+  await b.expectFriendNotice(0, true, true);
+  await friendCommand(a, mutation('block', beta));
+  await b.expectFriendNotice(0, false, true);
+  assert.deepEqual(await list(a), []);
+  assert.deepEqual(await list(b), []);
+  assert.deepEqual((await blocked(a)).map(item => item.id), [beta]);
+  assert.deepEqual(await blocked(b), []);
+  await assert.rejects(() => b('friend', {action:'blocklist', targetId:alpha}), /名单/);
+  await friendCommand(b, mutation('apply', alpha), 'BLOCKED');
+  await friendCommand(a, mutation('unblock', beta));
+  assert.deepEqual(await blocked(a), []);
+  assert.deepEqual(await list(b), []);
+  assert.deepEqual(await requests(a), []);
 }
 
 async function checkSupplyExchange(customer, other) {
@@ -267,7 +354,8 @@ try {
   assert.equal((await a('register',registration)).registered,true);
   await assert.rejects(()=>a('register',{...registration,password:'different-password'}),/注册未完成/);
   const alpha = await join(a, registration.account, registration.password, 'SceneAlpha');
-  const beta = await join(b, 'scene-second', 'second-secret', 'SceneBeta', {partyHints:true});
+  const beta = await join(b, 'scene-second', 'second-secret', 'SceneBeta', {partyHints:true, friendHints:true});
+  await b.expectFriendNotice(0, true, true);
   await observe(a,beta,0,0);
   await observe(b,alpha,0,0);
   const before = b.wakeupCount();
@@ -444,6 +532,8 @@ try {
   await assert.rejects(() => b('meetParty', toAlpha), /队伍|组队|队友|会合/);
   assert.equal((await b('state')).adventure.sceneId, 1);
   const supplied = await checkSupplyExchange(witness, b);
+  const offlineRequest = mutation('apply', alpha);
+  await friendCommand(b, offlineRequest, 'REQUEST_PENDING');
   await witness.disconnect();
   const customerAgain = await connect();
   const {characters} = await customerAgain('login', witnessAccount);
@@ -452,6 +542,7 @@ try {
   await customerAgain.disconnect();
   const returning = await connect();
   const roster = await returning('login',registration);
+  await assert.rejects(() => returning('friend', {action:'requests'}), /选择角色/);
   const saved = roster.characters.find(character => character.id === alpha);
   assert.equal(saved?.exp, trained.character.exp);
   assert.deepEqual(saved.inventory, earnedInventory);
@@ -460,7 +551,8 @@ try {
   const alt = withAlt.characters.find(character => character.name === 'SceneAlt');
   assert.deepEqual(alt?.inventory, [], '同账号的新角色拥有独立背包');
   assert.equal(alt.trainingTokenEquipped, false);
-  const selectedAgain = await returning('select',{id:alpha, partyHints:true});
+  const selectedAgain = await returning('select',{id:alpha, partyHints:true, friendHints:true});
+  await checkFriendship(returning, alpha, b, beta, offlineRequest);
   assert.equal(selectedAgain.party.status, 'solo');
   assert.equal(selectedAgain.character.level, trained.character.level);
   assert.deepEqual(selectedAgain.character.inventory, earnedInventory);
@@ -477,6 +569,12 @@ try {
   await checkLetterQuest(spectator, b);
   assert.equal(b.rankHintCount(), 1, '关闭排行榜后仍可定时读取，期间的换装不会唤醒观察者');
   assert.equal(returning.rankHintCount(), 0);
+  const replacement = await connect();
+  await Promise.all([
+    b.waitForClose(),
+    replacement('login', {account:'scene-second', password:'second-secret'}),
+  ]);
+  await replacement.disconnect();
   if (process.env.REALMMESH_DEMO_PLAYWRIGHT) {
     for (const ws of clients) ws.terminate();
     await runBrowserJourney();
@@ -669,7 +767,10 @@ async function runBrowserJourney() {
         let receivedHint = false;
         socket.on('framesent', frame=>{
           const action=JSON.parse(frame.payload.toString());
-          if (action.op === 'select') assert.equal(action.partyHints, true);
+          if (action.op === 'select') {
+            assert.equal(action.partyHints, true);
+            assert.equal(action.friendHints, true);
+          }
           if (action.waitForSceneChange === true) {
             assert.equal(action.op, 'state');
             assert.ok(receivedHint, '只有收到场景变化提醒后才能等候推送');
@@ -706,6 +807,33 @@ async function runBrowserJourney() {
     await a.page.locator('#dots circle').first().waitFor({state:'visible'});
     await waitUntil(() => a.reads.ordinary > 0);
     const b = await joinPage('scene-second', 'second-secret', 'SceneBeta');
+    const alphaId = a.state().self, betaId = b.state().self;
+    const friendRow = (viewer, id) => viewer.page.locator(`#friendEntries [data-character-id="${id}"]`);
+    const presence = (viewer, id, state) => friendRow(viewer, id)
+      .locator(`.friend-presence[data-presence="${state}"]`).waitFor();
+    await b.page.locator('#friendBtn').click();
+    await b.page.locator('[data-friend-tab="requests"]').click();
+    await b.page.locator('#friendControls:enabled #friendEntries .friend-empty').waitFor();
+    await a.page.locator('#friendBtn').click();
+    await a.page.locator('[data-friend-tab="add"]').click();
+    await friendRow(a, betaId).locator('[data-friend-action="apply"]').click();
+    await a.page.locator('#friendStatus').filter({hasText:'已发送好友申请'}).waitFor();
+    await a.page.locator('[data-friend-tab="list"]').click();
+    await a.page.locator('#friendControls:enabled #friendEntries .friend-empty').waitFor();
+    await b.page.locator('#friendRequestCount').filter({hasText:'1'}).waitFor();
+    assert.equal(await b.page.locator('#friendBadge').textContent(), '1');
+    await friendRow(b, alphaId).waitFor();
+    assert.equal(await friendRow(b, alphaId).locator('.friend-presence').count(), 0);
+    await friendRow(b, alphaId).locator('[data-friend-action="accept"]').click();
+    await b.page.locator('#friendStatus').filter({hasText:'已成为好友'}).waitFor();
+    await b.page.locator('#friendRequestCount').waitFor({state:'hidden'});
+    await b.page.locator('#friendEntries .friend-empty').waitFor();
+    await b.page.locator('[data-friend-tab="list"]').click();
+    for (const [viewer, peer] of [[a,b], [b,a]]) {
+      await presence(viewer, peer.state().self, 'ONLINE');
+      await friendRow(viewer, peer.state().self).filter({hasText:peer.state().character.name}).waitFor();
+      await viewer.page.locator('#friendClose').click();
+    }
     await b.page.locator('#partyTab').click();
     await b.page.locator(`[data-party-action="invite"][data-target-id="${a.state().self}"]`).click();
     await a.page.locator('#partyNotice').waitFor();
@@ -843,10 +971,35 @@ async function runBrowserJourney() {
     await a.page.keyboard.press('Escape');
     await a.page.getByRole('button',{name:'排行榜'}).click();
     await a.page.locator('#ranks .mine').filter({hasText:'SceneAlpha'}).waitFor();
+    await b.page.locator('#friendBtn').click();
+    await presence(b, alphaId, 'ONLINE');
+    await a.page.getByRole('button',{name:'切换角色'}).click();
+    await a.page.getByRole('heading',{name:'选择出行角色'}).waitFor();
+    await presence(b, alphaId, 'OFFLINE');
+    await a.page.getByRole('button',{name:'SceneAlt'}).click();
+    await a.page.locator('#world').waitFor({state:'visible'});
+    await a.page.locator('#friendBtn').click();
+    await a.page.locator('#friendEntries .friend-empty').waitFor();
+    assert.equal(await friendRow(a, betaId).count(), 0, '同一账号的另一个角色不继承好友');
+    assert.equal(await a.page.locator('#friendRequestCount').isVisible(), false);
+    await presence(b, alphaId, 'OFFLINE');
+    await a.page.locator('#friendClose').click();
     await a.page.getByRole('button',{name:'切换角色'}).click();
     await a.page.getByRole('heading',{name:'选择出行角色'}).waitFor();
     await a.page.getByRole('button',{name:'SceneAlpha'}).click();
     await a.page.locator('#world').waitFor({state:'visible'});
+    await presence(b, alphaId, 'ONLINE');
+    await a.page.locator('#friendBtn').click();
+    await friendRow(a, betaId).locator('[data-friend-action="block"]').click();
+    await a.page.locator('#friendConfirm').click();
+    await a.page.locator('#friendStatus').filter({hasText:'已拉黑'}).waitFor();
+    await b.page.locator('#friendEntries .friend-empty').waitFor();
+    assert.equal(await friendRow(b, alphaId).count(), 0);
+    await a.page.locator('[data-friend-tab="blocklist"]').click();
+    await friendRow(a, betaId).waitFor();
+    assert.equal(await friendRow(a, betaId).locator('.friend-presence').count(), 0);
+    await a.page.locator('#friendClose').click();
+    await b.page.locator('#friendClose').click();
     assert.ok(a.state().character.exp>oldExp);
     await a.page.getByRole('button',{name:'物品栏'}).click();
     await pack.locator('.item-quantity').filter({hasText:'×1'}).waitFor();
@@ -878,6 +1031,7 @@ async function runBrowserJourney() {
     assert.equal(await rubbing.locator('.item-quantity').innerText(), '×1');
     assert.deepEqual(courier.errors,[]);
     await checkHintBudget(browser, a.state());
+    await checkFriendPanel(browser, host, a.state());
     await Promise.all([a.page.close(), b.page.close(), courier.page.close()]);
     await checkUncertainSupply(joinPage, waitUntil);
   } finally { await browser.close(); }

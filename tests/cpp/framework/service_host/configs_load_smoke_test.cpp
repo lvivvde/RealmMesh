@@ -317,6 +317,43 @@ TEST_F(ConfigsLoadSmokeTest, FriendDefaultsPreserveExistingDeployments) {
     EXPECT_EQ(loaded.future_tolerance, std::chrono::seconds{30});
 }
 
+TEST_F(ConfigsLoadSmokeTest, RealmFriendsRequireDiscoveryExactIdentityAndRoomForFullLists) {
+    test_support::TemporaryDirectory root("realmmesh-realm-friends-");
+    std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);
+    const auto file = root.path() / "services/realm.lua";
+    const auto load = [&] {
+        return game::realm::load_realm_config(LayeredConfigLoader::load(root.path(), "realm"));
+    };
+    EXPECT_FALSE(load().friends.enabled);
+    auto source = read_file(file);
+    const auto replace = [&](std::string_view key, std::string_view value) {
+        const auto pos = source.find(key);
+        ASSERT_NE(pos, std::string::npos);
+        source.replace(pos, key.size(), value);
+    };
+    replace("enable_friends = false", "enable_friends = true");
+    replace("friends = {", "friends = { certificate_file = 'realm.pem', private_key_file = 'realm.key',");
+    std::ofstream(file) << source;
+    EXPECT_THROW(static_cast<void>(load()), std::invalid_argument);
+    std::ofstream(root.path() / "common/discovery.lua")
+        << "return { service_discovery = { enabled = true } }";
+    const auto enabled = load();
+    ASSERT_TRUE(enabled.friends.enabled);
+    EXPECT_EQ(enabled.friends.server_identities.at("friend-dev-01"), "friend-dev-01.friend.service");
+    EXPECT_EQ(enabled.friends.certificate_file, (root.path() / "realm.pem").string());
+    expect_invalid_config(root.path(), "realm", {
+        {"enable_friends = true", "enable_friends = 1"},
+        {"friend-dev-01.friend.service", "*.friend.service"},
+        {"friend-dev-01.friend.service", ".friend.service"},
+        {"friend-dev-01.friend.service", "other.realm.service"},
+        {"[\"friend-dev-01\"] = \"friend-dev-01.friend.service\"", ""},
+        {"enabled = enable_friends,\n            ca_file_environment = \"REALMMESH_SERVICE_CA_FILE\"",
+         "enabled = enable_friends, ca_file_environment = \"\""},
+        {"32768", "32767"},
+        {"1048576", "32771"},
+    }, game::realm::load_realm_config);
+}
+
 TEST_F(ConfigsLoadSmokeTest, RealmDataDeadlineAppliesToTheWholeQueue) {
     test_support::TemporaryDirectory root("realmmesh-data-config-");
     std::filesystem::copy(configs_root(), root.path(), std::filesystem::copy_options::recursive);

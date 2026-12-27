@@ -43,8 +43,14 @@ struct AdmissionReservation final {
     std::uint64_t fencing{0};
     std::chrono::system_clock::time_point lease_expires_at;
     std::chrono::system_clock::time_point consume_until;
+    std::int64_t retention_lease_id{0};
 
-    bool operator==(const AdmissionReservation&) const = default;
+    bool operator==(const AdmissionReservation& other) const noexcept {
+        return identity_jti == other.identity_jti && grant_jti == other.grant_jti &&
+            owner == other.owner && fencing == other.fencing &&
+            lease_expires_at == other.lease_expires_at &&
+            consume_until == other.consume_until;
+    }
 };
 
 enum class AdmissionReserveStatus : std::uint8_t {

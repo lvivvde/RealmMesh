@@ -95,6 +95,11 @@ QUIC 在一个客户端发起的长期可靠双向流上承载该字节流；不
 | 1801 | Realm→Chat | `ChatInternalRequest`（仅内部线，C2独立监听） |
 | 1802 | Chat→Realm | `ChatInternalReply`（仅内部线，C2独立监听） |
 | 1803 | Chat→Realm | `ChatInternalPush`（仅内部线，C2独立监听） |
+| 1901 | Realm→Friend | `FriendRequest`（仅内部 mTLS） |
+| 1902 | Friend→Realm | `FriendReply`（仅内部 mTLS） |
+| 1911 | C2S | [`FriendCommand`](#好友玩家协议) |
+| 1912 | S2C | [`FriendCommandResult`](#好友玩家协议) |
+| 1913 | S2C | [`FriendNotice`](#好友玩家协议)，仅订阅后，关联号为 0 |
 | 1999 | S2C | `EdgeError` |
 
 1101–1305 定义在 `edge/v1/edge.proto`，1401–1418 定义在 `realm/v1/realm.proto`。两者共用
@@ -111,6 +116,31 @@ KeepAlive 代替。Gateway 会话不承载心跳：attach 受理后网关只负�
 Gateway 的两个传输可以并行进行安全握手，但只有竞速胜出的连接可以发送
 `EdgeAttach`。Admission Grant 由网关按 `identity_jti` 在一个 deployment 内单次消费，
 后到连接不得重发；`EnterRealm` 直连凭证在 Realm 单次兑换，重复提交按重放拒绝。
+
+## etcd 传输与入场计数
+
+服务发现的 `endpoint` 与 Queue 的 `etcd_endpoint` 可指定 `https://`。进程分别从
+`REALMMESH_ETCD_CA_FILE`、`REALMMESH_ETCD_CERTIFICATE_FILE` 和
+`REALMMESH_ETCD_PRIVATE_KEY_FILE` 加载信任根、客户端证书和对应私钥。
+验证服务端证书链及地址。配置不全、握手失败或校验失败时请求失败，不回退到明文。
+HTTPS 使用可复用的 HTTP/1.1 连接和 `Expect: 100-continue`。跨虚拟机夹具对成员间 Raft 连接使用另一套双向 TLS 身份。
+
+Gateway 通过 etcd v3 JSON API 提交已预留的 Admission Grant。正常提交在一笔
+`/v3/kv/txn` 内比较同一键的 `VALUE` 和 `LEASE`，匹配时用原租约写入已消费记录，
+冲突时在失败分支执行 `requestRange`。客户端和服务间的凭据、消息号与存储键格式保持不变。
+预留的租约 ID 只在进程内传递。旧调用缺少租约 ID 时仍先读取当前记录，按 `MOD` 条件写入。
+
+实例键 `/realmmesh/services/<service>/<instance_id>` 和对应的
+`/realmmesh/budgets/service/<service>/<instance_id>/budget` 在续约事务中一起绑定新租约。
+单独更新额度时以实例键的 `LEASE` 为条件。续约结果未知时用无写入的比较事务核对新租约，
+候选不匹配时用 `/v3/lease/timetolive` 查询它是否已过期。入场验收用只读事务
+在同一 revision 检查 Gateway 和 Realm 的两对键。
+
+入场压测沿用下述玩家协议。Gateway 发送队列接受 Handoff 命令后，
+`edge_handoffs_total` 增加一次。只有 Realm 兑换票据并建立会话才增加
+`realm_entries_total`。Realm 收到且能解码的已认证心跳请求计入
+`realm_heartbeats_total`，客户端另行统计实际收到的响应。`realm_sessions_active`
+按在线账号计数。这些观测值只通过内网指标端点提供，玩家消息没有新增字段。
 
 ## 凭据链与网关 attach
 
@@ -138,6 +168,10 @@ Gateway 的两个传输可以并行进行安全握手，但只有竞速胜出的
 是终态，客户端结束登录链、不重试；`1008` 时 Grant 已消费，客户端按 `retry_after_seconds`
 （上限 5 秒）退避后从 Login Verifier 重新开始。
 
+参考客户端在每次连接 Gateway 前、连接成功后发送 Attach 前都检查登录总时限和
+Admission Grant 的剩余窗口。服务端要求等待时按提示退避，最多等待 5 秒，且不越过登录总时限。
+等待或拨号期间 Grant 到期，仍有登录时间才回到 Login Verifier。总时限到期后停止重试。
+
 EnterRealm 票据只绑定账号与 Realm，不再携带角色。Realm 处理 `EnterRealm`（1304）时只
 验票并单次兑换、不读玩家数据；票据无效或已兑换回 `3002` 并断开。兑换成功后 Realm
 Session 进入选角阶段。
@@ -146,7 +180,7 @@ Session 进入选角阶段。
 
 Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` / `CreateCharacter` /
 `SelectCharacter`）→ 选定角色后进入**游戏中**（如训练、送信、穿戴饰品和组队）。请求按会话串行处理，回包回显
-请求的 `request_id`；拒绝统一用 `EdgeError`（1999），除下表注明外会话保持可用。
+请求的 `request_id`。通用拒绝使用 `EdgeError`（1999），除下表注明外会话保持可用。[好友操作](#好友玩家协议)独立执行，业务状态随 1912 回复。
 
 | 消息 | 成功回包 | 规则 |
 |---|---|---|
@@ -231,6 +265,15 @@ Login Verifier 的 HTTPS 错误体为 `{code, message, retry_after_seconds?}`：
 `1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 账号源暂不可用（`503`）、`1005`
 验签工作者满额（`503`，带 `Retry-After` 头与 `retry_after_seconds`）。客户端对 `1005`
 按 `retry_after_seconds`（上限 5 秒，不越过登录总窗口）退避后重验，其余验签失败终止回 idle。
+
+Queue Scheduler 对 `POST /v1/queue/tickets` 返回 `202` 前，必须共同确认身份映射和
+队列快照。重试同一未过期身份可取回原号与签发时间。等待期间身份已过期时，出队
+或返回结果时响应 HTTP `401`、JSON `code=1001`，不附带 `Retry-After`。
+身份仍有效但队列满、等待写入超时或持久化
+暂不可用时，响应为 HTTP `503`、JSON `code=2002` 和 `Retry-After: 1`。参考客户端
+仅在该状态与错误码匹配、重试间隔是有效的正整数秒且登录总窗口仍有余量时，按
+提示退避并用原身份再次取号。这一步不会再次请求 Login Verifier，也不重置登录总
+截止时间。HTTP 的 `2002` 与 Edge 的未兑换票据错误属于不同协议。
 
 ## 初次降级规则
 
@@ -503,13 +546,37 @@ SEND、每链路1MiB出站及最多64接收者。`ChatBudget`的纯预留检查�
 参考客户端第257条通知触发的本地缓存溢出分别留证。两者都不改变Accepted仅表示在线内存受理、
 Chat重启后新Epoch不恢复旧回执的线语义。
 
+## 好友玩家协议
+
+选角后，玩家在原 Realm Session 发送 1911，Realm 用 1912 回显非零 `request_id`。参考客户端通过 `RealmSession::friends()->friend_command(command, deadline)` 发起调用，按关联号匹配回复。消息定义见 [friends.proto](../proto/realmmesh/friends/v1/friends.proto)。操作、状态和名单字段与[内部 RPC](#好友服务内部-rpc)共用同一套枚举和规则。
+
+| 消息 | 字段和约束 |
+|---|---|
+| `FriendCommand` 查询 | 只填 `operation`（1）。`LIST_FRIENDS`、`LIST_REQUESTS`、`LIST_BLOCKLIST` 只读取当前角色的名单 |
+| `FriendCommand` 订阅 | 只填 `operation = WATCH_UPDATES`（值 10）。由 Realm 在当前会话登记，重复登记返回 `OK`。结束会话即失效 |
+| `FriendCommand` 修改 | `operation`（1）为 `APPLY`、`ACCEPT`、`REJECT`、`REMOVE`、`BLOCK` 或 `UNBLOCK`。同时提供 `target`（4，非零 Realm 和角色编号）、`mutation_id`（5，16 字节）和 `issued_at_ms`（6，首次发起时的正 Unix 毫秒值） |
+| `FriendCommandResult` | `status`（1）、`entries`（2）、`outcome_unknown`（3）。仅查询成功时带完整名单，最多 256 项。仅修改可能返回未知结果 |
+| `FriendNotice` | `pending_count`（1，0 至 256）、`requests_changed`（2）、`friends_changed`（3）。两项变化标志至少一项为真，分别指好友申请队列和好友名单。没有角色详情和修改结果 |
+
+玩家消息保留字段号 2、3、7，禁止提供账号、操作者与内部截止时间。未知字段、内部操作 `SYNC_PRESENCE`、内部消息 1901/1902、反向消息或格式错误的请求均不转交好友服务。尚未选角时合法请求收到 `EdgeError 3003`。入口关闭时回 `UNAVAILABLE`。每个会话最多一个在途查询或修改，重复并发提交或工作池满时回 `BUSY`，没有可用实例时回 `UNAVAILABLE`。服务端总预算 5 秒，含排队时间。好友 Envelope 上限 32768 字节，启用时 Realm 的每个已启用监听至少须能接收这个大小，待发送缓冲至少 32772 字节。
+
+订阅在 Realm 本地完成，不占查询或修改的请求名额。1912 的 `OK` 表示登记成功，好友服务暂时不可用时也能登记。首次成功同步时 1913 包含当前申请数，两项标志均为真。之后按快照变化通知，服务中断后首次成功再发完整提示。接收方按最新数量覆盖旧数量，两项标志分别取逻辑或。通知可穿插在任何请求与应答之间，不确认修改。参考客户端用 `RealmSession::friends()->poll_friend(deadline)` 取出合并后的提示，结束会话时丢弃缓存。
+
+仅 `LIST_FRIENDS` 的 `Entry.presence`（5）允许 `ONLINE`（1）或 `OFFLINE`（2）。旧版条目缺少该字段时读作 `PRESENCE_UNSPECIFIED`（0，未知）。`LIST_REQUESTS` 和 `LIST_BLOCKLIST` 必须省略该字段，非零值使整份应答无效。
+
+修改结果未知时，保留原角色、操作、目标、修改编号和签发时间。重连并选回原角色后可用新的 `request_id` 重发同一修改。后续查询只能说明当前关系，不能确认先前修改的结果。后续尝试遭遇 `BUSY`、`UNAVAILABLE`、身份或参数错误时也不能推断先前修改未提交。哪些状态能确认原修改见下文。重放已确认结果不会重建已删除的关系。
+
+演示网页在 WebSocket 上发送 `{"op":"friend","action":"requests"}`。查询动作还有 `list` 和 `blocklist`。修改动作使用 `apply`、`accept`、`reject`、`remove`、`block`、`unblock`，另附 `realmId`、`targetId`、`mutationId` 和 `issuedAtMs`。角色编号使用十进制字符串，修改编号使用 32 位小写十六进制字符串。独立的 `friend` 回包包含 `action`、`status`、`outcomeUnknown` 和 `entries`，修改还返回 `mutationConfirmed`。名单条目含 `realmId`、`id`、`name`、`sinceMs` 和 `expiresAtMs`。
+
+浏览器通过 `realmmesh-scene-v1` 的选角请求设置 `friendHints: true` 后，兼容进程在选角成功后代发订阅。独立的 `friendNotice` 消息包含十进制字符串 `ownerId`、数值 `pendingCount` 和布尔值 `requestsChanged`、`friendsChanged`，只发往匹配的角色会话。仅 `list` 条目增加 `presence`，使用上面的枚举名。未显式订阅的连接仍能查询名单。
+
 ## 好友服务内部 RPC
 
 Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmmesh-friend/1`。4 字节大端长度后的 Envelope v1 上限为 32768 字节。监听的 `max_pending_output_bytes` 须在 32772 至 1048576 字节之间，低于一整帧或高于上限时拒绝启动。请求为 1901 `FriendRequest`，回复为 1902 `FriendReply`，回显非零的 Envelope `request_id`。错误的消息号、坏帧或零关联号会关闭连接。`realm::game::common::call_friend` 向指定地址尝试一次。`FriendClient::call` 在同一个单调时钟截止时间内完成发现快照读取、连接、收发和切换，最长 5 秒。每次尝试使用一条新连接。[protobuf 定义](../proto/realmmesh/friends/v1/friends.proto)
 
 服务只开放一个名为 `friend_internal` 的监听端点，最多 64 条会话，每连接待发送上限为 1 MiB。`friend.requests_per_round` 控制每轮可提交的请求数，默认 64，允许 1 至 64。上述设置及申请与修改的时间设置位于 [friend.lua](../configs/services/friend.lua)。
 
-请求中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 内部调用 `RealmSessions::prepare_friend_call` 时只提供连接编号、操作请求与单调时钟截止时间。未入场、未选角、会话已失效，或请求预填了非零 `account_id` 或任何 `actor` 时，返回空任务。其余请求由 Realm 填入会话账号与当前所选角色。工作线程开始执行时若原会话已经关闭或被顶替，任务在本地返回 `IdentityRejected`、`FORBIDDEN` 和零次尝试。
+查询与修改中的 `actor` 和 `target` 均为 `(realm_id, character_id)`。Realm 内部调用 `RealmSessions::prepare_friend_call` 时只提供连接编号、操作请求与单调时钟截止时间。该入口限定操作 1 至 9，拒绝 `presence_updates`。未入场、未选角、会话已失效，或请求预填了非零 `account_id` 或任何 `actor` 时，返回空任务。其余请求由 Realm 填入会话账号与当前所选角色。工作线程开始执行时若原会话已经关闭或被顶替，任务在本地返回 `IdentityRejected`、`FORBIDDEN` 和零次尝试。
 
 好友服务从经过服务 CA 和精确 SAN 允许列表验证的客户端证书取得服务身份，按 `friend.realm_ids` 复核可代表的 Realm，再核对角色归属。调用者配置使用完整的 Realm DNS 名，拒绝前导点、通配符和内嵌的空字符。名单查询只认操作者，省略目标、修改编号和签发时间。
 
@@ -519,11 +586,18 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 | 2 ACCEPT | 申请不存在或已过期时返回 REQUEST_NOT_FOUND。任一方好友名额已满时返回 LIST_FULL 并保留有效申请。成功时建立双向关系、清理双方申请并返回 FRIEND_ADDED |
 | 3 REJECT | 移除收到的申请，允许对方以新编号再次申请。重放原拒绝不会移除新申请 |
 | 4 REMOVE | 双向解除好友关系。删除后在重放窗口内重试原 APPLY 或 ACCEPT 只返回原结果。删除或拒绝时目标存在且对应条目已不存在，仍返回 OK |
-| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字和双方一致的建立时间 `since_ms`，`expires_at_ms` 为 0 |
+| 5 LIST_FRIENDS | 返回完整好友名单，每项含角色编号、Realm、当前名字、双方一致的建立时间 `since_ms` 和在线状态 `presence`，`expires_at_ms` 为 0 |
 | 6 LIST_REQUESTS | 返回操作者收到的全部有效申请，每项含申请者的角色编号、Realm、当前名字、申请时间 `since_ms` 和到期时间 `expires_at_ms` |
 | 7 BLOCK | 拉黑目标，解除双方好友关系并清理两个方向的申请，返回 OK。重复拉黑保留首次时间。满额时拒绝新增并返回 LIST_FULL，保留原名单和申请 |
 | 8 LIST_BLOCKLIST | 只返回操作者自己的完整好友黑名单。每项含角色编号、Realm、当前名字和拉黑时间 `since_ms`，`expires_at_ms` 为 0 |
 | 9 UNBLOCK | 仅从操作者的好友黑名单移除目标，不恢复好友或申请。目标存在且未被自己拉黑时仍返回 OK |
+| 11 SYNC_PRESENCE | 供 Realm 后台批量登记、续期或撤销在线租约，返回订阅会话的当前摘要，禁止通过玩家协议调用 |
+
+`WATCH_UPDATES`（10）只在玩家侧使用。内部 `SYNC_PRESENCE` 只设置 `operation`、`actor.realm_id`、`deadline_ms` 和 `presence_updates`（8）。每批 1 至 32 项。每项 `PresenceUpdate` 含非零 `account_id`（1）、非零 `character_id`（2）、批内唯一的随机 16 字节 `session_id`（3）、`leaving`（4）和 `watch_updates`（5）。后两个标志不能同时为真。每一项都必须属于该证书获准代理的 Realm 和相应账号。身份错误使整批返回 `FORBIDDEN`，格式错误返回 `INVALID`。
+
+成功时 `FriendReply.presence_states`（3）按输入顺序只返回订阅项，`entries` 为空。每份 `PresenceState` 含原 `session_id`（1）、`pending_count`（2）、各 16 字节的 `requests_stamp`（3）和 `friends_stamp`（4）。Realm 逐项核对会话、数量和摘要长度。摘要仅用于比较相邻快照，不进入玩家消息。普通 RPC 不允许夹带这两类批量字段。
+
+单个角色的名单无法生成快照时，`SYNC_PRESENCE` 可在租约事务提交后返回 `OK`，仅对受影响的订阅项提供原 `session_id` 和 `snapshot_unavailable`（5，布尔真）。这种状态不能带非零数量或非空摘要。Realm 不把它转成零申请通知，等下一次快照可用再发送完整提示。未提供标志时仍按正常快照校验。旧 Realm 会因未知字段拒收这批摘要，滚动升级时宜先升级 Realm。玩家端消息格式保持不变。
 
 拉黑或解除拉黑时，目标为自己返回 INVALID，目标不存在返回 CHARACTER_NOT_FOUND。任意一方拉黑期间，新发起的 APPLY 和 ACCEPT 均返回 BLOCKED。服务在判断反向申请和申请是否存在之前检查双方黑名单，回复不含条目，也不指明屏蔽方。双方都解除后才能重新申请。重放旧的 BLOCK 或被屏蔽的请求只返回原结果。
 
@@ -533,7 +607,7 @@ Realm 与 Friend Service 使用独立的 mTLS TLS/TCP 监听，ALPN 为 `realmme
 
 Realm 建角允许至多 16 个 Unicode 码点，每个码点至多 4 字节。查询兼容已导入的 1 至 64 字节有效 UTF-8 名字。角色资料缺失、名字为空、含空字符、UTF-8 无效、超过 64 字节或完整 Envelope 超过 32768 字节时，整次查询返回 UNAVAILABLE，回复不含部分名单。
 
-按最大编号计算，嵌套的 `Character` 含字段标签和长度共 19 字节，最长名字含标签和长度 66 字节。非负 `int64` 毫秒值含标签最多 10 字节。每项再计入 `entries` 的标签和长度 2 字节。好友和拉黑记录各占至多 97 字节，申请多一个到期时间，至多 107 字节。成功状态占 2 字节，Envelope v1 的版本、消息号 1902、最大关联号和载荷标签及长度合计至多 20 字节。256 项好友或黑名单最多 24854 字节，256 项申请最多 27414 字节，均不含帧外的 4 字节长度头。即便为两个时间字段都预留负值编码所需的 10 字节变长整数加 1 字节标签，整份回复也只需 27926 字节。
+按最大编号计算，嵌套的 `Character` 含字段标签和长度共 19 字节，最长名字含标签和长度 66 字节。非负 `int64` 毫秒值含标签最多 10 字节。每项再计入 `entries` 的标签和长度 2 字节。拉黑记录至多 97 字节，好友多 2 字节在线状态，申请多 10 字节到期时间。成功状态占 2 字节，Envelope v1 的版本、消息号 1902、最大关联号和载荷标签及长度合计至多 20 字节。256 项好友最多 25366 字节，黑名单最多 24854 字节，申请最多 27414 字节，均不含帧外的 4 字节长度头。即便为两个时间字段都预留负值编码所需的 10 字节变长整数加 1 字节标签，整份回复也只需 27926 字节。
 
 修改使用全局唯一的 16 字节 `mutation_id` 和原始 `issued_at_ms`，重试时仅更新本次 `deadline_ms`。已签发满 24 小时或超前超过容差的修改返回 EXPIRED。`future_tolerance_seconds` 默认为 30，范围为 1 至 30。`idempotency_lifetime_seconds` 控制数据库保留时长，默认和最小值为 86400 秒。延长保留时长不会扩大 24 小时的重放窗口。有效期内复用编号而更改操作者、操作、目标或签发时间返回 ID_CONFLICT。提交状态未知或断连后，可向任一实例重试原请求。重试返回最初的业务结果。已因满额返回 LIST_FULL 的修改在名额释放后仍返回 LIST_FULL。已成功的申请到期后，重放原修改不会重新占用名额。重新申请须使用新的修改编号和签发时间。
 
@@ -546,7 +620,7 @@ Realm 建角允许至多 16 个 Unicode 码点，每个码点至多 4 字节。�
 | 12 UNAVAILABLE、13 BUSY | 暂不可用或结果未知、本轮额度耗尽或有界工作池已满 |
 | 14 BLOCKED | 申请或同意受屏蔽。调用端取得该已提交结果后，会清除本次修改先前尝试留下的 `outcome_unknown` |
 
-`FriendCallResult` 是本地调用结果。`reply.status` 沿用上表，`state`、`attempts`、`instance_id` 和 `outcome_unknown` 只在调用端使用。`instance_id` 指最后尝试的实例，未尝试时为空。
+`FriendCallResult` 是本地调用结果。Realm 向玩家传递 `reply.status`、`reply.entries` 和 `outcome_unknown`，将 `state`、`attempts` 和 `instance_id` 留在内部。`instance_id` 指最后尝试的实例，未尝试时为空。
 
 | `state` | 调用端行为 |
 |---|---|
@@ -562,7 +636,7 @@ Realm 建角允许至多 16 个 Unicode 码点，每个码点至多 4 字节。�
 
 一次调用最多接触三个不同实例。仅遇到暂时故障、BUSY 或结果未知才自动切换。`outcome_unknown` 汇总本次调用内的所有尝试。若只发生握手超时，修改尚未发出，该标志为假。若修改可能已经发出且未取得确定结果，则为真。后续实例繁忙、身份被拒或停止等待均不能证明先前的修改失败。
 
-调用服务须跨调用保留尚未确认的原请求。新一次调用在发送前失败，即使它自己的 `outcome_unknown` 为假，先前操作的结果仍然未知。有效期内须以原编号、原签发时间、账号、操作者、操作和目标重试，取得事务记录中的原业务结果才能解除不确定性。不得自动另发新编号。查询失败时保留原视图，不能把资料读取失败当成空名单。
+调用服务须跨调用保留尚未确认的原请求。新一次调用在发送前失败，即使它自己的 `outcome_unknown` 为假，先前操作的结果仍然未知。有效期内须以原编号、原签发时间、账号、操作者、操作和目标重试，取得事务记录中的原业务结果才能解除不确定性。可确认的修改状态包括 `OK`、`REQUEST_PENDING`、`FRIEND_ADDED`、`ALREADY_FRIENDS`、`CHARACTER_NOT_FOUND`、`REQUEST_NOT_FOUND`、`LIST_FULL` 和 `BLOCKED`。不得自动另发新编号。查询失败时保留原视图，不能把资料读取失败当成空名单。
 
 ## 角色数据工作进程 IPC（#186）
 

@@ -10,6 +10,7 @@
 namespace realm::observability {
 
 using MetricLabel = std::pair<std::string_view, std::string_view>;
+using MetricValue = std::pair<std::string_view, double>;
 
 /// 极小 Prometheus 指标注册表(#47):线程安全的 counter/gauge/histogram
 /// 记账与文本格式渲染。只做计数与渲染,不做推送、不建连接——上报通道
@@ -34,6 +35,10 @@ public:
         std::string_view name,
         double value,
         std::initializer_list<MetricLabel> labels = {});
+    void update_scalars(
+        std::initializer_list<MetricValue> counters,
+        std::initializer_list<MetricValue> gauges,
+        std::initializer_list<MetricValue> counter_increments = {});
     void histogram_buckets(
         std::string_view name, std::initializer_list<double> upper_bounds);
     void histogram_observe(

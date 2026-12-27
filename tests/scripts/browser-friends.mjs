@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict';
+
+export async function checkFriendPanel(browser, host, frame) {
+  const page = await browser.newPage({viewport:{width:390, height:800}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.clock.install({time: new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {value:{
+        async writeText(id) {
+          if (window.rejectCopy) throw new Error('clipboard unavailable');
+          window.roleNumber = id;
+        }
+      }});
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        requests = [];
+        constructor(url, protocol) {
+          this.protocol = protocol;
+          window.testSocket = this;
+        }
+        send(data) { this.requests.push(JSON.parse(data)); }
+        close() { this.readyState = 3; }
+      };
+    });
+    const click = selector => page.locator(selector).evaluate(button => button.click());
+    const deliver = packet => page.evaluate(msg => {
+      window.testSocket.onmessage({data:JSON.stringify(msg)});
+    }, packet);
+    const requests = () => page.evaluate(() => window.testSocket.requests.splice(0));
+    const reply = (action, status = 'OK', entries = [], outcomeUnknown = false, mutationConfirmed) =>
+      deliver({friend:{action, status, entries, outcomeUnknown, mutationConfirmed}});
+    const notice = (pendingCount, requestsChanged, friendsChanged, ownerId = frame.self) =>
+      deliver({friendNotice:{ownerId, pendingCount, requestsChanged, friendsChanged}});
+    const entry = {id:'18446744073709551615', realmId:4294967295, name:'<b>旅伴</b>',
+      sinceMs:1767225600000, expiresAtMs:0};
+    const query = action => ({op:'friend', action});
+    const list = page.locator('#friendEntries');
+    const badge = page.locator('#friendBadge');
+    const count = page.locator('#friendRequestCount');
+    const alert = page.locator('#friendAlert');
+    const open = async state => {
+      await page.goto('http://' + host + '/');
+      await deliver(state);
+      assert.deepEqual(await requests(), [{op:'state'}]);
+      await click('#friendBtn');
+      assert.deepEqual(await requests(), [], '正在同步场景时，好友请求等待下一次发送机会');
+      await deliver(state);
+      assert.deepEqual(await requests(), [query('list')]);
+      assert.equal(await page.locator('#friendSelf').textContent(), 'Realm 1 · #' + state.self);
+    };
+    await open(frame);
+    await reply('list', 'OK', [entry]);
+    assert.equal(await list.locator('.friend-presence').textContent(), '状态未知');
+    await click('#friendCopy');
+    assert.equal(await page.evaluate(() => window.roleNumber), frame.self);
+    await page.evaluate(() => { window.rejectCopy = true; });
+    await click('#friendCopy');
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), frame.self);
+    assert.deepEqual(await requests(), [], '复制编号无需访问服务器');
+    assert.equal(await list.locator('b').textContent(), entry.name);
+    assert.match(await list.textContent(), /18446744073709551615/);
+    await click('#friendRefresh');
+    assert.deepEqual(await requests(), [query('list')]);
+    await reply('list', 'OK', [{...entry, presence:'ONLINE'}]);
+    assert.equal(await list.locator('.friend-presence').textContent(), '在线');
+    await click('#friendRefresh');
+    await click('#friendRefresh');
+    assert.deepEqual(await requests(), [query('list')], '重复点击不会触发并发查询');
+    await reply('list', 'UNAVAILABLE');
+    assert.match(await page.locator('#friendStatus').textContent(), /上次/);
+    assert.equal(await list.locator('b').textContent(), entry.name, '查询失败保留上次名单');
+    assert.equal(await list.locator('.friend-presence').textContent(), '状态未知',
+      '刷新失败后不能把之前的在线状态当作当前状态');
+    await click('[data-friend-action="remove"]');
+    await click('#friendCancel');
+    assert.deepEqual(await requests(), [], '取消删除时不修改好友关系');
+    await click('[data-friend-tab="add"]');
+    await page.locator('#friendRealm').fill(String(entry.realmId));
+    await page.locator('#friendTarget').fill('18446744073709551616');
+    await click('#friendApply');
+    assert.deepEqual(await requests(), [], '拒绝超出 uint64 的编号');
+    await page.locator('#friendTarget').fill(entry.id);
+    await click('#friendApply');
+    await click('#friendApply');
+    const writes = await requests();
+    assert.equal(writes.length, 1, '重复点击只能提交一次');
+    const [original] = writes;
+    assert.equal(original.op, 'friend');
+    assert.equal(original.action, 'apply');
+    assert.equal(original.realmId, entry.realmId);
+    assert.equal(original.targetId, entry.id);
+    assert.match(original.mutationId, /^[a-f0-9]{32}$/);
+    assert.equal(original.issuedAtMs, Date.parse('2026-01-01T00:01:00Z'));
+    await deliver({sceneChanged:true});
+    await notice(1, true, true);
+    assert.equal(await count.textContent(), '1');
+    assert.deepEqual(await requests(), [], '通知不能顶替尚未确认的写操作');
+    await reply('apply', 'UNAVAILABLE', [], true, false);
+    assert.deepEqual(await requests(), [{op:'state', waitForSceneChange:true}]);
+    await deliver(frame);
+    assert.equal(await page.locator('#friendApply').isDisabled(), true);
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [original]);
+    await reply('apply', 'BUSY', [], false, false);
+    assert.equal(await page.locator('#friendRetry').isVisible(), true, '本次繁忙不能确认上次结果');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [{op:'state'}], '场景可刷新，不能自动重放修改');
+    await deliver(frame);
+    assert.deepEqual(await requests(), [], '场景刷新完成后也不能自动重放修改');
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [original]);
+    await reply('apply', 'EXPIRED', [], false, false);
+    assert.equal(await page.locator('#friendRetry').isVisible(), true, '短暂时钟偏差不能确认上次结果');
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [original]);
+    await deliver({error:'与 Realm 的连接已中断，请重新登录'});
+    assert.equal(await page.locator('#friendRetry').isVisible(), true, '普通超时保留重新确认入口');
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [original]);
+    await page.evaluate(() => window.testSocket.onclose());
+    assert.equal(await page.locator('#friends').isVisible(), false);
+    assert.equal(await page.locator('#friendBtn').isDisabled(), true);
+    assert.equal(await badge.isVisible(), false);
+    await notice(5, true, true);
+    assert.equal(await badge.isVisible(), false, '离开 Realm 后忽略迟到的提醒');
+    const other = frame.self === '288' ? '289' : '288';
+    const alternate = {...frame, self:other, character:{...frame.character, id:other},
+      members:[{id:other, x:1, y:1}]};
+    await open(alternate);
+    await notice(9, true, true);
+    await reply('list');
+    assert.equal(await badge.isVisible(), false, '其他角色的提醒不能更新当前角色的角标');
+    assert.equal(await page.locator('#friendRetry').isVisible(), false, '不同角色不继承待确认操作');
+    assert.equal(await list.locator('[data-character-id]').count(), 0, '其他角色看不到之前的名单');
+    assert.equal((await list.textContent()).includes(entry.name), false);
+    await open(frame);
+    await reply('list');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [], '重新登录保留待确认操作，等用户选择重试');
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [original], '重试沿用原编号、时间和目标');
+    await reply('apply', 'BLOCKED', [], false, true);
+    assert.deepEqual(await requests(), [query('list')]);
+    await reply('list');
+    assert.equal(await page.locator('#friendRetry').isVisible(), false);
+    assert.match(await page.locator('#friendStatus').textContent(), /无法建立好友关系/);
+    await click('[data-friend-tab="requests"]');
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests', 'OK', [{...entry, presence:'ONLINE', expiresAtMs:entry.sinceMs + 86400000}]);
+    assert.equal(await list.locator('.friend-presence').count(), 0);
+    const times = await list.locator('.friend-info small').allTextContents();
+    assert.match(times[1], /^申请 .*\d{2}:\d{2}/);
+    assert.match(times[2], /^到期 .*\d{2}:\d{2}/);
+    assert.notEqual(times[1].slice(3), times[2].slice(3));
+    await click('[data-friend-action="block"]');
+    assert.deepEqual(await requests(), [], '拉黑必须先确认');
+    await click('#friendConfirm');
+    const [block] = await requests();
+    assert.equal(block.action, 'block');
+    assert.equal(block.realmId, entry.realmId);
+    assert.equal(block.targetId, entry.id);
+    assert.notEqual(block.mutationId, original.mutationId, '新操作不能复用先前的编号');
+    await notice(0, true, true);
+    await reply('block', 'OK', [], false, true);
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests', 'UNAVAILABLE');
+    assert.match(await page.locator('#friendStatus').textContent(), /已拉黑.*上次的名单/);
+    await click('[data-friend-tab="blocklist"]');
+    assert.deepEqual(await requests(), [query('blocklist')]);
+    const full = Array.from({length:256}, (_, i) => ({...entry, id:String(i + 1), name:'风'.repeat(16)}));
+    full[0].sinceMs = 2 ** 63;
+    await reply('blocklist', 'OK', full);
+    assert.equal(await list.locator('li[data-character-id]').count(), 256);
+    assert.match(await list.locator('li').first().textContent(), /时间未知/);
+    await list.locator('[data-friend-action="unblock"]').last().evaluate(button => button.click());
+    const [unblock] = await requests();
+    assert.equal(unblock.targetId, '256');
+    assert.equal(unblock.action, 'unblock');
+    await reply('unblock', 'OK', [], false, true);
+    assert.deepEqual(await requests(), [query('blocklist')]);
+    await reply('blocklist', 'OK', full.slice(0, -1));
+    assert.equal(await list.locator('[data-character-id="256"]').count(), 0);
+    assert.equal(await page.locator('#friends').evaluate(d => d.scrollWidth <= d.clientWidth), true);
+    await page.setViewportSize({width:320, height:600});
+    await page.emulateMedia({colorScheme:'dark'});
+    await notice(256, true, true);
+    assert.equal(await count.textContent(), '256');
+    assert.equal(await page.locator('#friends').evaluate(d => d.scrollWidth <= d.clientWidth), true);
+    assert.deepEqual(await requests(), [], '黑名单不会因好友或申请的变动触发读取');
+
+    await open(frame);
+    await notice(1, true, true);
+    await notice(2, true, false);
+    await notice(257, true, false);
+    assert.equal(await count.textContent(), '2');
+    assert.equal(await badge.textContent(), '2');
+    assert.match(await alert.textContent(), /收到好友申请.*2 条待处理/);
+    assert.deepEqual(await requests(), [], '名单查询未结束时只记录变更');
+    await reply('list', 'OK', [entry]);
+    await page.clock.runFor(249);
+    assert.deepEqual(await requests(), []);
+    await page.clock.runFor(1);
+    assert.deepEqual(await requests(), [query('list')], '申请数量更新不能覆盖先前的好友变更');
+    for (let i = 0; i < 20; i++) await notice(2, false, true);
+    await reply('list', 'OK', [{...entry, presence:'ONLINE'}]);
+    assert.equal(await list.locator('.friend-presence[data-presence="ONLINE"]').textContent(), '在线');
+    await page.clock.runFor(250);
+    assert.deepEqual(await requests(), [query('list')], '连续提醒合并为一次读取');
+    await reply('list', 'OK', [{...entry, presence:'OFFLINE'}]);
+    assert.equal(await list.locator('.friend-presence[data-presence="OFFLINE"]').textContent(), '离线');
+    await click('[data-friend-action="remove"]');
+    await notice(2, false, true);
+    await page.clock.runFor(250);
+    assert.deepEqual(await requests(), [], '确认操作期间不替换名单');
+    await click('#friendCancel');
+    assert.deepEqual(await requests(), [query('list')]);
+    await reply('list', 'OK', [entry]);
+    await click('#friendClose');
+    await notice(3, true, true);
+    assert.equal(await badge.textContent(), '3');
+    assert.match(await alert.textContent(), /3 条待处理/);
+    assert.deepEqual(await requests(), [], '关闭好友面板只提示待处理条数');
+    await notice(3, false, true);
+    assert.match(await alert.textContent(), /收到好友申请/, '上下线不改变申请提示');
+    await notice(3, true, false);
+    assert.equal(await alert.textContent(), '好友申请 · 仍有 3 条待处理', '等量换人也提醒');
+    await notice(3, true, true);
+    assert.equal(await alert.textContent(), '好友申请 · 仍有 3 条待处理', '重新同步不误报新增');
+    assert.deepEqual(await requests(), [], '关闭面板时等量换人也不查询名单');
+    await notice(0, true, false);
+    assert.equal(await badge.isVisible(), false);
+    assert.equal(await alert.textContent(), '');
+
+    const startNoticeRead = async (tab = 'list') => {
+      await open(frame);
+      await reply('list', 'OK', [{...entry, presence:'ONLINE'}]);
+      if (tab === 'requests') {
+        await click('[data-friend-tab="requests"]');
+        assert.deepEqual(await requests(), [query(tab)]);
+        await reply(tab);
+      }
+      await notice(tab === 'requests' ? 1 : 0, tab === 'requests', tab === 'list');
+      await page.clock.runFor(250);
+      assert.deepEqual(await requests(), [query(tab)]);
+    };
+    await startNoticeRead();
+    await reply('list', 'BUSY');
+    await page.clock.runFor(499);
+    assert.deepEqual(await requests(), [], '通知触发的查询遇忙后延迟补读');
+    await page.clock.runFor(1);
+    assert.deepEqual(await requests(), [query('list')], '没有新通知也会补读一次');
+    await reply('list', 'OK', [{...entry, presence:'OFFLINE'}]);
+    assert.equal(await list.locator('.friend-presence').textContent(), '离线');
+
+    await startNoticeRead('requests');
+    await reply('requests', 'UNAVAILABLE');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests', 'BUSY');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [{op:'state'}]);
+    await deliver(frame);
+    assert.deepEqual(await requests(), [], '补读再次失败后停止重试');
+    await notice(2, true, false);
+    assert.deepEqual(await requests(), [query('requests')], '后续通知仍能触发读取');
+    await reply('requests', 'BUSY');
+    await notice(3, true, false);
+    await page.clock.runFor(250);
+    assert.deepEqual(await requests(), [query('requests')], '新通知覆盖尚未发出的补读');
+    await notice(4, true, false);
+    await reply('requests', 'UNAVAILABLE');
+    await page.clock.runFor(250);
+    assert.deepEqual(await requests(), [query('requests')], '查询失败不会丢掉在途期间的新通知');
+    await reply('requests');
+
+    await startNoticeRead();
+    await reply('list', 'UNAVAILABLE');
+    await click('[data-friend-tab="requests"]');
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests', 'BUSY');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [], '切换分类取消补读，手动查询遇忙也不自动重试');
+
+    await startNoticeRead();
+    await page.evaluate(() => {
+      document.getElementById('friendClose').click();
+      document.getElementById('friendBtn').click();
+    });
+    assert.equal(await page.locator('#friends').isVisible(), true);
+    await reply('list', 'BUSY');
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [], '重新打开面板不会沿用关闭前的补读');
+
+    await startNoticeRead();
+    await reply('list', 'BUSY');
+    await deliver(alternate);
+    assert.equal(await page.locator('#friends').isVisible(), false);
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [], '换角色时取消原角色尚未发出的补读');
+
+    await open(frame);
+    await reply('list');
+    await click('[data-friend-tab="requests"]');
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests');
+    const visibility = hidden => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', {configurable:true, value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    await visibility(true);
+    await notice(1, true, false);
+    await notice(2, true, true);
+    await page.clock.runFor(500);
+    assert.deepEqual(await requests(), [], '后台窗口不查询好友数据');
+    await visibility(false);
+    assert.deepEqual(await requests(), [query('requests')], '返回前台只重读当前分类');
+    await reply('requests', 'OK', [entry]);
+    assert.equal(await count.textContent(), '2', '名单回包不能覆盖通知中的待处理数');
+    await notice(2, false, true);
+    await page.clock.runFor(300);
+    assert.deepEqual(await requests(), [], '在线状态变化不重读申请');
+    await click('[data-friend-action="reject"]');
+    const [reject] = await requests();
+    assert.equal(reject.action, 'reject');
+    await notice(0, true, false);
+    await reply('reject', 'UNAVAILABLE', [], true, false);
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests');
+    assert.match(await page.locator('#friendStatus').textContent(), /重试原操作/);
+    await click('#friendRetry');
+    assert.deepEqual(await requests(), [reject], '收到变更通知也不能代替原操作的确认');
+    await reply('reject', 'OK', [], false, true);
+    assert.deepEqual(await requests(), [query('requests')]);
+    await reply('requests');
+    await notice(1, true, false);
+    await page.evaluate(() => window.testSocket.onclose());
+    await page.clock.runFor(1500);
+    assert.equal(await badge.isVisible(), false);
+    assert.equal(await alert.textContent(), '');
+    assert.equal(await page.locator('#friends').isVisible(), false);
+    assert.deepEqual(await requests(), [], '断线后不再显示提醒或执行延迟读取');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}

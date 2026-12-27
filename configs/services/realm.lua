@@ -1,3 +1,5 @@
+local enable_friends = false
+
 return {
     logging = {
         service_name = "realm",
@@ -34,6 +36,13 @@ return {
                 server_identity = "chat-dev-01.chat.service",
                 host = "127.0.0.1", port = 7300, channels = {0, 1, 2} } },
         },
+        friends = {
+            enabled = enable_friends,
+            ca_file_environment = "REALMMESH_SERVICE_CA_FILE",
+            certificate_file_environment = "REALMMESH_REALM_CERTIFICATE_FILE",
+            private_key_file_environment = "REALMMESH_REALM_PRIVATE_KEY_FILE",
+            server_identities = { ["friend-dev-01"] = "friend-dev-01.friend.service" },
+        },
         data_workers = 4,
         data_request_timeout_ms = 6000,
         data_cleanup_reserve_ms = 1000,
@@ -56,7 +65,7 @@ return {
             listen_address = "0.0.0.0",
             listen_port = 7100,
             max_sessions = 10000,
-            max_payload_size = 4096,
+            max_payload_size = enable_friends and 32768 or 4096,
             max_pending_output_bytes = 1048576,
             handshake_timeout_ms = 3000,
             idle_timeout_ms = 30000,

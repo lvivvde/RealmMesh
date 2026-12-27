@@ -56,3 +56,11 @@ realm_add_gtest(queue_service_test
     LABELS integration
     DISCOVER_PROPERTIES RUN_SERIAL TRUE TIMEOUT 15
 )
+
+add_executable(queue_replica_probe EXCLUDE_FROM_ALL queue_replica_probe.cpp)
+target_compile_features(queue_replica_probe PRIVATE cxx_std_20)
+target_link_libraries(queue_replica_probe PRIVATE
+    realm_queue_service
+    nlohmann_json::nlohmann_json
+)
+add_dependencies(queue_replica_probe realm_mesh realmmesh_test_tls_identity)

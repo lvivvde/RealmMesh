@@ -3,6 +3,7 @@ add_library(realm_game_common
     src/character_worker_ipc_posix.cpp
     src/account_store.cpp
     src/chat_protocol.cpp
+    src/friend_protocol.cpp
     src/friend_rpc.cpp
     src/admission_grant.cpp
     src/admission_security_config.cpp

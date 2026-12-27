@@ -22,7 +22,7 @@ def allocate_ports(web_port):
     # 同时持有所有候选端口，避免操作系统在同一组配置内重复分配。
     names = ("etcd", "peer", "login", "queue", "realm", "gateway", "scene", "scene2",
              "login_metrics", "queue_metrics", "realm_metrics", "gateway_metrics",
-             "scene_metrics", "scene2_metrics")
+             "scene_metrics", "scene2_metrics", "friend", "friend_metrics")
     with ExitStack() as stack:
         web = stack.enter_context(socket.socket())
         web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -74,7 +74,7 @@ def configure(directory, ports, database, catalog_path):
     config = directory / "configs"
     shutil.copytree(ROOT / "configs", config, ignore=shutil.ignore_patterns("logs", "data"))
     changes = {
-        "main.config": {'{ name = "login_verify" },': '{ name = "scene" },\n        { name = "login_verify" },'},
+        "main.config": {'{ name = "login_verify" },': '{ name = "scene" },\n        { name = "friend" },\n        { name = "login_verify" },'},
         "common/discovery.lua": {"enabled = false": "enabled = true", ":2379": f":{ports['etcd']}"},
         "common/player_data.lua": {'database = "realmmesh"': f'database = "{database}"'},
         "services/login_verify.lua": {"listen_port = 0,": f"listen_port = {ports['login']},",
@@ -83,6 +83,7 @@ def configure(directory, ports, database, catalog_path):
                                "metrics_port = 9105": f"metrics_port = {ports['queue_metrics']}",
                                ":2379": f":{ports['etcd']}"},
         "services/realm.lua": {
+            "enable_friends = false": "enable_friends = true",
             "    realm = {": "    realm = {\n        " + npc_config(catalog_path),
             "scene = {\n            enabled = false": "scene = {\n            enabled = true",
             "port = 7200": f"port = {ports['scene']}",
@@ -100,6 +101,8 @@ def configure(directory, ports, database, catalog_path):
             "listen_port = 8000": f"listen_port = {ports['gateway']}",
             "metrics_port = 9103": f"metrics_port = {ports['gateway_metrics']}",
         },
+        "services/friend.lua": {"listen_port = 7400": f"listen_port = {ports['friend']}",
+                                "metrics_port = 9108": f"metrics_port = {ports['friend_metrics']}"},
         "services/scene.lua": {"listen_port = 7200": f"listen_port = {ports['scene']}",
                                "metrics_port = 9106": f"metrics_port = {ports['scene_metrics']}"},
     }
@@ -135,7 +138,9 @@ console.log(JSON.stringify([d,x].map(v=>Buffer.from(v,'base64url').toString('hex
     for name, filename in {"TLS_CERTIFICATE_FILE":"edge.pem", "TLS_PRIVATE_KEY_FILE":"edge.key",
                            "SERVICE_CA_FILE":"ca.pem", "SCENE_CERTIFICATE_FILE":"scene.pem",
                            "SCENE_PRIVATE_KEY_FILE":"scene.key", "REALM_CERTIFICATE_FILE":"realm.pem",
-                           "REALM_PRIVATE_KEY_FILE":"realm.key"}.items():
+                           "REALM_PRIVATE_KEY_FILE":"realm.key",
+                           "FRIEND_CERTIFICATE_FILE":"friend.pem",
+                           "FRIEND_PRIVATE_KEY_FILE":"friend.key"}.items():
         env["REALMMESH_" + name] = str(tls / filename)
     return env
 
@@ -201,7 +206,7 @@ def run(preset, local_mongodb):
                                    REALMMESH_SCENE_PRIVATE_KEY_FILE=str(directory / "tls/scene2.key")))
             wait_port(shard, ports["scene2"])
             services = start([*mesh_command, "--config", config], env=env)
-            for name in ["login", "queue", "realm", "scene", "gateway"]:
+            for name in ["login", "queue", "realm", "scene", "friend", "gateway"]:
                 wait_port(services, ports[name])
             web = start([*db_wrapper, "node", DEMO/"server.mjs", client,
                          *(str(ports[name]) for name in ("login", "queue", "gateway"))], env=client_env)

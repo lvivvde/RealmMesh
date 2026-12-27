@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,11 @@ struct RealmConfig {
         std::string ca_file, certificate_file, private_key_file;
         std::vector<ChatTarget> targets;
     } chat;
+    struct Friends {
+        bool enabled{false};
+        std::string ca_file, certificate_file, private_key_file;
+        std::map<std::string, std::string> server_identities;
+    } friends;
     std::filesystem::path training_rule_file;
     std::size_t data_workers{4};
     std::chrono::milliseconds data_request_timeout{6000};

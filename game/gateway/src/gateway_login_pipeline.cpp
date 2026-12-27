@@ -572,6 +572,7 @@ private:
                     *endpoint,
                     frame.verification_now));
             if (result == PrimaryTransportResult::Queued) {
+                ++handoffs_total_;
                 session.stage = PublicStage::HandedOff;
                 session.handoff_deadline = frame.now + config_.handoff_grace;
                 if (logger_ != nullptr) {
@@ -790,6 +791,8 @@ private:
             static_cast<double>(fetch_free()),
             {{"kind", "fetch_free"}});
         metrics_->counter_set(
+            "edge_handoffs_total", static_cast<double>(handoffs_total_));
+        metrics_->counter_set(
             "edge_fetch_retry_total", static_cast<double>(fetch_retry_total_));
         metrics_->counter_set(
             "edge_jti_replay_rejected_total",
@@ -878,6 +881,7 @@ private:
     std::uint64_t fetch_used_{0};
     std::uint64_t next_attempt_id_{1};
     std::uint64_t next_admission_attempt_id_{1};
+    std::uint64_t handoffs_total_{0};
     std::uint64_t fetch_retry_total_{0};
     std::uint64_t replay_rejections_{0};
     std::uint64_t fetch_submit_backpressure_{0};

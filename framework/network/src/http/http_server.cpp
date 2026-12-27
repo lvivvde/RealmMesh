@@ -43,7 +43,7 @@ HttpServer::HttpServer(
     : config_(std::move(config)),
       handler_(std::move(handler)),
       tls_context_(config_.tls_identity),
-      listener_(address, port),
+      listener_(address, port, config_.listen_backlog),
       event_loop_(make_default_event_loop()) {
     event_loop_->add(
         to_event_loop_handle(listener_.native_handle()), EventInterest::Read);
@@ -55,22 +55,26 @@ std::uint16_t HttpServer::local_port() const noexcept {
     return listener_.local_port();
 }
 
-void HttpServer::poll_once(std::chrono::milliseconds timeout) {
-    const auto earliest = time_to_earliest_deadline();
-    const auto wait = std::min(timeout, earliest);
-    const auto ready_events = event_loop_->wait(wait);
+void HttpServer::poll_once(
+    std::chrono::milliseconds timeout, std::size_t max_rounds) {
+    auto wait = std::min(timeout, time_to_earliest_deadline());
     const auto listener_handle =
         to_event_loop_handle(listener_.native_handle());
-    for (const auto& ready : ready_events) {
-        if (ready.handle == listener_handle) {
-            if (ready.readable) {
-                accept_connections();
+    for (std::size_t round = 0; round < max_rounds; ++round) {
+        const auto ready_events = event_loop_->wait(wait);
+        if (ready_events.empty()) break;
+        wait = std::chrono::milliseconds::zero();
+        for (const auto& ready : ready_events) {
+            if (ready.handle == listener_handle) {
+                if (ready.readable) {
+                    accept_connections();
+                }
+                continue;
             }
-            continue;
-        }
-        const auto found = connections_.find(ready.handle);
-        if (found != connections_.end()) {
-            service_connection(found->second, ready);
+            const auto found = connections_.find(ready.handle);
+            if (found != connections_.end()) {
+                service_connection(found->second, ready);
+            }
         }
     }
     sweep_deadlines();

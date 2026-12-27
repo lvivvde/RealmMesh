@@ -1,14 +1,14 @@
 #include "realmmesh/loadgen/loadgen.hpp"
 
+#include "realmmesh/loadgen/detail/realm_session_hold.hpp"
 #include "realmmesh/loadgen/login_chain_metrics.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -118,109 +118,127 @@ std::string LoadgenReport::render() const {
     return text;
 }
 
-namespace {
+namespace detail {
 
-class RealmSessionHold final {
-public:
-    RealmSessionHold(const LoadgenConfig& config, LoadgenReport& report,
-                     client::TimePoint started, std::uint64_t workers)
-        : config_(config), report_(report), started_(started), workers_(workers) {}
+RealmSessionHold::RealmSessionHold(
+    const LoadgenConfig& config, LoadgenReport& report,
+    client::TimePoint started, std::uint64_t workers)
+    : config_(config), report_(report), started_(started), workers_(workers) {}
 
-    void enter(std::unique_ptr<client::RealmSession> session,
-               client::TimePoint login_deadline) {
-        const auto now = client::Clock::now();
-        {
-            std::scoped_lock lock{mutex_};
-            ++report_.realm_entered;
-            report_.peak_realm_sessions =
-                std::max(report_.peak_realm_sessions, ++active_);
-            report_.last_realm_entry_ms = std::max(
-                report_.last_realm_entry_ms,
-                std::chrono::duration<double, std::milli>(now - started_).count());
-        }
-        const bool once = config_.realm_hold.count() == 0;
-        probe(std::move(session),
-              once ? login_deadline : std::min(login_deadline, now + probe_timeout),
-              once);
-    }
+bool RealmSessionHold::wait_for_start(client::TimePoint scheduled) {
+    std::unique_lock lock{mutex_};
+    return !workers_ready_.wait_until(lock, scheduled, [&] { return failure_ != nullptr; });
+}
 
-    void worker_finished() {
-        if (config_.realm_hold.count() == 0) return;
+void RealmSessionHold::enter(
+    std::unique_ptr<client::RealmSession> session, client::TimePoint login_deadline) {
+    const auto now = client::Clock::now();
+    {
         std::scoped_lock lock{mutex_};
-        if (--workers_ == 0) {
-            until_ = client::Clock::now() + config_.realm_hold;
-            ready_.notify_one();
-        }
+        ++report_.realm_entered;
+        report_.peak_realm_sessions =
+            std::max(report_.peak_realm_sessions, ++active_);
+        report_.last_realm_entry_ms = std::max(
+            report_.last_realm_entry_ms,
+            std::chrono::duration<double, std::milli>(now - started_).count());
     }
+    const bool once = config_.realm_hold.count() == 0;
+    probe(std::move(session),
+          once ? login_deadline : std::min(login_deadline, now + probe_timeout),
+          once);
+}
 
-    void maintain() {
-        if (config_.realm_hold.count() == 0) return;
-        std::unique_lock lock{mutex_};
-        while (workers_ != 0 || !sessions_.empty()) {
-            if (sessions_.empty()) {
-                ready_.wait(lock);
-                continue;
-            }
-            const auto next = std::min(until_, sessions_.front().due);
-            const auto now = client::Clock::now();
-            if (now < next) {
-                ready_.wait_until(lock, next);
-                continue;
-            }
-            auto session = std::move(sessions_.front().session);
-            sessions_.pop_front();
-            const bool final = now >= until_;
-            const auto deadline = std::min(now, until_) + probe_timeout;
-            lock.unlock();
-            probe(std::move(session), deadline, final);
-            lock.lock();
-        }
-    }
-
-private:
-    void probe(std::unique_ptr<client::RealmSession> session,
-               client::TimePoint deadline, bool final) {
-        const auto started = client::Clock::now();
-        const bool ok = started < deadline && session->heartbeat(deadline);
-        const auto ended = client::Clock::now();
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(ended - started).count();
-        if (final || !ok) session->close();
-
-        std::scoped_lock lock{mutex_};
-        if (ok) {
-            report_.heartbeat.record_success(elapsed);
-        } else {
-            report_.heartbeat.record_failure(
-                ended >= deadline ? FailureKind::RealmTimeout : FailureKind::ConnectionError,
-                elapsed);
-            ++report_.unexpected_disconnects;
-        }
-        if (final || !ok) {
-            --active_;
-            return;
-        }
-        sessions_.push_back({client::Clock::now() + config_.heartbeat_interval,
-                             std::move(session)});
+void RealmSessionHold::worker_finished() {
+    if (config_.realm_hold.count() == 0) return;
+    std::unique_lock lock{mutex_};
+    if (--workers_ == 0) {
+        until_ = client::Clock::now() + config_.realm_hold;
         ready_.notify_one();
+        workers_ready_.notify_all();
+        return;
     }
+    workers_ready_.wait(lock, [&] { return failure_ || workers_ == 0; });
+    workers_ready_.wait_until(lock, until_, [&] { return failure_ || active_ == 0; });
+    while (!failure_ && !sessions_.empty()) {
+        probe_front(lock, until_);
+    }
+}
 
-    struct Pending final {
-        client::TimePoint due;
-        std::unique_ptr<client::RealmSession> session;
-    };
+void RealmSessionHold::maintain() {
+    if (config_.realm_hold.count() == 0) return;
+    std::unique_lock lock{mutex_};
+    while (!failure_ && (workers_ != 0 || !sessions_.empty())) {
+        if (sessions_.empty()) {
+            ready_.wait(lock);
+            continue;
+        }
+        const auto next = std::min(until_, sessions_.front().due);
+        const auto now = client::Clock::now();
+        if (now < next) {
+            ready_.wait_until(lock, next);
+            continue;
+        }
+        probe_front(lock, now);
+    }
+}
 
-    static constexpr auto probe_timeout = std::chrono::seconds{3};
-    const LoadgenConfig& config_;
-    LoadgenReport& report_;
-    const client::TimePoint started_;
-    std::uint64_t workers_;
-    std::uint64_t active_{0};
-    std::mutex mutex_;
-    std::condition_variable ready_;
-    std::deque<Pending> sessions_;
-    client::TimePoint until_{client::TimePoint::max()};
-};
+void RealmSessionHold::cancel(std::exception_ptr failure) {
+    std::scoped_lock lock{mutex_};
+    if (!failure_) failure_ = std::move(failure);
+    ready_.notify_one();
+    workers_ready_.notify_all();
+}
+
+void RealmSessionHold::rethrow_if_failed() {
+    if (!failure_) return;
+    for (auto& pending : sessions_) pending.session->close();
+    std::rethrow_exception(failure_);
+}
+
+void RealmSessionHold::probe_front(
+    std::unique_lock<std::mutex>& lock, client::TimePoint now) {
+    auto session = std::move(sessions_.front().session);
+    sessions_.pop_front();
+    const bool final = now >= until_;
+    const auto deadline = std::min(now, until_) + probe_timeout;
+    lock.unlock();
+    probe(std::move(session), deadline, final);
+    lock.lock();
+}
+
+void RealmSessionHold::probe(
+    std::unique_ptr<client::RealmSession> session, client::TimePoint deadline, bool final) {
+    const auto started = client::Clock::now();
+    bool ok;
+    try {
+        ok = started < deadline && session->heartbeat(deadline);
+    } catch (...) {
+        session->close();
+        throw;
+    }
+    const auto ended = client::Clock::now();
+    ok = ok && ended < deadline;
+    const auto elapsed =
+        std::chrono::duration<double, std::milli>(ended - started).count();
+    if (final || !ok) session->close();
+
+    std::scoped_lock lock{mutex_};
+    if (ok) {
+        report_.heartbeat.record_success(elapsed);
+    } else {
+        report_.heartbeat.record_failure(
+            ended >= deadline ? FailureKind::RealmTimeout : FailureKind::ConnectionError,
+            elapsed);
+        ++report_.unexpected_disconnects;
+    }
+    if (final || !ok) {
+        if (--active_ == 0 && workers_ == 0) workers_ready_.notify_all();
+        return;
+    }
+    sessions_.push_back({client::Clock::now() + config_.heartbeat_interval,
+                         std::move(session)});
+    ready_.notify_one();
+}
 
 }
 
@@ -298,14 +316,18 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
     const auto slot_count = static_cast<std::uint64_t>(
         config.concurrency == 0 ? 1 : config.concurrency);
     const auto worker_count = std::min(slot_count, config.robots);
-    RealmSessionHold sessions(config, report, started, worker_count);
+    detail::RealmSessionHold sessions(config, report, started, worker_count);
     std::atomic<std::uint64_t> next_robot{0};
     std::vector<std::thread> workers;
     workers.reserve(static_cast<std::size_t>(worker_count));
     ThreadJoiner joiner{workers};
 
-    for (std::uint64_t slot = 0; slot < worker_count; ++slot) {
-        workers.emplace_back([&] {
+    const auto cancel = [&] {
+        next_robot.store(config.robots, std::memory_order_relaxed);
+        sessions.cancel(std::current_exception());
+    };
+    const auto run_worker = [&] {
+        try {
             for (;;) {
                 const std::uint64_t index =
                     next_robot.fetch_add(1, std::memory_order_relaxed);
@@ -325,7 +347,7 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                         ++report.skipped;
                         continue;
                     }
-                    std::this_thread::sleep_until(started + delay);
+                    if (!sessions.wait_for_start(started + delay)) return;
                 }
                 if (std::chrono::steady_clock::now() >= deadline) {
                     std::scoped_lock lock{report_mutex};
@@ -394,10 +416,20 @@ LoadgenReport run_loadgen(const LoadgenConfig& config) {
                     report.number_tokens.push_back(std::move(number_token));
                 }
             }
-        });
+        } catch (...) {
+            cancel();
+        }
+    };
+    try {
+        for (std::uint64_t slot = 0; slot < worker_count; ++slot) {
+            workers.emplace_back(run_worker);
+        }
+        sessions.maintain();
+    } catch (...) {
+        cancel();
     }
-    sessions.maintain();
     joiner.join();
+    sessions.rethrow_if_failed();
     if (config.target == LoadgenLoginTarget::Full) {
         report.completed = report.realm_entered - report.unexpected_disconnects;
     }

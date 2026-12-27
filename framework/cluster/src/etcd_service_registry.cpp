@@ -8,14 +8,17 @@
 #include <charconv>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace realm::cluster {
 
@@ -33,29 +36,36 @@ namespace {
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
+std::string etcd_tls_file(const char* variable) {
+    const char* file = std::getenv(variable);
+    if (file == nullptr || *file == '\0') {
+        throw std::invalid_argument(std::string{"HTTPS etcd requires "} + variable);
+    }
+    return file;
+}
+
 class EtcdHttpClient final : public IEtcdHttpClient {
 public:
     EtcdHttpClient(std::string endpoint, std::chrono::milliseconds timeout)
         : endpoint_(std::move(endpoint)),
-          timeout_(timeout) {}
+          timeout_(timeout) {
+        if (endpoint_.starts_with("https://")) {
+            ca_ = etcd_tls_file("REALMMESH_ETCD_CA_FILE");
+            certificate_ = etcd_tls_file("REALMMESH_ETCD_CERTIFICATE_FILE");
+            key_ = etcd_tls_file("REALMMESH_ETCD_PRIVATE_KEY_FILE");
+        }
+    }
 
     std::optional<std::string> post(
         std::string_view path,
         std::string_view json_body,
         std::string* error) override {
-        httplib::Client client(endpoint_);
-        const auto seconds =
-            std::chrono::duration_cast<std::chrono::seconds>(timeout_);
-        const auto microseconds =
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                timeout_ - seconds);
-        client.set_connection_timeout(
-            seconds.count(), static_cast<time_t>(microseconds.count()));
-        client.set_read_timeout(
-            seconds.count(), static_cast<time_t>(microseconds.count()));
-        client.set_write_timeout(
-            seconds.count(), static_cast<time_t>(microseconds.count()));
-        const auto response = client.Post(
+        auto client = acquire();
+        if (!client) {
+            if (error != nullptr) *error = "invalid etcd endpoint or TLS identity";
+            return std::nullopt;
+        }
+        const auto response = client->Post(
             std::string(path), std::string(json_body), "application/json");
         if (!response) {
             if (error != nullptr) {
@@ -72,12 +82,49 @@ public:
             }
             return std::nullopt;
         }
+        if (!ca_.empty()) {
+            std::lock_guard lock{mutex_};
+            if (idle_.size() < max_idle) idle_.push_back(std::move(client));
+        }
         return response->body;
     }
 
 private:
+    std::unique_ptr<httplib::Client> acquire() {
+        const bool require_tls = !ca_.empty();
+        if (require_tls) {
+            std::lock_guard lock{mutex_};
+            if (!idle_.empty()) {
+                auto client = std::move(idle_.back());
+                idle_.pop_back();
+                return client;
+            }
+        }
+        auto client = std::make_unique<httplib::Client>(endpoint_, certificate_, key_);
+        if (!client->is_valid() || (client->tls_context() != nullptr) != require_tls) return {};
+        if (require_tls) {
+            client->enable_system_ca(false);
+            client->set_ca_cert_path(ca_);
+            client->enable_server_certificate_verification(true);
+            client->enable_server_hostname_verification(true);
+            client->set_keep_alive(true);
+            client->set_tcp_nodelay(true);
+            client->set_default_headers({{"Expect", "100-continue"}});
+        }
+        client->set_connection_timeout(timeout_);
+        client->set_read_timeout(timeout_);
+        client->set_write_timeout(timeout_);
+        return client;
+    }
+
+    static constexpr std::size_t max_idle = 4;
+    std::mutex mutex_;
+    std::vector<std::unique_ptr<httplib::Client>> idle_;
     std::string endpoint_;
     std::chrono::milliseconds timeout_;
+    std::string ca_;
+    std::string certificate_;
+    std::string key_;
 };
 
 
@@ -223,14 +270,15 @@ std::optional<std::int64_t> json_integer(const Json& value) {
     return result;
 }
 
+bool valid_revision(const Json& response) {
+    return response.contains("header") && response.at("header").contains("revision") &&
+           json_integer(response.at("header").at("revision")).value_or(0) > 0;
+}
+
 std::optional<std::int64_t> range_count(const Json& response) {
-    if (response.contains("error") ||
-        !response.contains("header") ||
-        !response.at("header").contains("revision") ||
+    if (!valid_revision(response) ||
         (response.contains("more") && response.at("more") != false))
         return std::nullopt;
-    const auto revision = json_integer(response.at("header").at("revision"));
-    if (!revision || *revision <= 0) return std::nullopt;
     if (!response.contains("count")) return 0;
     const auto count = json_integer(response.at("count"));
     if (!count || *count < 0) return std::nullopt;
@@ -325,7 +373,9 @@ public:
         if (!lease.has_value()) return {RegistryStatus::Unavailable};
 
         const auto key = instance_key(instance);
-        const auto status = publish_instance(instance, key, *lease);
+        const auto status = transact(
+            key, std::nullopt,
+            Json::array({leased_put(key, encode_instance(instance).dump(), *lease)}));
         if (status != RegistryStatus::Success) {
             static_cast<void>(revoke_lease(*lease));
             return {status};
@@ -341,7 +391,7 @@ public:
                 *lease,
                 lease_ttl,
                 Clock::now() + refresh_delay(lease_ttl),
-                {},
+                std::make_shared<LeasedKeys>(),
             });
         return {RegistryStatus::Success, id};
     }
@@ -357,82 +407,55 @@ public:
 
         const auto new_lease = grant_lease(registration.lease_ttl);
         if (!new_lease.has_value()) return false;
-        auto status = publish_instance(
-            registration.instance, registration.key, *new_lease,
-            registration.lease_id);
-        if (status == RegistryStatus::AlreadyExists)
-            status = publish_instance(
-                registration.instance, registration.key, *new_lease);
-        if (status != RegistryStatus::Success) {
-            static_cast<void>(revoke_lease(*new_lease));
-            return false;
-        }
-        Json response;
-        for (const auto& [leased_key, leased_value] :
-             registration.leased_keys) {
-            const Json leased_request = {
-                {"key", base64_encode(leased_key)},
-                {"value", base64_encode(leased_value)},
-                {"lease", std::to_string(*new_lease)},
-            };
-            if (!call("/v3/kv/put", leased_request, response)) {
-                static_cast<void>(revoke_lease(*new_lease));
-                return false;
-            }
-        }
-
-        std::optional<std::int64_t> old_lease;
-        {
-            const std::scoped_lock lock(mutex_);
-            const auto found = registrations_.find(registration_id);
-            if (found != registrations_.end()) {
-                old_lease = std::exchange(found->second.lease_id, *new_lease);
-                found->second.next_refresh =
-                    Clock::now() + refresh_delay(found->second.lease_ttl);
-            }
-        }
-        static_cast<void>(revoke_lease(old_lease.value_or(*new_lease)));
-        return old_lease.has_value();
+        const auto result = renew(registration_id, registration, *new_lease);
+        if (result.retired) static_cast<void>(revoke_lease(*result.retired));
+        return result.confirmed;
     }
 
     bool put_leased(
         RegistrationId registration_id,
         std::string_view key,
         std::string_view value) {
+        const auto keys = leased_keys(registration_id);
+        if (!keys) return false;
+        const std::scoped_lock write(keys->mutex);
+        if (!keys->owner_confirmed || key.empty()) return false;
+        std::string owner;
         std::int64_t lease_id = 0;
         {
             const std::scoped_lock lock(mutex_);
             const auto found = registrations_.find(registration_id);
             if (found == registrations_.end()) return false;
+            owner = found->second.key;
             lease_id = found->second.lease_id;
         }
 
-        Json response;
-        const Json request = {
-            {"key", base64_encode(key)},
-            {"value", base64_encode(value)},
-            {"lease", std::to_string(lease_id)},
-        };
-        if (!call("/v3/kv/put", request, response)) return false;
-
-        const std::scoped_lock lock(mutex_);
-        const auto found = registrations_.find(registration_id);
-        if (found == registrations_.end()) return true;
-        found->second.leased_keys.insert_or_assign(
-            std::string(key), std::string(value));
+        if (key == owner ||
+            transact(owner, lease_id, Json::array({leased_put(key, value, lease_id)})) !=
+                RegistryStatus::Success)
+            return false;
+        keys->values.insert_or_assign(std::string(key), std::string(value));
         return true;
     }
 
     bool unregister_instance(RegistrationId registration_id) {
+        const auto keys = leased_keys(registration_id);
+        if (!keys) return false;
         std::int64_t lease_id = 0;
+        std::vector<std::int64_t> unconfirmed;
         {
+            const std::scoped_lock write(keys->mutex);
             const std::scoped_lock lock(mutex_);
             const auto found = registrations_.find(registration_id);
             if (found == registrations_.end()) return false;
             lease_id = found->second.lease_id;
+            unconfirmed = std::move(keys->unconfirmed);
             registrations_.erase(found);
         }
-        return revoke_lease(lease_id);
+        bool cleared = true;
+        for (const auto lease : unconfirmed)
+            if (!revoke_lease(lease)) cleared = false;
+        return revoke_lease(lease_id) && cleared;
     }
 
     std::optional<bool> registration_exists(
@@ -561,13 +584,25 @@ public:
     }
 
 private:
+    struct LeasedKeys {
+        std::mutex mutex;
+        std::map<std::string, std::string> values;
+        std::vector<std::int64_t> unconfirmed;
+        bool owner_confirmed{true};
+    };
+
+    struct Renewal {
+        bool confirmed;
+        std::optional<std::int64_t> retired;
+    };
+
     struct Registration {
         ServiceInstance instance;
         std::string key;
         std::int64_t lease_id;
         std::chrono::seconds lease_ttl;
         Clock::time_point next_refresh;
-        std::map<std::string, std::string> leased_keys;
+        std::shared_ptr<LeasedKeys> leased_keys;
     };
 
     struct Watch {
@@ -649,6 +684,10 @@ private:
         }
         try {
             response = Json::parse(*body);
+            if (!response.is_object() || response.contains("error")) {
+                set_error("invalid etcd response");
+                return false;
+            }
             return true;
         } catch (const Json::exception& exception) {
             set_error(
@@ -657,35 +696,114 @@ private:
         }
     }
 
-    RegistryStatus publish_instance(
-        const ServiceInstance& instance,
-        std::string_view key,
-        std::int64_t lease,
-        std::optional<std::int64_t> previous_lease = std::nullopt) const {
-        const auto encoded_key = base64_encode(key);
-        Json condition = {{"key", encoded_key}, {"result", "EQUAL"}};
-        if (previous_lease) {
+    std::shared_ptr<LeasedKeys> leased_keys(RegistrationId id) const {
+        const std::scoped_lock lock(mutex_);
+        const auto found = registrations_.find(id);
+        return found == registrations_.end() ? nullptr : found->second.leased_keys;
+    }
+
+    static Json leased_put(
+        std::string_view key, std::string_view value, std::int64_t lease) {
+        return {{"requestPut",
+                 {{"key", base64_encode(key)},
+                  {"value", base64_encode(value)},
+                  {"lease", std::to_string(lease)}}}};
+    }
+
+    RegistryStatus transact(
+        std::string_view owner,
+        std::optional<std::int64_t> previous,
+        const Json& writes) const {
+        Json condition = {{"key", base64_encode(owner)}, {"result", "EQUAL"}};
+        if (previous) {
             condition["target"] = "LEASE";
-            condition["lease"] = std::to_string(*previous_lease);
+            condition["lease"] = std::to_string(*previous);
         } else {
             condition["target"] = "VERSION";
             condition["version"] = "0";
         }
-        const Json put = {
-            {"key", encoded_key},
-            {"value", base64_encode(encode_instance(instance).dump())},
-            {"lease", std::to_string(lease)},
-        };
-        const Json request = {
-            {"compare", Json::array({condition})},
-            {"success", Json::array({{{"requestPut", put}}})},
-        };
         Json response;
-        if (!call("/v3/kv/txn", request, response))
+        if (!call("/v3/kv/txn",
+                  {{"compare", Json::array({condition})}, {"success", writes}},
+                  response))
             return RegistryStatus::Unavailable;
-        return response.value("succeeded", false)
-                   ? RegistryStatus::Success
-                   : RegistryStatus::AlreadyExists;
+        const auto result = response.find("succeeded");
+        if (result != response.end() && result->is_boolean())
+            return result->get<bool>() ? RegistryStatus::Success
+                                       : RegistryStatus::AlreadyExists;
+        if (result == response.end() && valid_revision(response))
+            return RegistryStatus::AlreadyExists;
+        set_error("invalid etcd transaction response");
+        return RegistryStatus::Unavailable;
+    }
+
+    std::optional<std::int64_t> current_lease(const Registration& registration) const {
+        auto& candidates = registration.leased_keys->unconfirmed;
+        auto previous = registration.lease_id;
+        for (auto it = candidates.begin(); it != candidates.end();) {
+            const auto state = transact(registration.key, *it, Json::array());
+            if (state == RegistryStatus::Unavailable) return std::nullopt;
+            if (state == RegistryStatus::Success) {
+                previous = *it;
+                ++it;
+                continue;
+            }
+            const auto live = lease_exists(*it);
+            if (!live) return std::nullopt;
+            if (*live) ++it;
+            else it = candidates.erase(it);
+        }
+        return previous;
+    }
+
+    Renewal renew(
+        RegistrationId id, const Registration& registration, std::int64_t lease) {
+        auto& keys = *registration.leased_keys;
+        const std::scoped_lock write(keys.mutex);
+        {
+            const std::scoped_lock lock(mutex_);
+            const auto found = registrations_.find(id);
+            if (found == registrations_.end() ||
+                found->second.lease_id != registration.lease_id)
+                return {false, lease};
+        }
+        const auto previous = current_lease(registration);
+        if (!previous) return {false, lease};
+        const auto& owner = registration.key;
+        auto writes = Json::array({leased_put(
+            owner, encode_instance(registration.instance).dump(), lease)});
+        for (const auto& [key, value] : keys.values)
+            writes.push_back(leased_put(key, value, lease));
+        auto status = transact(owner, previous, writes);
+        if (status == RegistryStatus::AlreadyExists)
+            status = transact(owner, std::nullopt, writes);
+        if (status == RegistryStatus::AlreadyExists) return {false, lease};
+        if (status == RegistryStatus::Unavailable &&
+            transact(owner, lease, Json::array()) != RegistryStatus::Success) {
+            keys.unconfirmed.push_back(lease);
+            keys.owner_confirmed = false;
+            return {false, std::nullopt};
+        }
+        std::erase_if(keys.unconfirmed, [this](auto candidate) {
+            return revoke_lease(candidate);
+        });
+        const std::scoped_lock lock(mutex_);
+        auto& live = registrations_.at(id);
+        live.lease_id = lease;
+        keys.owner_confirmed = true;
+        live.next_refresh = Clock::now() + refresh_delay(live.lease_ttl);
+        return {true, registration.lease_id};
+    }
+
+    std::optional<bool> lease_exists(std::int64_t id) const {
+        Json response;
+        if (!call("/v3/lease/timetolive", {{"ID", std::to_string(id)}}, response) ||
+            !response.contains("ID") || json_integer(response.at("ID")) != id)
+            return std::nullopt;
+        if (!response.contains("TTL")) return true;
+        const auto ttl = json_integer(response.at("TTL"));
+        if (!ttl || *ttl < -1) return std::nullopt;
+        return *ttl >= 0;
     }
 
     std::optional<std::int64_t> grant_lease(std::chrono::seconds ttl) const {

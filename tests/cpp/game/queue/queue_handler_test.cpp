@@ -169,6 +169,20 @@ TEST_F(QueueHandlerTest, IssuesSequentialNumbersForDistinctIdentities) {
         std::chrono::seconds{1800});
 }
 
+TEST_F(QueueHandlerTest, RejectsIdentityExpiringBetweenValidationAndSynchronousIssuance) {
+    const auto expires = now_ + std::chrono::seconds{1800};
+    unsigned reads = 0;
+    QueueHandler handler{
+        *ticketing_, *identity_codec_,
+        [&] { return ++reads == 1 ? expires - std::chrono::milliseconds{1} : expires; },
+        kIssuer};
+    const auto response = handler.handle(
+        request("POST", "/v1/queue/tickets", identity_token(jti("01"))));
+    ASSERT_EQ(response.status, 401);
+    EXPECT_EQ(code_of(response), QueueHandler::error_invalid_credentials);
+    EXPECT_TRUE(store_->batch_sizes().empty());
+}
+
 TEST_F(QueueHandlerTest, SameIdentityReplaysSameNumber) {
     const auto token = identity_token(jti("01"));
     const auto first = handler_->handle(

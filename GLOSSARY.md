@@ -33,7 +33,7 @@ _Avoid_: node(node_id 指承载它的机器)、endpoint(端点只是实例的字
 _Avoid_: plugin、service(单说 service 指运行中的服务进程或其身份)、handler
 
 **Service Registry**:
-服务实例的注册、续约、注销与按身份发现的统一接口;生产实现落在 etcd。
+服务实例的注册、续约、注销与按身份发现的统一接口。生产实现落在 etcd。跨虚拟机验收中，服务与 etcd、各投票成员之间分别使用双向 TLS。
 _Avoid_: DNS、目录服务
 
 **Service Publisher**:
@@ -45,7 +45,7 @@ _Avoid_: 心跳(续约的载体是租约,不是独立的心跳通道)
 _Avoid_: load balancer(它只暴露端点,选择策略在连接层)
 
 **Lease**:
-借用 etcd v3 的租约语义:注册随 TTL 存活,停止续约即过期摘除,不引入额外的心跳通道。续约只能替换本实例持有的租约，失效后须在实例编号空闲时重新登记。
+服务注册由 etcd v3 租约维持，停止续约后到期摘除。续约只能替换本实例持有的租约，失效后须在实例编号空闲时重新登记。续约成功时，附在注册上的准入额度也要随之迁移，保留最近一次写入成功的值。
 _Avoid_: heartbeat、TTL(TTL 是租约的时长参数,不是租约本身)
 
 **Watch**:
@@ -71,7 +71,7 @@ Edge Session 的中间阶段:准入暂扣——凭据已验讫,正在限额拉�
 _Avoid_: loading、provisioning、暂扣(是阶段名,不是动作)
 
 **Handoff**:
-网关把直连凭证与业务服端点下发给客户端、Edge Session 进入终态的动作;之后客户端直连业务服,网关不中转业务流量。
+网关把直连凭证与业务服端点下发给客户端、Edge Session 进入终态的动作。指标按发送命令成功入队计数。之后客户端直连业务服，网关不中转业务流量。客户端在 Realm 成功兑换凭证后才计入实际入场。
 _Avoid_: bridge、proxy(网关不中转)、handover
 
 **Primary Transport**:
@@ -104,7 +104,7 @@ _Avoid_: AccountStore(它只是认证视图)、storage service(当前没有新�
 _Avoid_: 当前角色(当前角色由 Realm Session 内的选角决定)、player id(账号与角色是不同标识)
 
 **Queue Scheduler**:
-发号、查号并按准入额度分批放行玩家进网关集群的服务;权威状态包括每次登录尝试已确认的 Queue Number、下一号码与已放行水位,同一未过期尝试必须可找回原号码。
+发号、查号并按准入额度分批放行玩家进网关集群的服务。发号时可在一笔事务内持久化多个登录尝试的 Queue Number 与同一份队列快照。同一未过期尝试必须可找回原号码。回复同批请求时用相同的放行水位和速率估计等待时间。放行另按准入额度推进。
 _Avoid_: 排队服(可作口头简称,文档用全称)、matchmaking(没有匹配语义)
 
 **Queue Number**:
@@ -113,7 +113,7 @@ _Avoid_: 号(裸号值不防伪)、放行号牌、ticket(与 Session Ticket 冲�
 `/v1/queue/tickets*` 沿用主 spec 已发布契约,不属命名)
 
 **Admission Grant**:
-排队调度服在 Queue Number 获准后的固定放行窗口内签发的短期准入凭据;绑定同一次登录尝试、来源 Queue Number 与 deployment,且不晚于身份过期,该登录尝试在同一 deployment 的网关集群中只能成功消费一次。它与可重复查询的 Queue Number 是不同阶段的凭据。
+排队调度服在 Queue Number 获准后的固定放行窗口内签发的短期准入凭据。它绑定同一次登录尝试、来源 Queue Number 与 deployment，且不晚于身份过期。网关先预留再提交，同一次登录尝试在同一 deployment 的网关集群中只能成功消费一次。它与可重复查询的 Queue Number 是不同阶段的凭据。
 _Avoid_: admitted Queue Number、放行号牌、Gateway Ticket、Session Ticket
 
 **Admission Controller**:
@@ -136,6 +136,7 @@ _Avoid_: player、avatar、role
 
 **Realm Session**:
 Realm 内一条已兑换 EnterRealm 票据的直连会话,绑定在一条 Edge Connection 上,以账号为主体:先处于选角,选中角色后进入游戏;同一账号在一个 Realm 同一时刻至多一条,新会话入场即顶替旧会话。角色数据请求有从入队起计算的截止，旧会话的结果不能改变新会话。
+入场压测按新建立的 Realm Session 累计入场次数，按当前在线账号数采样同时在线峰值。重新入场顶替旧会话时，前者增加，后者保持不变。
 _Avoid_: Edge Session(网关侧概念)、Edge Connection(承载它的传输连接)、player session
 
 **Character Selection**(选角):
@@ -232,6 +233,10 @@ _Avoid_: 好友模块（无法表达独立服务边界）、账号好友（关�
 Realm 在调用前用已选角的 Realm Session 绑定操作者。好友服务调用端从 Service Resolver 取得获准实例的地址，在截止时间内以同一请求身份切换实例并确认结果。
 _Avoid_ 玩家客户端、好友服务实例
 
+**Friend Command**（好友操作）
+玩家通过已选角的 Realm Session 发起的好友查询、修改或通知订阅。Realm 提供操作者身份。一次修改重试时沿用目标、修改编号和原签发时间。
+_Avoid_ 好友服务内部 RPC、好友申请（仅指其中一种操作）
+
 **Friendship**（好友关系）:
 两个角色之间经申请与同意建立的双向关系。双方互相申请时，后一次申请视为同意仍有效的反向申请。建立时双方各占一个好友名额，任意一方删除后双方同时解除关系。
 _Avoid_: 关注（单向关系）、联系人
@@ -241,8 +246,16 @@ _Avoid_: 关注（单向关系）、联系人
 _Avoid_: 发件箱（发出的申请）、消息队列（基础设施概念）
 
 **Friend List**（好友名单）:
-一个角色已建立好友关系的其他角色集合。双方看到相同的关系建立时间，名字取查询时的角色资料。
+一个角色已建立好友关系的其他角色集合。双方看到相同的关系建立时间，名字和好友在线状态取查询时的快照。
 _Avoid_: 关注列表、申请队列
+
+**Friend Presence**（好友在线状态）
+已选角色在好友服务中是否有仍然有效的 Realm Session 租约。仅好友名单可展示。离开场景不结束角色会话，异常断开可能要等租约到期才显示离线。
+_Avoid_ 账号在线、附近玩家、同场景
+
+**Friend Notice**（好友通知）
+已订阅的角色收到的当前待处理申请数和名单变化提示。首次订阅或恢复后提供当前快照，多个变化可以合并。个别角色的快照不可用时，暂缓该角色的通知，保留最近一次成功显示的数量。角色详情仍从自己的好友名单或好友申请队列查询。
+_Avoid_ 好友申请本身、离线信箱、已读回执
 
 **Friend Blocklist**（好友黑名单）:
 只允许持有者查询和修改的角色屏蔽名单。拉黑会解除双方好友关系并清理双方申请。任意一方仍在屏蔽对方时，双方都不能申请或同意。解除拉黑只移除自己名单中的条目，不恢复好友关系或申请。

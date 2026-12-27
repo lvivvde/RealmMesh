@@ -2,8 +2,10 @@
 
 #include "realmmesh/game/queue/queue_store.hpp"
 
+#include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -16,6 +18,22 @@ public:
     void set_issue_available(bool value) {
         const std::scoped_lock lock(mutex_);
         issue_available_ = value;
+    }
+
+    void pause_issuance(bool value) {
+        const std::scoped_lock lock(mutex_);
+        paused_ = value;
+        if (!paused_) resumed_.notify_all();
+    }
+
+    void throw_after_commit(std::size_t batch) {
+        const std::scoped_lock lock(mutex_);
+        throw_after_ = batch;
+    }
+
+    [[nodiscard]] std::vector<std::size_t> batch_sizes() const {
+        const std::scoped_lock lock(mutex_);
+        return batch_sizes_;
     }
 
     void set_budgets(std::optional<BudgetAggregate> value) {
@@ -54,32 +72,40 @@ public:
         return snapshot_;
     }
 
-    [[nodiscard]] QueueIssueResult issue_or_recover(
-        const QueueIssueRequest& request) const override {
-        const std::scoped_lock lock(mutex_);
-        if (!issue_available_) return {};
-        const auto found = issues_.find(request.identity_jti);
-        if (found != issues_.end()) {
-            return {
-                .status = QueueIssueStatus::Recovered,
-                .number = found->second.number,
-                .issued_at = found->second.issued_at,
-                .snapshot = snapshot_.value_or(request.snapshot),
-            };
+    [[nodiscard]] std::optional<QueueIssueBatch> issue_batch(
+        std::span<const QueueIssueIdentity> identities,
+        std::chrono::system_clock::time_point now,
+        QueueSnapshot snapshot) const override {
+        std::unique_lock lock(mutex_);
+        batch_sizes_.push_back(identities.size());
+        if (!resumed_.wait_for(lock, std::chrono::seconds{5},
+                               [this] { return !paused_; }) ||
+            !issue_available_) {
+            return std::nullopt;
         }
-        auto committed = request.snapshot;
-        const auto number = committed.next_number++;
-        issues_.emplace(
-            request.identity_jti,
-            StoredIssue{
-                number, request.issued_at, request.identity_expires_at});
-        snapshot_ = committed;
-        return {
-            .status = QueueIssueStatus::Issued,
-            .number = number,
-            .issued_at = request.issued_at,
-            .snapshot = std::move(committed),
-        };
+        QueueIssueBatch batch;
+        for (const auto& identity : identities) {
+            const auto [entry, inserted] = issues_.try_emplace(
+                identity.identity_jti,
+                StoredIssue{snapshot.next_number, now, identity.identity_expires_at});
+            if (inserted) ++snapshot.next_number;
+            batch.receipts.push_back({
+                .status = inserted ? QueueIssueStatus::Issued
+                                   : QueueIssueStatus::Recovered,
+                .number = entry->second.number,
+                .issued_at = entry->second.issued_at,
+            });
+        }
+        snapshot_ = snapshot;
+        if (batch_sizes_.size() == throw_after_) {
+            throw std::runtime_error("lost queue commit reply");
+        }
+        batch.snapshot = std::move(snapshot);
+        return batch;
+    }
+
+    [[nodiscard]] bool issuance_blocked() const noexcept override {
+        return false;
     }
 
     [[nodiscard]] bool save_snapshot(
@@ -102,12 +128,16 @@ private:
     };
 
     mutable std::mutex mutex_;
+    mutable std::condition_variable resumed_;
+    mutable std::vector<std::size_t> batch_sizes_;
     mutable std::unordered_map<std::string, StoredIssue> issues_;
     std::optional<BudgetAggregate> budgets_;
     mutable std::optional<QueueSnapshot> snapshot_;
     mutable std::vector<QueueSnapshot> saved_;
     mutable std::size_t save_attempts_{0};
     bool issue_available_{true};
+    bool paused_{false};
+    std::size_t throw_after_{0};
     bool save_success_{true};
 };
 

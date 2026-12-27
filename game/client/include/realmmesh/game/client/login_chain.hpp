@@ -129,6 +129,7 @@ struct RealmTraining final {
 class SceneSession;
 class ChatSession;
 class PartySession;
+class FriendSession;
 
 class RealmSession {
 public:
@@ -142,6 +143,7 @@ public:
     [[nodiscard]] virtual SceneSession* scene() noexcept { return nullptr; }
     [[nodiscard]] virtual ChatSession* chat() noexcept { return nullptr; }
     [[nodiscard]] virtual PartySession* party() noexcept { return nullptr; }
+    [[nodiscard]] virtual FriendSession* friends() noexcept { return nullptr; }
 
     [[nodiscard]] virtual RealmReply<RealmRoster> list_characters(
         TimePoint deadline) = 0;

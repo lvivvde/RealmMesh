@@ -39,6 +39,11 @@ struct QueueTicketQuery final {
 
 class QueueTicketing final {
 public:
+    struct Progress {
+        std::uint64_t released_number;
+        std::uint64_t admit_rate;
+    };
+
     QueueTicketing(
         QueueCore& core,
         QueueStateStore& store,
@@ -49,12 +54,24 @@ public:
         const common::IdentityClaims& identity,
         std::chrono::system_clock::time_point now);
 
+    [[nodiscard]] IssuedQueueTicket sign(
+        const common::IdentityClaims& identity,
+        const QueueIssueReceipt& receipt,
+        std::chrono::system_clock::time_point now) const;
+
+    [[nodiscard]] IssuedQueueTicket sign_with_progress(
+        const common::IdentityClaims& identity,
+        const QueueIssueReceipt& receipt,
+        Progress current) const;
+
     [[nodiscard]] QueueTicketQuery query(
         std::string_view queue_number_token,
         std::chrono::system_clock::time_point now) const;
 
     [[nodiscard]] std::uint64_t released_number() const noexcept;
     [[nodiscard]] std::uint64_t admit_rate(
+        std::chrono::system_clock::time_point now) const;
+    [[nodiscard]] Progress progress(
         std::chrono::system_clock::time_point now) const;
 
 private:

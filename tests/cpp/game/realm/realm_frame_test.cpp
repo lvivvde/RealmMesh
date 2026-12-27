@@ -13,6 +13,7 @@
 #include "realmmesh/game/realm/training_rule.hpp"
 #include "realmmesh/network/codec/length_field_codec.hpp"
 #include "realmmesh/observability/logger.hpp"
+#include "realmmesh/observability/metrics_registry.hpp"
 #include "realmmesh/test_support/edge_raw_frame.hpp"
 #include "realmmesh/test_support/fake_service_registry.hpp"
 #include "realmmesh/test_support/in_memory_character_store.hpp"
@@ -315,7 +316,7 @@ protected:
             "services" / "realm" / "training.lua");
         outbox_.emplace(*runtime_);
         sessions_.emplace(store_, *rule_, *outbox_, game::realm::RealmConfig{});
-        frame_.emplace(64, 4, *sessions_);
+        frame_.emplace(64, 4, *sessions_, &metrics_);
 
         tickets_.emplace(
             game::common::parse_ticket_key_hex(
@@ -440,6 +441,7 @@ protected:
     std::optional<game::realm::EdgeRuntimeRealmOutbox> outbox_;
     std::optional<game::realm::RealmSessions> sessions_;
     RealmTestClient* client_{nullptr};
+    observability::MetricsRegistry metrics_;
     std::optional<RealmFrame> frame_;
 };
 
@@ -467,6 +469,7 @@ TEST_F(RealmFrameTest, EnterRealmRedeemsTicketAndAcceptsSession) {
     const auto beat = receive_while_driving(std::chrono::seconds{2});
     ASSERT_TRUE(beat.has_value());
     EXPECT_TRUE(game::common::decode_heartbeat_response(*beat).has_value());
+    EXPECT_NE(metrics_.render().find("realm_heartbeats_total 1\n"), std::string::npos);
 }
 
 TEST_F(RealmFrameTest, EnterRealmTicketIsSingleConsume) {
@@ -497,6 +500,7 @@ TEST_F(RealmFrameTest, EnterRealmTicketIsSingleConsume) {
     EXPECT_EQ(
         error->code(), game::common::edge_error_invalid_enter_realm_ticket);
     EXPECT_TRUE(second->saw_close(std::chrono::seconds{2}));
+    EXPECT_NE(metrics_.render().find("realm_entries_total 1\n"), std::string::npos);
 
     game::common::HeartbeatRequest heartbeat;
     const network::LengthFieldCodec codec(1024);
@@ -685,6 +689,8 @@ TEST_F(RealmFrameTest, SecondSessionDisplacesFirst) {
     ASSERT_TRUE(list.has_value());
     EXPECT_TRUE(game::common::decode_character_list(*list).has_value());
     EXPECT_EQ(sessions_->online(), 1U);
+    EXPECT_NE(metrics_.render().find("realm_entries_total 2\n"), std::string::npos);
+    EXPECT_NE(metrics_.render().find("realm_sessions_active 1\n"), std::string::npos);
 }
 
 TEST_F(RealmFrameTest, ConnFreeBudgetTracksConnections) {
@@ -713,6 +719,8 @@ TEST_F(RealmFrameTest, ConnFreeBudgetTracksConnections) {
             return budget.has_value() && budget->conn_free == 4;
         },
         std::chrono::seconds{2}));
+    EXPECT_NE(metrics_.render().find("realm_sessions_active 0\n"), std::string::npos);
+    EXPECT_NE(metrics_.render().find("realm_entries_total 1\n"), std::string::npos);
 }
 
 }

@@ -210,22 +210,22 @@ range(
 }
 
 [[nodiscard]] Json snapshot_json(
-    const QueueSnapshot& snapshot, std::int64_t updated_at_seconds) {
+    const QueueSnapshot& snapshot,
+    std::int64_t updated_at_seconds,
+    std::size_t new_numbers = 0) {
     snapshot.validate();
-    Json release_batches = Json::array();
+    Json::array_t release_batches;
+    release_batches.reserve(snapshot.release_batches.size());
     for (const auto& batch : snapshot.release_batches) {
-        release_batches.push_back(Json{
-            {"first_number", batch.first_number},
-            {"last_number", batch.last_number},
-            {"released_at",
-             std::chrono::duration_cast<std::chrono::seconds>(
-                 batch.released_at.time_since_epoch())
-                 .count()},
-        });
+        auto& record = release_batches.emplace_back();
+        record["first_number"] = batch.first_number;
+        record["last_number"] = batch.last_number;
+        record["released_at"] = std::chrono::duration_cast<std::chrono::seconds>(
+            batch.released_at.time_since_epoch()).count();
     }
     return Json{
         {"released_number", snapshot.released_number},
-        {"next_number", snapshot.next_number},
+        {"next_number", snapshot.next_number + new_numbers},
         {"admit_rate", snapshot.admit_rate},
         {"release_batches_pruned_through",
          snapshot.release_batches_pruned_through},
@@ -304,7 +304,10 @@ range(
     }
     const auto range_response = responses->at(index).find("response_range");
     if (range_response == responses->at(index).end() ||
-        !range_response->is_object()) {
+        !range_response->is_object() || range_response->contains("error") ||
+        range_response->value("more", false) ||
+        (range_response->contains("count") &&
+         budget_integer(*range_response, "count") != 1)) {
         return std::nullopt;
     }
     const auto kvs = range_response->find("kvs");
@@ -321,39 +324,146 @@ range(
     return value;
 }
 
-[[nodiscard]] std::optional<QueueIssueResult> recovered_issue_result(
-    const Json& response,
-    std::string_view issuance_key,
-    std::string_view snapshot_key,
-    std::int64_t expected_identity_expires_at) {
-    const auto issuance = transaction_range_value(response, 0, issuance_key);
-    const auto snapshot = transaction_range_value(response, 1, snapshot_key);
-    if (!issuance.has_value() || !snapshot.has_value()) return std::nullopt;
-    const auto issuance_json = Json::parse(*issuance);
-    if (!issuance_json.is_object() || issuance_json.size() != 3U) {
+struct PendingIssue {
+    std::size_t index;
+    std::string key;
+    std::int64_t expires_at;
+    std::int64_t lease;
+};
+
+constexpr std::uint64_t last_queue_number =
+    std::numeric_limits<std::int64_t>::max();
+
+[[nodiscard]] std::optional<QueueIssueReceipt> decode_receipt(
+    std::string_view value, std::int64_t expires_at, std::uint64_t next) {
+    const auto record = Json::parse(value);
+    if (!record.is_object() || record.size() != 3U) return std::nullopt;
+    const auto number = budget_integer(record, "number");
+    const auto issued_at = snapshot_time(record, "issued_at");
+    if (!number || *number == 0 || *number > last_queue_number || *number >= next ||
+        !issued_at || expires_at <= *issued_at ||
+        snapshot_time(record, "identity_expires_at") != expires_at) {
         return std::nullopt;
     }
-    const auto recovered_number = budget_integer(issuance_json, "number");
-    const auto recovered_issued_at =
-        snapshot_time(issuance_json, "issued_at");
-    const auto recovered_expires_at =
-        snapshot_time(issuance_json, "identity_expires_at");
-    const auto recovered_snapshot = decode_snapshot_value(*snapshot);
-    if (!recovered_number.has_value() || !recovered_issued_at.has_value() ||
-        !recovered_expires_at.has_value() ||
-        *recovered_expires_at != expected_identity_expires_at ||
-        *recovered_expires_at <= *recovered_issued_at ||
-        !recovered_snapshot.has_value() ||
-        recovered_snapshot->next_number <= *recovered_number) {
-        return std::nullopt;
-    }
-    return QueueIssueResult{
+    return QueueIssueReceipt{
         .status = QueueIssueStatus::Recovered,
-        .number = *recovered_number,
+        .number = *number,
         .issued_at = std::chrono::system_clock::time_point{
-            std::chrono::seconds{*recovered_issued_at}},
-        .snapshot = std::move(*recovered_snapshot),
+            std::chrono::seconds{*issued_at}},
     };
+}
+
+[[nodiscard]] Json issuance_transaction(
+    std::span<const PendingIssue> pending,
+    const std::string& snapshot_key,
+    const QueueSnapshot& snapshot,
+    std::int64_t issued_at) {
+    Json::array_t compares;
+    Json::array_t writes;
+    Json::array_t reads;
+    compares.reserve(pending.size());
+    writes.reserve(pending.size() + 1);
+    reads.reserve(pending.size() + 1);
+    const auto encoded_snapshot_key = base64_encode(snapshot_key);
+    auto& snapshot_put = writes.emplace_back()["requestPut"];
+    snapshot_put["key"] = encoded_snapshot_key;
+    snapshot_put["value"] = base64_encode(
+        snapshot_json(snapshot, issued_at, pending.size()).dump());
+
+    auto number = snapshot.next_number;
+    Json value{{"issued_at", issued_at}};
+    for (const auto& item : pending) {
+        auto key = base64_encode(item.key);
+        auto& compare = compares.emplace_back();
+        compare["key"] = key;
+        compare["target"] = "VERSION";
+        compare["result"] = "EQUAL";
+        compare["version"] = 0;
+
+        value["number"] = number++;
+        value["identity_expires_at"] = item.expires_at;
+        auto& put = writes.emplace_back()["requestPut"];
+        put["key"] = key;
+        put["value"] = base64_encode(value.dump());
+        put["lease"] = std::to_string(item.lease);
+        reads.emplace_back()["requestRange"]["key"] = std::move(key);
+    }
+    reads.emplace_back()["requestRange"]["key"] = encoded_snapshot_key;
+    return Json{{"compare", std::move(compares)},
+                {"success", std::move(writes)},
+                {"failure", std::move(reads)}};
+}
+
+[[nodiscard]] std::optional<Json> submit_transaction(
+    cluster::IEtcdHttpClient& client, const Json& request) {
+    try {
+        const auto response = client.post("/v3/kv/txn", request.dump(), nullptr);
+        if (!response) return std::nullopt;
+        auto body = Json::parse(*response, nullptr, false);
+        if (!body.is_object() || body.contains("error") ||
+            (body.contains("succeeded") && !body.at("succeeded").is_boolean()) ||
+            (!body.contains("succeeded") && !body.contains("responses"))) {
+            return std::nullopt;
+        }
+        return body;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+[[nodiscard]] bool empty_range(const Json& response) {
+    const auto range = response.find("response_range");
+    if (range == response.end() || !range->is_object() ||
+        range->contains("error") || range->value("more", false)) {
+        return false;
+    }
+    const auto kvs = range->find("kvs");
+    return (!range->contains("count") || budget_integer(*range, "count") == 0) &&
+           (kvs == range->end() || (kvs->is_array() && kvs->empty()));
+}
+
+[[nodiscard]] bool recover_batch(
+    const Json& response,
+    const std::string& snapshot_key,
+    std::vector<PendingIssue>& pending,
+    QueueIssueBatch& batch) {
+    const auto ranges = response.find("responses");
+    if (ranges == response.end() || !ranges->is_array() ||
+        ranges->size() != pending.size() + 1U) {
+        return false;
+    }
+    const auto value =
+        transaction_range_value(response, pending.size(), snapshot_key);
+    if (!value) return false;
+    auto snapshot = decode_snapshot_value(*value);
+    if (!snapshot || snapshot->next_number < batch.snapshot.next_number ||
+        snapshot->released_number < batch.snapshot.released_number) {
+        return false;
+    }
+    std::vector<PendingIssue> missing;
+    std::unordered_set<std::uint64_t> recovered;
+    for (const auto& receipt : batch.receipts) {
+        if (receipt.status == QueueIssueStatus::Recovered) {
+            recovered.insert(receipt.number);
+        }
+    }
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+        const auto& item = pending[index];
+        if (empty_range(ranges->at(index))) {
+            missing.push_back(item);
+            continue;
+        }
+        const auto mapping = transaction_range_value(response, index, item.key);
+        if (!mapping) return false;
+        const auto receipt =
+            decode_receipt(*mapping, item.expires_at, snapshot->next_number);
+        if (!receipt || !recovered.insert(receipt->number).second) return false;
+        batch.receipts[item.index] = *receipt;
+    }
+    if (missing.size() == pending.size()) return false;
+    batch.snapshot = std::move(*snapshot);
+    pending = std::move(missing);
+    return true;
 }
 
 [[nodiscard]] std::string issuance_digest(std::string_view identity_jti) {
@@ -473,134 +583,143 @@ EtcdQueueStore::EtcdQueueStore(
     }
 }
 
-QueueIssueResult EtcdQueueStore::issue_or_recover(
+QueueIssueResult QueueStateStore::issue_or_recover(
     const QueueIssueRequest& request) const {
-    if (issuance_state_uncertain_) return {};
-    request.snapshot.validate();
-    const auto issued_at = epoch_seconds(request.issued_at);
-    const auto expires_at = epoch_seconds(request.identity_expires_at);
-    if (request.identity_jti.empty() || issued_at < 0 ||
-        expires_at <= issued_at ||
-        request.snapshot.next_number ==
-            std::numeric_limits<std::uint64_t>::max()) {
-        throw std::invalid_argument("invalid queue issuance request");
+    const QueueIssueIdentity identity{
+        request.identity_jti, request.identity_expires_at};
+    auto batch = issue_batch({&identity, 1}, request.issued_at, request.snapshot);
+    if (!batch || batch->receipts.size() != 1U) return {};
+    const auto& receipt = batch->receipts.front();
+    return {
+        .status = receipt.status,
+        .number = receipt.number,
+        .issued_at = receipt.issued_at,
+        .snapshot = std::move(batch->snapshot),
+    };
+}
+
+std::optional<std::int64_t> EtcdQueueStore::issuance_lease(
+    std::int64_t expires_at, std::int64_t issued_at) const {
+    static constexpr std::int64_t bucket_seconds = 60;
+    const auto bucket =
+        ((expires_at + bucket_seconds - 1) / bucket_seconds) * bucket_seconds;
+    const auto lease = issuance_leases_.find(bucket);
+    if (lease != issuance_leases_.end()) return lease->second;
+
+    std::optional<std::string> response;
+    try {
+        response = client_->post(
+            "/v3/lease/grant",
+            Json{{"TTL", std::to_string(bucket - issued_at)}}.dump(), nullptr);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (!response) return std::nullopt;
+    const auto body = Json::parse(*response, nullptr, false);
+    const auto id = budget_integer(body, "ID");
+    if (!id || *id == 0 ||
+        *id > static_cast<std::uint64_t>(
+                  std::numeric_limits<std::int64_t>::max())) {
+        return std::nullopt;
+    }
+    return issuance_leases_.emplace(bucket, static_cast<std::int64_t>(*id))
+        .first->second;
+}
+
+std::optional<QueueIssueBatch> EtcdQueueStore::issue_batch(
+    std::span<const QueueIssueIdentity> identities,
+    std::chrono::system_clock::time_point now,
+    QueueSnapshot snapshot) const {
+    if (issuance_state_uncertain_) return std::nullopt;
+    snapshot.validate();
+    const auto issued_at = epoch_seconds(now);
+    if (identities.empty() || identities.size() > queue_issue_batch_limit ||
+        issued_at < 0) {
+        throw std::invalid_argument("invalid queue issuance batch");
     }
 
-    static constexpr std::int64_t lease_bucket_seconds = 60;
-    const auto lease_bucket =
-        ((expires_at + lease_bucket_seconds - 1) / lease_bucket_seconds) *
-        lease_bucket_seconds;
+    std::vector<PendingIssue> pending;
+    pending.reserve(identities.size());
+    std::unordered_map<std::string_view, std::size_t> first;
+    first.reserve(identities.size());
+    std::array<std::size_t, queue_issue_batch_limit> sources{};
+    for (std::size_t i = 0; i < identities.size(); ++i) {
+        const auto& identity = identities[i];
+        const auto expires_at = epoch_seconds(identity.identity_expires_at);
+        const auto [at, inserted] = first.emplace(identity.identity_jti, i);
+        if (identity.identity_jti.empty() || expires_at <= issued_at ||
+            expires_at != epoch_seconds(identities[at->second].identity_expires_at)) {
+            throw std::invalid_argument("invalid queue issuance identity");
+        }
+        sources[i] = at->second;
+        if (inserted) {
+            pending.push_back({
+                .index = i,
+                .key = options_.issuance_prefix + "/" +
+                       issuance_digest(identity.identity_jti),
+                .expires_at = expires_at,
+                .lease = 0,
+            });
+        }
+    }
+    if (snapshot.next_number > last_queue_number + 1 - pending.size()) {
+        throw std::invalid_argument("queue number overflow");
+    }
     std::erase_if(issuance_leases_, [issued_at](const auto& entry) {
         return entry.first <= issued_at;
     });
-    auto lease = issuance_leases_.find(lease_bucket);
-    if (lease == issuance_leases_.end()) {
-        const auto ttl = lease_bucket - issued_at;
-        const auto response = client_->post(
-            "/v3/lease/grant",
-            Json{{"TTL", std::to_string(ttl)}}.dump(), nullptr);
-        if (!response.has_value()) return {};
-        try {
-            const auto body = Json::parse(*response);
-            const auto id = budget_integer(body, "ID");
-            if (!id.has_value() || *id == 0 ||
-                *id > static_cast<std::uint64_t>(
-                          std::numeric_limits<std::int64_t>::max())) {
-                return {};
-            }
-            lease = issuance_leases_
-                        .emplace(lease_bucket, static_cast<std::int64_t>(*id))
-                        .first;
-        } catch (const Json::exception&) {
-            return {};
-        }
+    for (auto& item : pending) {
+        const auto lease = issuance_lease(item.expires_at, issued_at);
+        if (!lease) return std::nullopt;
+        item.lease = *lease;
     }
 
-    const auto number = request.snapshot.next_number;
-    auto committed_snapshot = request.snapshot;
-    ++committed_snapshot.next_number;
-    const auto snapshot_value =
-        snapshot_json(committed_snapshot, issued_at).dump();
-    const auto issuance_key =
-        options_.issuance_prefix + "/" + issuance_digest(request.identity_jti);
-    const auto issuance_value = Json{
-        {"number", number},
-        {"issued_at", issued_at},
-        {"identity_expires_at", expires_at},
-    }.dump();
-    const Json transaction{
-        {"compare",
-         Json::array({Json{{"key", base64_encode(issuance_key)},
-                           {"target", "VERSION"},
-                           {"result", "EQUAL"},
-                           {"version", 0}}})},
-        {"success",
-         Json::array({
-             Json{{"requestPut",
-                   {{"key", base64_encode(options_.snapshot_key)},
-                    {"value", base64_encode(snapshot_value)}}}},
-             Json{{"requestPut",
-                   {{"key", base64_encode(issuance_key)},
-                    {"value", base64_encode(issuance_value)},
-                    {"lease", std::to_string(lease->second)}}}},
-         })},
-        {"failure",
-         Json::array({
-             Json{{"requestRange", {{"key", base64_encode(issuance_key)}}}},
-             Json{{"requestRange",
-                   {{"key", base64_encode(options_.snapshot_key)}}}},
-         })},
-    };
-    auto response = client_->post(
-        "/v3/kv/txn", transaction.dump(), nullptr);
-    const auto fail_uncertain = [this]() {
+    QueueIssueBatch batch{.receipts = {}, .snapshot = std::move(snapshot)};
+    batch.receipts.resize(identities.size());
+    for (int attempt = 0; attempt < 2 && !pending.empty(); ++attempt) {
+        if (batch.snapshot.next_number > last_queue_number + 1 - pending.size()) {
+            return std::nullopt;
+        }
+        const auto transaction = issuance_transaction(
+            pending, options_.snapshot_key, batch.snapshot, issued_at);
         issuance_state_uncertain_ = true;
-        return QueueIssueResult{};
-    };
-    if (!response.has_value()) {
-        const Json read_back{
-            {"success",
-             Json::array({
-                 Json{{"requestRange", {{"key", base64_encode(issuance_key)}}}},
-                 Json{{"requestRange",
-                       {{"key", base64_encode(options_.snapshot_key)}}}},
-             })},
-        };
-        response = client_->post(
-            "/v3/kv/txn", read_back.dump(), nullptr);
-        if (!response.has_value()) return fail_uncertain();
+        auto response = submit_transaction(*client_, transaction);
+        const bool read_back = !response;
+        if (read_back) {
+            const Json read{{"success", transaction.at("failure")}};
+            response = submit_transaction(*client_, read);
+            if (!response) return std::nullopt;
+        }
         try {
-            const auto recovered = recovered_issue_result(
-                Json::parse(*response), issuance_key, options_.snapshot_key,
-                expires_at);
-            if (recovered.has_value()) return *recovered;
-            return fail_uncertain();
+            const bool succeeded = response->value("succeeded", false);
+            if (!read_back && succeeded) {
+                for (const auto& item : pending) {
+                    batch.receipts[item.index] = {
+                        .status = QueueIssueStatus::Issued,
+                        .number = batch.snapshot.next_number++,
+                        .issued_at = std::chrono::system_clock::time_point{
+                            std::chrono::seconds{issued_at}},
+                    };
+                }
+                pending.clear();
+            } else if ((read_back && !succeeded) ||
+                       !recover_batch(*response, options_.snapshot_key, pending, batch) ||
+                       (read_back && !pending.empty())) {
+                return std::nullopt;
+            }
         } catch (const Json::exception&) {
-            return fail_uncertain();
+            return std::nullopt;
         }
     }
-    try {
-        const auto body = Json::parse(*response);
-        const auto succeeded = body.find("succeeded");
-        if (succeeded != body.end() && !succeeded->is_boolean()) {
-            return fail_uncertain();
+    if (!pending.empty()) return std::nullopt;
+    for (std::size_t i = 0; i < identities.size(); ++i) {
+        if (sources[i] != i) {
+            batch.receipts[i] = batch.receipts[sources[i]];
+            batch.receipts[i].status = QueueIssueStatus::Recovered;
         }
-        if (succeeded == body.end() || !succeeded->get<bool>()) {
-            const auto recovered = recovered_issue_result(
-                body, issuance_key, options_.snapshot_key, expires_at);
-            if (recovered.has_value()) return *recovered;
-            return fail_uncertain();
-        }
-    } catch (const Json::exception&) {
-        return fail_uncertain();
     }
-    return {
-        .status = QueueIssueStatus::Issued,
-        .number = number,
-        .issued_at = std::chrono::system_clock::time_point{
-            std::chrono::seconds{issued_at}},
-        .snapshot = std::move(committed_snapshot),
-    };
+    issuance_state_uncertain_ = false;
+    return batch;
 }
 
 std::optional<BudgetAggregate> EtcdQueueStore::refresh_budgets() const {

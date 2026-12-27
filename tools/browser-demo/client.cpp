@@ -1,11 +1,17 @@
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <nlohmann/json.hpp>
+#include <poll.h>
 #include <random>
+#include <stdexcept>
+#include <unistd.h>
 #include "adventure_view.hpp"
+#include "friend_view.hpp"
+#include "realmmesh/game/client/friend_session.hpp"
 #include "realmmesh/game/client/party_session.hpp"
 #include "realmmesh/game/client/scene_session.hpp"
 #include "realmmesh/game/client/wire_login_transport.hpp"
@@ -179,6 +185,50 @@ private:
     bool available_ = false;
 };
 
+class FriendUpdates {
+public:
+    void subscribe(client::FriendSession* friends, std::uint64_t owner) {
+        if (!friends) return;
+        try {
+            browser_demo::wire::FriendCommand command;
+            command.set_operation(browser_demo::wire::WATCH_UPDATES);
+            const auto reply = friends->friend_command(command, client::Clock::now() + 5s);
+            if (reply.ok() && reply.value.status() == browser_demo::wire::OK) {
+                friends_ = friends;
+                owner_ = owner;
+            }
+        } catch (const std::exception&) {
+            friends_ = nullptr;
+        }
+    }
+
+    bool read_command(std::string& line) {
+        client::TimePoint deadline{};
+        while (friends_) {
+            try {
+                const auto notice = friends_->poll_friend(deadline);
+                if (friends_->displaced()) return false;
+                if (notice) {
+                    std::cout << browser_demo::friend_notice(owner_, *notice).dump() << std::endl;
+                }
+            } catch (const std::exception&) {
+                friends_ = nullptr;
+                break;
+            }
+            pollfd input{STDIN_FILENO, POLLIN, 0};
+            const auto ready = ::poll(&input, 1, 40);
+            if (ready > 0) break;
+            if (ready < 0 && errno != EINTR) return false;
+            deadline = client::Clock::now() + 2ms;
+        }
+        return static_cast<bool>(std::getline(std::cin, line));
+    }
+
+private:
+    client::FriendSession* friends_{};
+    std::uint64_t owner_{};
+};
+
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
     const char* catalog_file = std::getenv("REALMMESH_DEMO_CATALOG");
@@ -206,6 +256,7 @@ int main(int argc, char** argv) {
          .port = static_cast<std::uint16_t>(std::stoi(argv[3])),
          .priority = 1});
     std::unique_ptr<client::RealmSession> session;
+    FriendUpdates friend_updates;
     PlayerDirectory directory;
     std::optional<client::RealmSelection> selected;
     realm::game::common::SceneState state;
@@ -217,7 +268,7 @@ int main(int argc, char** argv) {
         state = checked(session->scene()->get_scene_state(deadline));
         if (state.has_snapshot()) next_refresh = client::Clock::now() + 5s;
     };
-    for (std::string line; std::getline(std::cin, line);) try {
+    for (std::string line; friend_updates.read_command(line);) try {
             auto req = Json::parse(line);
             auto op = req.at("op").get<std::string>();
             auto deadline = client::Clock::now() + 5s;
@@ -266,7 +317,14 @@ int main(int argc, char** argv) {
                     req.at("name").get<std::string>(), deadline));
                 op = "list";
             }
-            if (op == "list") {
+            if (op == "friend") {
+                if (!selected) throw std::runtime_error("请先选择角色");
+                auto* friends = session->friends();
+                if (!friends) throw std::runtime_error("好友服务暂不可用");
+                const auto command = browser_demo::friend_command(req);
+                const auto reply = checked(friends->friend_command(command, deadline + 1s));
+                out["friend"] = browser_demo::friend_view(req, reply);
+            } else if (op == "list") {
                 out["characters"] = Json::array();
                 for (const auto& role :
                      checked(session->list_characters(deadline)).characters)
@@ -280,6 +338,7 @@ int main(int argc, char** argv) {
                 if (op == "select") {
                     selected = checked(session->select_character(
                         positive_id(req.at("id").get<std::string>()), deadline));
+                    friend_updates = {};
                     state = checked(scene->get_scene_state(deadline));
                     checked(scene->enter_scene(state.last_scene_seq() + 1, deadline));
                     party_state = current_party(*party, deadline);
@@ -488,6 +547,11 @@ int main(int argc, char** argv) {
                 }
             }
             std::cout << out.dump() << std::endl;
+            if (op == "select" && req.contains("friendHints") && req["friendHints"] == true) {
+                auto* friends = session->friends();
+                friend_updates.subscribe(friends, selected->character.character_id);
+                if (friends && friends->displaced()) return 0;
+            }
             if (refresh_after_reply) {
                 // 本请求已交付权威变化，在读取下一条请求前校准。同一请求只输出一帧。
                 try {

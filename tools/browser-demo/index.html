@@ -118,6 +118,7 @@
             ><button id="bagBtn" aria-controls="bag" aria-expanded="false">
               物品栏
             </button>
+            <button id="friendBtn" aria-controls="friends" aria-haspopup="dialog">好友<span id="friendBadge" hidden></span></button>
             <button id="leaveBtn">切换角色</button>
           </nav>
         </div>
@@ -133,6 +134,7 @@
               <div class="field-hud">
                 <span id="population"></span><span id="coords"></span>
               </div>
+              <span id="friendAlert" role="status"></span>
               <div id="stick" aria-label="四向摇杆">
                 <span id="knob"></span>
               </div>
@@ -239,6 +241,49 @@
             </div>
           </aside>
         </div>
+        <dialog id="friends" class="popup" aria-labelledby="friendTitle">
+          <div class="panel-title">
+            <h2 id="friendTitle">好友</h2>
+            <button id="friendClose" type="button" aria-label="关闭好友">×</button>
+          </div>
+          <div class="friend-identity">
+            <span>我的角色 <span id="friendSelf">Realm 1 · #<span id="friendCharacterId"></span></span></span>
+            <button type="button" id="friendCopy" aria-label="复制角色编号" aria-live="polite">复制编号</button>
+          </div>
+          <div id="friendUnconfirmed" hidden>
+            <span id="friendUnknown"></span>
+            <button id="friendRetry" type="button">重试原操作</button>
+          </div>
+          <div id="friendConfirmation" hidden>
+            <p id="friendWarning"></p>
+            <button id="friendCancel" type="button">取消</button>
+            <button id="friendConfirm" type="button">确认</button>
+          </div>
+          <fieldset id="friendControls" aria-label="管理好友">
+            <div class="tabs" role="group" aria-label="好友分类">
+              <button data-friend-tab="list" aria-pressed="true">好友名单</button>
+              <button data-friend-tab="requests" aria-pressed="false">收到的申请<span id="friendRequestCount" hidden></span></button>
+              <button data-friend-tab="blocklist" aria-pressed="false">黑名单</button>
+              <button data-friend-tab="add" aria-pressed="false">添加好友</button>
+            </div>
+            <form id="friendForm" hidden>
+              <label>Realm 编号
+                <input id="friendRealm" required value="1" inputmode="numeric" pattern="[0-9]{1,10}" autocomplete="off">
+              </label>
+              <label>角色编号
+                <input id="friendTarget" required placeholder="可向离线玩家申请" inputmode="numeric" pattern="[0-9]{1,20}" autocomplete="off">
+              </label>
+              <button id="friendApply" type="submit">发送申请</button>
+              <button id="friendBlock" type="submit">拉黑</button>
+            </form>
+            <div class="friend-list-head">
+              <span id="friendCount"></span>
+              <button id="friendRefresh" type="button">刷新</button>
+            </div>
+            <ul id="friendEntries" aria-labelledby="friendCount"></ul>
+          </fieldset>
+          <p id="friendStatus" role="status"></p>
+        </dialog>
       </section>
     </main>
     <script type="module" src="./client.js"></script>

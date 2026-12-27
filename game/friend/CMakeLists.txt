@@ -1,4 +1,9 @@
-add_library(realm_game_friend src/friend_config_lua.cpp src/friend_store.cpp src/friend_module.cpp)
+add_library(realm_game_friend
+    src/friend_config_lua.cpp
+    src/friend_store.cpp
+    src/friend_presence.cpp
+    src/friend_module.cpp
+)
 add_library(RealmMesh::FriendService ALIAS realm_game_friend)
 target_include_directories(realm_game_friend PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

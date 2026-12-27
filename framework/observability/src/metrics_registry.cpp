@@ -144,6 +144,22 @@ void MetricsRegistry::gauge_set(
     impl_->gauges[key] = value;
 }
 
+void MetricsRegistry::update_scalars(
+    std::initializer_list<MetricValue> counters,
+    std::initializer_list<MetricValue> gauges,
+    std::initializer_list<MetricValue> counter_increments) {
+    std::unique_lock lock(impl_->mutex);
+    for (const auto& [name, value] : counters) {
+        impl_->counters[series_key(name, {})] = value;
+    }
+    for (const auto& [name, value] : gauges) {
+        impl_->gauges[series_key(name, {})] = value;
+    }
+    for (const auto& [name, increment] : counter_increments) {
+        if (increment != 0) impl_->counters[series_key(name, {})] += increment;
+    }
+}
+
 void MetricsRegistry::histogram_buckets(
     std::string_view name, std::initializer_list<double> upper_bounds) {
     std::vector<double> bounds(upper_bounds);

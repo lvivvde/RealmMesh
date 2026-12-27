@@ -10,6 +10,7 @@
 #include "realmmesh/network/transport/transport_config.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -29,6 +30,7 @@ struct HttpServerConfig final {
     std::size_t max_connections{1024};
     std::chrono::milliseconds parse_timeout{15000};
     std::chrono::milliseconds idle_timeout{60000};
+    int listen_backlog{TcpListener::default_backlog};
 };
 
 using HttpHandler = std::function<Http1Response(const Http1Request&)>;
@@ -58,7 +60,7 @@ public:
 
     [[nodiscard]] std::uint16_t local_port() const noexcept;
 
-    void poll_once(std::chrono::milliseconds timeout);
+    void poll_once(std::chrono::milliseconds timeout, std::size_t max_rounds = 1);
 
     bool complete(HttpResponseToken token, Http1Response response);
 

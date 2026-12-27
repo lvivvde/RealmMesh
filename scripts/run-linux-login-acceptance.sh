@@ -16,6 +16,7 @@ Linux Login Chain M1-M4 acceptance plan (CI-scale)
 Transport: real QUIC + verified TLS/TCP fallback
 M1: concurrent multi-stage water, attach P99 drift, and fd soak
 M2: 250 robots, >=248 completed, fetch failures <1%
+    Queue: single and batched etcd issuance, pipelined and fresh TLS at 20 Hz
 M3: 10000 durable tickets + 2000 progress clients, >=99.9%
 M4: budget convergence <=10s, cold Queue <=30s, released number monotonic
 Production targets are reported but not claimed by the CI profile.
@@ -265,6 +266,9 @@ m1_tests=(
 m2_tests=(
     LoadgenIntegrationTest.M2ReducedChainCompletesWithLowFetchFailure
     QueueStoreEtcdIntegrationTest.MeasuresIssuanceWriteLoadAgainstTarget
+    QueueStoreEtcdIntegrationTest.MeasuresBatchedIssuanceWriteLoadAgainstTarget
+    QueueProcessRestartTest.ConfirmsPipelinedBurstAtDefaultTickRate
+    QueueProcessRestartTest.ConfirmsFreshTlsPerTicketAtDefaultTickRate
 )
 m3_tests=(
     LoadgenIntegrationTest.M3SmokeTenThousandTicketsAndConcurrentPolls
@@ -315,7 +319,7 @@ run_group "M2 admission and durable issuance" "${repeat_count}" "${m2_regex}" ||
 run_group "M3 ticket and progress load" 1 "${m3_regex}" || overall_status=1
 run_group "M4 failure and recovery" 1 "${m4_regex}" || overall_status=1
 
-measured_evidence="$(grep -E 'acceptance_(m1|m2|m3|fault|runtime)|queue issuance write load:|loadgen report|robots:|verify: attempts|tickets: attempts|poll: attempts|attach: attempts|handoff: attempts|realm: attempts' "${log_path}" || true)"
+measured_evidence="$(grep -E 'acceptance_(m1|m2|m3|fault|runtime)|queue ((batched|HTTPS|fresh HTTPS) )?issuance write load:|loadgen report|robots:|verify: attempts|tickets: attempts|poll: attempts|attach: attempts|handoff: attempts|realm: attempts' "${log_path}" || true)"
 required_evidence=(
     'acceptance_runtime'
     'acceptance_m1 '
@@ -331,6 +335,9 @@ required_evidence=(
     'acceptance_fault etcd_recovery '
     'acceptance_fault queue_authoritative_recovery '
     'queue issuance write load:'
+    'queue batched issuance write load:'
+    'queue HTTPS issuance write load:'
+    'queue fresh HTTPS issuance write load:'
 )
 for evidence_pattern in "${required_evidence[@]}"; do
     if ! grep -Fq "${evidence_pattern}" "${log_path}"; then

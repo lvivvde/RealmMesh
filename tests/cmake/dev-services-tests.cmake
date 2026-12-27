@@ -90,6 +90,32 @@ add_test(NAME ChatAcceptanceReportTest.FailClosed
 set_tests_properties(ChatAcceptanceReportTest.FailClosed PROPERTIES
     LABELS integration TIMEOUT 20)
 
+add_test(NAME QueueReplicaAcceptanceTest.QuorumAndCapacity
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/scripts/queue_replica_acceptance_test.py")
+set_tests_properties(QueueReplicaAcceptanceTest.QuorumAndCapacity PROPERTIES
+    LABELS integration TIMEOUT 20)
+
+add_test(NAME QueueReplicaAcceptanceTest.EtcdMutualTls
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/scripts/queue_etcd_tls_test.py" "${CMAKE_BINARY_DIR}")
+set_tests_properties(QueueReplicaAcceptanceTest.EtcdMutualTls PROPERTIES
+    LABELS integration RUN_SERIAL TRUE TIMEOUT 75)
+
+foreach(kind IN ITEMS report fixture)
+    add_test(NAME LoginEntryAcceptanceTest.${kind}
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/scripts/login_entry_${kind}_test.py")
+    set_tests_properties(LoginEntryAcceptanceTest.${kind} PROPERTIES
+        LABELS integration TIMEOUT 20)
+endforeach()
+
+add_test(NAME LoginEntryAcceptanceTest.FullLoginChain
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/scripts/login_entry_acceptance_test.py" "${CMAKE_BINARY_DIR}")
+set_tests_properties(LoginEntryAcceptanceTest.FullLoginChain PROPERTIES
+    LABELS integration RUN_SERIAL TRUE TIMEOUT 120)
+
 add_test(NAME M5PlanTest.FreezeAndReconcile
     COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/scripts/m5_plan_test.py"

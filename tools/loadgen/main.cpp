@@ -456,5 +456,8 @@ int main(int argc, char** argv) {
     } catch (const std::invalid_argument& error) {
         std::cerr << error.what() << '\n';
         return 2;
+    } catch (...) {
+        std::cerr << "loadgen could not complete the run\n";
+        return 1;
     }
 }

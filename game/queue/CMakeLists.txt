@@ -25,6 +25,7 @@ target_link_libraries(realm_queue_service PUBLIC
 )
 target_link_libraries(realm_queue_service PRIVATE
     nlohmann_json::nlohmann_json
+    realm_concurrency
     realm_scripting
 )
 

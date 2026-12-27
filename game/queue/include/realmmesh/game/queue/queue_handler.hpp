@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <variant>
 
 namespace realm::observability {
 class MetricsRegistry;
@@ -35,6 +36,12 @@ public:
 
     [[nodiscard]] network::Http1Response handle(
         const network::Http1Request& request) const;
+
+    using Prepared = std::variant<network::Http1Response, common::IdentityClaims>;
+    [[nodiscard]] Prepared prepare(const network::Http1Request& request) const;
+    [[nodiscard]] static network::Http1Response issue_response(
+        const IssuedQueueTicket& issued);
+    [[nodiscard]] static network::Http1Response invalid_identity();
 
 private:
     QueueTicketing* ticketing_;

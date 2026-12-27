@@ -31,6 +31,14 @@ C1–C3（#176–#178）实现线协议、独立 Chat 服务、Realm 异步路�
 [C5 #180](https://github.com/lvivvde/RealmMesh/issues/180) 已提供组合故障矩阵和统一验收入口。
 阶段结论仍待按下文的完成条件核实。
 
+### 2026-12-26 持久发号和好友玩家端
+
+Queue Scheduler 在原有崩溃恢复边界内合并提交并发取号请求。逐号事务、批量事务和默认帧率的 HTTPS 对照见[持久发号实测](../research/queue-issuance-2026-12-26.md)。[第二批多副本验收](../research/queue-replicas-2026-12-26.md)覆盖同机三个 etcd 投票成员、选主、失去多数和冷备切换。
+
+[第三批实测](../research/queue-vm-entry-2026-12-26.md)在独立 Linux 虚拟机间启用双向 TLS 复制，再通过四个真实服务、唯一账号、隔离 MongoDB 和在线额度核对实际入场。虚拟机仍共享物理磁盘和处理器。跨物理机与百万登录待独立验收。
+
+玩家可在选角后通过同一 Realm Session 查询、修改好友关系和订阅好友通知。参考客户端和[网页演示](../operations/browser-demo.md#管理好友)均使用[好友玩家协议](../protocol.md#好友玩家协议)。好友服务仍独占名单和幂等记录的写入。第二批增加了选角会话的短租约，只有好友名单能展示在线状态。离线期间收到的申请在重新订阅时汇总提示。
+
 ### 初始基线（历史记录）
 
 现有代码覆盖 Login Verifier、Queue Scheduler、Gateway Login Pipeline、Realm 的 EnterRealm 兑换，以及客户端 Login Chain。Gateway 的生产接线使用 etcd 共享的 Admission Grant 消费存储；存储不可用时拒绝新的准入，遵循 [ADR-0009](../adr/0009-identity-bound-admission-grant.md)。Admission Grant 迁移已在 2026-09-30 重新构建并跑通全量测试（真实 etcd、真实 TLS/TCP 的多进程服务组），此前的旧构建产物不再作为验收依据。

@@ -4,6 +4,7 @@
 #include "realmmesh/edge/edge_runtime.hpp"
 #include "realmmesh/game/realm/realm_sessions.hpp"
 #include "realmmesh/observability/logger.hpp"
+#include "realmmesh/observability/metrics_registry.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -64,10 +65,12 @@ void log_claim_mismatch(
 RealmFrame::RealmFrame(
     std::size_t max_events_per_frame,
     std::uint64_t conn_capacity,
-    RealmSessions& sessions)
+    RealmSessions& sessions,
+    observability::MetricsRegistry* metrics)
     : max_events_per_frame_(max_events_per_frame),
       tickets_(load_ticket_key()),
       sessions_(&sessions),
+      metrics_(metrics),
       conn_capacity_(conn_capacity) {}
 
 RealmFrame::~RealmFrame() = default;
@@ -136,6 +139,7 @@ void RealmFrame::tick(
         }
         if (authenticated &&
             common::decode_heartbeat_request(event.payload).has_value()) {
+            ++heartbeats_;
             common::HeartbeatResponse heartbeat;
             static_cast<void>(runtime.try_send(
                 session, common::encode(heartbeat, request_id)));
@@ -154,6 +158,11 @@ void RealmFrame::tick(
         }
     }
     sessions_->complete(max_events_per_frame_);
+    if (metrics_ != nullptr) {
+        metrics_->counter_set("realm_entries_total", static_cast<double>(entries_));
+        metrics_->counter_set("realm_heartbeats_total", static_cast<double>(heartbeats_));
+        metrics_->gauge_set("realm_sessions_active", static_cast<double>(sessions_->online()));
+    }
     if (budget_reporter != nullptr) {
         const auto conn_free =
             conn_capacity_ > conn_active_ ? conn_capacity_ - conn_active_ : 0;
@@ -217,6 +226,7 @@ void RealmFrame::handle_enter_realm(
         static_cast<void>(runtime.try_accept(event.connection_id, response));
     }
     sessions_->enter(event.connection_id, redeemed.claims.account_id);
+    ++entries_;
     static_cast<void>(logger.info(
         "player_session_established",
         "realm accepted direct entry",

@@ -17,13 +17,15 @@ flowchart LR
     C -->|QUIC 主 / TLS·TCP 降级 竞速| GW[网关<br/>gateway · 登录管线]
     GW -->|EnterRealm 票据 + 业务端点| C
     C -->|竞速 直连| RL[业务服<br/>realm]
+    RL <-->|选角后 · mTLS| FS[好友服务<br/>friend]
+    FS <-->|Lease / Watch| Etcd
     LV & QS & GW & RL <-->|Lease / Watch| Etcd[(etcd v3)]
 ```
 
 - **登录健全服 `login_verify`**：无状态、可水平扩展，只回答账号是否有效（有效/封禁/
   白名单），签发身份 Token（JWT/EdDSA）并暴露 JWKS。
-- **排队调度服 `queue`**：发号、查号，按准入额度分批放行；已确认发号映射、下一号码、
-  已放行水位与放行批次由 etcd 持久化，响应丢失或进程重启后可按同一身份尝试找回原号。
+- **排队调度服 `queue`** 将并发取号请求合并提交，一笔 etcd 事务最多处理 32 个请求。
+  持久确认后才签发号牌。响应丢失或进程重启后可按同一未过期身份找回原号。放行仍受准入额度约束。
 - **网关 `gateway`**：只承载登录管线。Edge Session 三阶段
   `pending → fetching → handed-off`；拉取账号数据完成后下发 EnterRealm 票据与业务服
   端点，不中转业务流量。
@@ -31,7 +33,7 @@ flowchart LR
   角色列表、创建、选择与训练（Lua 规则，序号幂等），同账号新会话顶掉旧会话；选角后可显式进入 Scene。
 - **场景服务 `scene`**：独立 mTLS 服务，支持进入、移动互见、双实例转场、动态承载与排空；
   Realm 持久确认后才广播。独立 Chat 已有服务、排序者、Realm 异步路由、双承载转场隔离与 C5 组合故障验收入口；Chat Accepted 不写持久消息。
-- **好友服务 `friend`** 通过独立 mTLS RPC 管理跨 Realm 的好友申请队列、好友名单和好友黑名单，支持离线申请和双向删除。
+- **好友服务 `friend`** 管理跨 Realm 的好友申请队列、好友名单和好友黑名单。玩家选角后可查看好友在线状态和接收申请通知，Realm 经独立 mTLS RPC 调用好友服务。
 - **边缘 CDN/WAF**：只定契约（验签放行、DDoS 防护），不在本仓库实现；边缘验签是
   能力分级优化，健全服/排队服/网关的本地验签不可省略。
 - 业务消息为 4 字节大端长度 + Protobuf `Envelope`（上限 64KiB）；不支持裸 TCP/UDP、
@@ -74,15 +76,16 @@ flowchart LR
 | 传输基座：QUIC + TLS 1.3、客户端竞速与降级分类 | 已实现 |
 | 凭据编解码：极小 JSON（#37）、EdDSA JWT 与 JWKS（#38） | 已实现 |
 | HTTPS 服务边：有界 HTTP/1.1 解析与 TLS 传输（#39） | 已实现 |
-| 集群：etcd v3 注册/发现、实例额度上报（`conn_free`/`fetch_free`） | 已实现。每个订阅按序交付初始快照和后续变化，刷新失败时保留上一次完整快照。 |
+| 集群：etcd v3 注册/发现、实例额度上报（`conn_free`/`fetch_free`） | 已实现。每个订阅按序交付快照，刷新失败时保留上一次完整快照。实例和额度在同一事务续约，回执丢失时核对租约归属。 |
 | AccountStore 抽象（#40）；MongoDB 为权威来源，配置账号表仅用于空库首次导入 | 已实现 |
 | 登录健全服 `login_verify`（#41） | 已实现 |
-| 排队调度服 `queue`（#42） | 已实现 |
-| 网关三阶段管线与实例额度聚合（#43） | 已实现 |
+| 排队调度服 `queue`（#42） | 已实现有界异步批量发号、同批共享进度、原号找回和崩溃恢复。[单节点](docs/research/queue-issuance-2026-12-26.md)、[同机三成员](docs/research/queue-replicas-2026-12-26.md)及[跨虚拟机](docs/research/queue-vm-entry-2026-12-26.md)验证了持久发号，三成员覆盖选主和失去多数票。 |
+| 网关三阶段管线与实例额度聚合（#43） | 已实现。正常提交准入消费时，以一笔 etcd 事务核对预留值和租约并写入消费结果。 |
 | 限流拉取管线（#44） | 已实现 |
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
+| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳，逐次对账放行、Handoff、Realm 入场、心跳与退出。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 账号集中登录、1024 账号保持 120 秒与 2048 账号保持 60 秒，分别记录同时在线时长。 |
 | [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |
@@ -100,7 +103,7 @@ flowchart LR
 | 四层依赖方向（ADR-0014）第 1–5 步：客户端库 `framework/client` 迁入 `game/client`；Gateway 来源地址归一化与凭据入口拆头；边缘连接运行时迁入 `framework/edge`（`EdgeRuntime`、Edge Connection）；通用 `ServiceHost` + `ServiceModule` 注册表，`ServiceType` 改为字符串，四个服务模块迁入各自服务目录，`ServiceFrame` 拆为 `GatewayFrame` 与 `RealmFrame`（#152） | 已完成，`framework/service_host` 不依赖任何 `game/*`，Realm 不依赖 `game/gateway`；`layering_guard_test` 白名单已清空并移除，任何反向依赖都直接失败 |
 | Realm 角色数据请求截止（#186） | 已覆盖角色列表、建角、选角、训练、送信、换装与补给兑换。默认 6 秒总预算内预留 1 秒回收工作进程。超时回 `3010`，写入结果可按原业务身份确认。[范围与故障验收](docs/specs/player-data-request-deadline.md)、[ADR-0019](docs/adr/0019-isolated-character-creation.md) |
 | Scene 参考业务：协议与持久边界、双人移动互见、双实例转场、动态加入与排空 | [规格与任务拆分](docs/specs/2026-10-17-scene-reference-loop.md)已完成；S1 协议/编解码与 MongoDB 场景条件写原语（#161）已实现；S2 独立 Scene、双人移动互见与 mTLS 已实现（#162）；S3 双实例转场与归属恢复已实现（#163）；S4 动态加入、共享分片承载 CAS、同分片重建与有身份校验的排空已实现（#164）；S5 组合故障矩阵、真实背压与严格验收已完成并合并（#165、PR #174）；[双平台全量、各三轮验收与归档记录](docs/research/scene-s5-acceptance-2026-10-23.md) |
-| Friend Service | Realm 从当前已选角的会话绑定操作者，支持跨 Realm 离线申请、拒绝后重新申请、同意、交叉申请自动同意和双向删除。好友申请队列、好友名单和自己的好友黑名单各可配置 1 至 256 项，降低容量后仍能查询全部有效条目。拉黑同时解除好友并清理双方申请，解除后须重新申请。服务调用端通过 etcd 发现多实例，限时切换并用原编号确认修改结果。支持按轮限流、查询请求和拒收计数，申请到期时间跨实例保持一致。玩家客户端入口尚未接入。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
+| Friend Service 与玩家端 | [参考客户端](game/client/include/realmmesh/game/client/friend_session.hpp)和[浏览器演示](docs/operations/browser-demo.md#管理好友)支持跨 Realm 离线申请、拒绝后重申、同意、交叉申请自动同意、双向删除、拉黑和解除。好友名单显示在线状态，可订阅待处理申请数及名单变化。单个损坏的名单不阻断同批续期，浏览器在通知查询遇忙时补读一次。三类名单各可配置 1 至 256 项。Realm 绑定已选角色，多实例切换时可按原修改编号确认结果。[好友服务规格](docs/specs/2026-11-07-friend-service.md) |
 | 独立 Chat 在线频道与故障隔离 | [阶段 5 规格与 C1–C5 拆分](docs/specs/2026-10-23-chat-reference-loop.md)（[#175](https://github.com/lvivvde/RealmMesh/issues/175)）；C1–C4 已实现协议、独立排序者、Realm/参考客户端闭环及双Scene/双Chat隔离；C5（#180）补齐 Chat/Realm SIGKILL、链路与回执丢失、旧资格、队列/截止、生产 1MiB mTLS 慢端和参考客户端通知溢出矩阵，并提供冻结源码/配置、实际指标、原始日志、归档 SHA256 的统一入口。阶段最终通过仍以双平台 CI 与各三轮归档为准。 |
 
 旧 `Login → Realm 选角 → Gateway 入场` 链路已整体退役：`login` 服务身份、7000 端口与
@@ -200,15 +203,16 @@ JSON over HTTP/1.1，keep-alive 必开：
 | 端点 | 服务 | 请求 | 成功响应 |
 |---|---|---|---|
 | `POST /v1/login/verify` | 健全服 | `{account, credential}` | `200 {identity_token, account_id, expires_in}` |
-| `POST /v1/queue/tickets` | 排队服 | Bearer 身份 Token | `202 {queue_number_token, number, estimated_wait_seconds}`；同一未过期 `identity_jti` 幂等；权威存储不可用时 `503` + `Retry-After`，不返回未提交号码 |
+| `POST /v1/queue/tickets` | 排队服 | Bearer 身份 Token | `202 {queue_number_token, number, estimated_wait_seconds}`。同一未过期 `identity_jti` 幂等。满额、等待超时或存储无法确认时返回 `503/2002` 和 `Retry-After: 1`，客户端沿用原身份重试 |
 | `GET /v1/queue/progress` | 排队服 | — | `200 {released_number, admit_rate, server_time}`；可 CDN 缓存，位次/ETA 客户端本地算 |
 | `GET /v1/queue/tickets/me` | 排队服 | Bearer 号牌 | `200 {status, position, estimated_wait_seconds}`；放行时 `status="admitted"` 并附 `admit_grant {admission_grant, number, expires_in}` |
 | `GET /.well-known/jwks.json` | 健全服 | — | JWKS |
 | `/healthz` | 两个服务 | — | 健康检查 |
 
-错误模型为 `{code, message, retry_after_seconds?}`（HTTP 状态与 `code` 并存），段号约定
-沿用 `edge.proto`：`1xxx` 凭据段（`1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 玩家数据源暂不可用、`1005` 验签工作者满额，两者均为 HTTP `503`）、
-`2xxx` 排队段（`2001` 号牌无效/过期、`2002` 发号存储暂不可用）。网关边另有一套 `EdgeError.code`：`1001` 凭据无效、
+HTTP 错误体为 `{code, message, retry_after_seconds?}`。凭据段 `1xxx` 包括 `1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 玩家数据源暂不可用和 `1005` 验签工作者满额，后两者均为 HTTP `503`。
+排队段 `2xxx` 包括 `2001` 号牌无效或过期和 `2002` 发号暂不可用。收到 HTTP `503`、`2002` 和有效的 `Retry-After` 时，参考客户端在原登录窗口内用同一身份重试。
+
+网关的 `EdgeError.code` 包括 `1001` 凭据无效、
 `1004` 满额拒绝 attach、`1005` 准入处理中（可重试）、`1006` 准入存储不可用（可重试）、`1007` 账号不具备准入资格（终止登录）、
 `1008` 玩家数据暂不可用（退避后重新登录）、
 `2002` 未认证、`3002` 入场票据无效，以及限流时的 `429`（带 `retry_after_seconds`）。
@@ -518,6 +522,12 @@ Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/o
 
 `--tick-rate` 设置这个宿主进程每秒调度服务的次数，接受 1 到 1000 的整数，默认 20。浏览器试玩启动器为两个游戏宿主选用 60 Hz。
 
+独立部署 Queue 时，可用 `--service queue --tick-rate 25` 对照默认 20 Hz。该参数影响整个宿主进程。[跨虚拟机三成员验收](docs/research/queue-vm-entry-2026-12-26.md#优化后的完整矩阵)使用 160 并发、每号新建 TLS 连接，每轮确认 122880 个新号。25 Hz 时 Release 和 Debug 各有一轮低于 1700 号/秒，均未通过逐轮门槛。20 Hz 的三成员对照均低于目标。各虚拟机共用同一物理宿主，放行和实际入场另行计量。
+
+发号、放行、实际入场分别计数。Queue 默认每两秒最多放行 3000 人，单个默认 Gateway 最多提供 1000 个拉取名额，实际额度还受在途请求和 Realm 剩余连接数限制。按[多副本验收](docs/operations/queue-replica-acceptance.md)核对存储复制，按[实际入场压测](docs/operations/login-entry-acceptance.md)核对最终进入 Realm 并完成心跳的账号数。
+
+运行 `python3 scripts/run-queue-replica-acceptance.py --profile smoke` 可验证三个独立投票成员的复制、选主、故障拒绝和冷备重启。容量矩阵和故障判定见[操作说明](docs/operations/queue-replica-acceptance.md)。Queue 仍只配置一个 `etcd_endpoint`，该端点故障时，即使其他成员可写，仍须停止原 Queue，确认新端点属于同一集群后再启动冷备。
+
 默认监听：
 
 | 服务 | 端口 | 传输 | metrics |
@@ -535,7 +545,17 @@ Scene 需先加入自己的拓扑并配置独立 mTLS，见[运行说明](docs/o
 `protocol/address/port/priority`；QUIC 与 TLS/TCP 使用相同主机名和数字端口（分别占用
 UDP 与 TCP 端口空间）。
 
-独立运行好友服务时，先配置服务 CA 和好友服务证书、私钥的路径（`REALMMESH_SERVICE_CA_FILE`、`REALMMESH_FRIEND_CERTIFICATE_FILE`、`REALMMESH_FRIEND_PRIVATE_KEY_FILE`）。默认授权 DNS SAN 为 `realm-dev-01.realm.service` 的调用者代表 Realm 1。开发进程经共享 MongoDB 包装脚本启动：
+玩家端沿用已选角的 Realm Session，[浏览器演示](docs/operations/browser-demo.md#管理好友)自动启用好友入口。常规部署默认关闭。启用时按以下步骤配置。
+
+1. 为 Realm 和好友服务启用同一集群的[服务发现](configs/common/discovery.lua)，确认共用玩家数据源。
+2. 将 [realm.lua](configs/services/realm.lua) 顶部的 `enable_friends` 设为 `true`，在 `realm.friends.server_identities` 中逐个登记实例编号与证书上的精确 DNS SAN。设置 `REALMMESH_SERVICE_CA_FILE`、`REALMMESH_REALM_CERTIFICATE_FILE` 和 `REALMMESH_REALM_PRIVATE_KEY_FILE`。模板会把 Realm 载荷上限调到 32768 字节，自定义配置还须保证每个已启用监听的待发送缓冲至少有 32772 字节。
+3. 为好友服务设置 `REALMMESH_SERVICE_CA_FILE`、`REALMMESH_FRIEND_CERTIFICATE_FILE` 和 `REALMMESH_FRIEND_PRIVATE_KEY_FILE`。默认授权 DNS SAN 为 `realm-dev-01.realm.service` 的调用者代表 Realm 1。在选角后使用[好友玩家协议](docs/protocol.md#好友玩家协议)。
+
+启用好友通知时，先升级能识别 `Entry.presence` 的调用端，再升级同一集群所有好友实例和 Realm，最后让玩家端发送 `WATCH_UPDATES`。好友服务需要在原玩家数据库创建和读写 `friend_presence` 及其索引。各实例与 MongoDB 应保持时钟同步。旧名单中缺少的状态显示为未知。旧 Realm 尚未上报的角色无法据此判断真实在线情况。
+
+选角后，即使玩家没有打开好友面板，Realm 也会续期该角色的在线状态。只有订阅者收到通知。断线后重新选角并订阅即可取回当前待处理数量，服务中断期间的变化会合并。详见[在线状态和申请通知](docs/specs/2026-11-07-friend-service.md#在线状态和申请通知)。
+
+独立运行好友服务的开发进程经共享 MongoDB 包装脚本启动。
 
 ```bash
 ./scripts/with-shared-mongodb.sh ./build/dev-ninja/bin/realm_mesh --config deploy/friend --service friend

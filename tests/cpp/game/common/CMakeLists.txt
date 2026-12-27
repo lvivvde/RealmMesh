@@ -112,3 +112,8 @@ realm_add_gtest(chat_protocol_test
     SOURCES chat_protocol_test.cpp
     LIBS realm_game_common
 )
+
+realm_add_gtest(friend_command_test
+    SOURCES friend_command_test.cpp
+    LIBS realm_game_common
+)

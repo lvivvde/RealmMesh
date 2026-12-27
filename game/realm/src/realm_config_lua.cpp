@@ -51,7 +51,7 @@ namespace {
     return std::chrono::milliseconds{*amount};
 }
 
-[[nodiscard]] std::optional<sol::table> npc_options(
+[[nodiscard]] std::optional<sol::table> feature_options(
     const sol::table& realm, const char* feature, bool& enabled) {
     const auto section = realm.raw_get<sol::object>(feature);
     if (section == sol::lua_nil) return std::nullopt;
@@ -65,6 +65,22 @@ namespace {
         enabled = flag.as<bool>();
     }
     return options;
+}
+
+void require_service_credentials(
+    const sol::table& options, const char* service, auto& client) {
+    const auto path = [&](const char* field) {
+        const auto direct = options.get_or(field, std::string{});
+        if (!direct.empty()) return direct;
+        const auto env = options.get_or(std::string(field) + "_environment", std::string{});
+        const char* value = env.empty() ? nullptr : std::getenv(env.c_str());
+        if (!value || !*value)
+            throw std::invalid_argument(std::string("missing realm.") + service + "." + field);
+        return std::string(value);
+    };
+    client.ca_file = path("ca_file");
+    client.certificate_file = path("certificate_file");
+    client.private_key_file = path("private_key_file");
 }
 
 [[nodiscard]] common::SceneLocation npc_location(
@@ -122,15 +138,36 @@ RealmConfig parse_realm_config(const sol::table& root) {
             static_cast<std::size_t>(config.retry_after.count())))};
     config.max_events_per_frame = optional_positive(
         root, "max_events_per_frame", config.max_events_per_frame);
-    if (const auto letter = npc_options(table, "expedition_letter", config.expedition_letter_enabled)) {
+    if (const auto letter = feature_options(table, "expedition_letter", config.expedition_letter_enabled)) {
         config.expedition_letter_guide = npc_location(
             *letter, "expedition_letter", "guide", config.expedition_letter_guide);
         config.expedition_letter_keeper = npc_location(
             *letter, "expedition_letter", "keeper", config.expedition_letter_keeper);
     }
-    if (const auto supply = npc_options(table, "camp_supply", config.camp_supply_enabled)) {
+    if (const auto supply = feature_options(table, "camp_supply", config.camp_supply_enabled)) {
         config.camp_supply_trainer = npc_location(
             *supply, "camp_supply", "trainer", config.camp_supply_trainer);
+    }
+    auto& friends = config.friends;
+    if (const auto options = feature_options(table, "friends", friends.enabled);
+        options && friends.enabled) {
+        require_service_credentials(*options, "friends", friends);
+        const auto identities = options->raw_get<sol::object>("server_identities");
+        if (!identities.is<sol::table>())
+            throw std::invalid_argument("realm.friends.server_identities must be a table");
+        for (const auto& [key, value] : identities.as<sol::table>()) {
+            if (key.get_type() != sol::type::string || value.get_type() != sol::type::string)
+                throw std::invalid_argument("realm.friends requires instance and DNS names");
+            const auto instance = key.as<std::string>();
+            const auto identity = value.as<std::string>();
+            if (instance.empty() || instance.find('\0') != std::string::npos ||
+                !identity.ends_with(".friend.service") || identity.starts_with('.') ||
+                identity.find('*') != std::string::npos || identity.find('\0') != std::string::npos)
+                throw std::invalid_argument("invalid realm.friends server identity");
+            friends.server_identities.emplace(instance, identity);
+        }
+        if (friends.server_identities.empty())
+            throw std::invalid_argument("realm.friends requires at least one server identity");
     }
     const sol::object scene = table.raw_get<sol::object>("scene");
     if (scene != sol::lua_nil) {
@@ -149,17 +186,6 @@ RealmConfig parse_realm_config(const sol::table& root) {
                     throw std::invalid_argument("empty Realm Scene option");
                 return value;
             };
-            const auto path = [&](const char* field) {
-                const auto direct = options.get_or(field, std::string{});
-                if (!direct.empty()) return direct;
-                const auto env = options.get_or(
-                    std::string(field) + "_environment", std::string{});
-                const char* value =
-                    env.empty() ? nullptr : std::getenv(env.c_str());
-                if (value == nullptr || *value == '\0')
-                    throw std::invalid_argument("missing Realm Scene TLS path");
-                return std::string(value);
-            };
             config.scene.host = text("host", config.scene.host);
             const auto port =
                 optional_positive(options, "port", config.scene.port);
@@ -169,9 +195,7 @@ RealmConfig parse_realm_config(const sol::table& root) {
                 text("instance_id", config.scene.instance_id);
             config.scene.server_identity =
                 text("server_identity", config.scene.server_identity);
-            config.scene.ca_file = path("ca_file");
-            config.scene.certificate_file = path("certificate_file");
-            config.scene.private_key_file = path("private_key_file");
+            require_service_credentials(options, "scene", config.scene);
             const auto targets = options.raw_get<sol::object>("targets");
             if (targets != sol::lua_nil) {
                 if (!targets.is<sol::table>())

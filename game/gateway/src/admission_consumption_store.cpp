@@ -46,6 +46,11 @@ struct LoadedRecord final {
     std::int64_t lease_id{0};
 };
 
+struct ConditionalCommit final {
+    bool applied{false};
+    std::optional<LoadedRecord> conflict;
+};
+
 bool valid_lower_hex(std::string_view value, std::size_t size) {
     return value.size() == size &&
         std::ranges::all_of(value, [](char character) {
@@ -93,6 +98,7 @@ void validate_reservation(const AdmissionReservation& reservation) {
     if (!valid_jti(reservation.identity_jti) ||
         !valid_jti(reservation.grant_jti) ||
         !valid_owner(reservation.owner) || reservation.fencing == 0 ||
+        reservation.retention_lease_id < 0 ||
         !valid_time(reservation.lease_expires_at) ||
         !valid_time(reservation.consume_until)) {
         throw std::invalid_argument("invalid admission reservation");
@@ -125,7 +131,8 @@ std::string stable_digest(
 
 AdmissionReservation reservation_from(
     const AdmissionReserveRequest& request,
-    const StoredRecord& record) {
+    const StoredRecord& record,
+    std::int64_t retention_lease_id = 0) {
     return {
         .identity_jti = request.identity_jti,
         .grant_jti = request.grant_jti,
@@ -133,6 +140,7 @@ AdmissionReservation reservation_from(
         .fencing = record.fencing,
         .lease_expires_at = record.lease_expires_at,
         .consume_until = record.consume_until,
+        .retention_lease_id = retention_lease_id,
     };
 }
 
@@ -143,6 +151,32 @@ bool matches(
     return record.fencing == reservation.fencing &&
         record.owner == reservation.owner &&
         record.grant_digest == grant_digest;
+}
+
+bool same_deadlines(
+    const StoredRecord& record, const AdmissionReservation& reservation) {
+    return record.lease_expires_at == normalized(reservation.lease_expires_at) &&
+        record.consume_until == normalized(reservation.consume_until);
+}
+
+bool matches_consumed(
+    const StoredRecord& record,
+    const AdmissionReservation& reservation,
+    std::string_view grant_digest) {
+    if (reservation.retention_lease_id == 0) {
+        return record.fencing == reservation.fencing &&
+            record.grant_digest == grant_digest;
+    }
+    return matches(record, reservation, grant_digest) &&
+        same_deadlines(record, reservation);
+}
+
+bool valid_commit_window(
+    const StoredRecord& record,
+    const AdmissionReservation& reservation,
+    Clock::time_point now) {
+    return now < record.lease_expires_at && now <= record.consume_until &&
+        (reservation.retention_lease_id == 0 || same_deadlines(record, reservation));
 }
 
 std::string base64_encode(std::string_view input) {
@@ -319,6 +353,82 @@ std::optional<StoredRecord> decode_record(std::string_view text) {
     };
 }
 
+std::optional<LoadedRecord> decode_range(
+    const Json& response, const std::string& key) {
+    if (!response.is_object() || response.contains("error") ||
+        response.value("more", false)) {
+        return std::nullopt;
+    }
+    const auto entries = response.find("kvs");
+    if (entries != response.end() && !entries->is_array()) return std::nullopt;
+    const auto count = entries == response.end() ? 0U : entries->size();
+    if (response.contains("count") && unsigned_integer(response, "count") != count) {
+        return std::nullopt;
+    }
+    if (count == 0) return LoadedRecord{};
+    if (count != 1) return std::nullopt;
+    const auto& entry = entries->front();
+    const auto returned_key = base64_decode(entry.value("key", ""));
+    const auto value = base64_decode(entry.value("value", ""));
+    const auto revision = nonnegative_integer(entry, "mod_revision");
+    const auto lease = nonnegative_integer(entry, "lease");
+    if (!returned_key.has_value() || *returned_key != key ||
+        !value.has_value() || !revision.has_value() ||
+        *revision == 0 || !lease.has_value() || *lease == 0) {
+        return std::nullopt;
+    }
+    auto record = decode_record(*value);
+    if (!record.has_value()) return std::nullopt;
+    return LoadedRecord{
+        .record = std::move(*record),
+        .mod_revision = *revision,
+        .lease_id = *lease,
+    };
+}
+
+Json put_record(
+    const std::string& encoded_key,
+    const StoredRecord& record,
+    std::int64_t lease_id) {
+    return {{"requestPut",
+             {{"key", encoded_key},
+              {"value", base64_encode(encode_record(record).dump())},
+              {"lease", std::to_string(lease_id)}}}};
+}
+
+bool confirms_single_put(const Json& replies) {
+    if (!replies.is_array() || replies.size() != 1U) return false;
+    const auto& reply = replies.front();
+    if (!reply.is_object() || reply.size() != 1U) return false;
+    const auto put = reply.find("response_put");
+    return put != reply.end() && put->is_object() && !put->contains("error");
+}
+
+ConditionalCommit decode_conditional_commit(
+    const Json& response,
+    const std::string& key,
+    const std::string& expected_value,
+    std::int64_t lease_id) {
+    if (!response.is_object() || response.contains("error")) return {};
+    const auto succeeded = response.value("succeeded", false);
+    const auto replies = response.find("responses");
+    if (replies == response.end()) return {};
+    if (succeeded) {
+        return {.applied = confirms_single_put(*replies), .conflict = std::nullopt};
+    }
+    if (!replies->is_array() || replies->size() != 1U) return {};
+    const auto& reply = replies->front();
+    if (!reply.is_object() || reply.size() != 1U) return {};
+    const auto range = reply.find("response_range");
+    if (range == reply.end() || range->empty()) return {};
+    auto observed = decode_range(*range, key);
+    if (!observed || (observed->lease_id == lease_id &&
+                      range->at("kvs").front().at("value") == expected_value)) {
+        return {};
+    }
+    return {.applied = false, .conflict = std::move(observed)};
+}
+
 }
 
 AdmissionConsumptionDigestKey parse_admission_consumption_digest_key(
@@ -429,8 +539,7 @@ public:
         if (found == records_.end()) return AdmissionMutationStatus::Lost;
         auto& record = found->second;
         if (record.state == StoredState::Consumed) {
-            return record.fencing == reservation.fencing &&
-                    record.grant_digest == grant
+            return matches_consumed(record, reservation, grant)
                        ? AdmissionMutationStatus::Applied
                        : AdmissionMutationStatus::Lost;
         }
@@ -542,7 +651,7 @@ public:
                         current.grant_digest == grant) {
                         return {
                             AdmissionReserveStatus::Reserved,
-                            reservation_from(request, current),
+                            reservation_from(request, current, loaded->lease_id),
                         };
                     }
                     return {AdmissionReserveStatus::InProgress, {}};
@@ -576,7 +685,7 @@ public:
             available_.store(true);
             return {
                 AdmissionReserveStatus::Reserved,
-                reservation_from(request, replacement),
+                reservation_from(request, replacement, *replacement_lease),
             };
         }
         return unavailable_reserve();
@@ -624,29 +733,7 @@ private:
             "/v3/kv/range", request.dump(), nullptr);
         if (!body.has_value()) return std::nullopt;
         try {
-            const auto response = Json::parse(*body);
-            const auto entries = response.find("kvs");
-            if (entries == response.end()) return LoadedRecord{};
-            if (!entries->is_array() || entries->size() != 1U) {
-                return std::nullopt;
-            }
-            const auto& entry = entries->front();
-            const auto returned_key = base64_decode(entry.value("key", ""));
-            const auto value = base64_decode(entry.value("value", ""));
-            const auto revision = nonnegative_integer(entry, "mod_revision");
-            const auto lease = nonnegative_integer(entry, "lease");
-            if (!returned_key.has_value() || *returned_key != key ||
-                !value.has_value() || !revision.has_value() ||
-                *revision == 0 || !lease.has_value() || *lease == 0) {
-                return std::nullopt;
-            }
-            const auto record = decode_record(*value);
-            if (!record.has_value()) return std::nullopt;
-            return LoadedRecord{
-                .record = std::move(*record),
-                .mod_revision = *revision,
-                .lease_id = *lease,
-            };
+            return decode_range(Json::parse(*body), key);
         } catch (const Json::exception&) {
             return std::nullopt;
         }
@@ -657,8 +744,9 @@ private:
         const LoadedRecord& loaded,
         const StoredRecord& replacement,
         std::int64_t lease_id) {
+        const auto encoded_key = base64_encode(key);
         Json compare{
-            {"key", base64_encode(key)},
+            {"key", encoded_key},
             {"result", "EQUAL"},
         };
         if (loaded.record.has_value()) {
@@ -668,25 +756,32 @@ private:
             compare["target"] = "VERSION";
             compare["version"] = 0;
         }
-        const auto encoded = encode_record(replacement).dump();
         const Json transaction{
             {"compare", Json::array({std::move(compare)})},
-            {"success",
-             Json::array({Json{{"requestPut",
-                                {{"key", base64_encode(key)},
-                                 {"value", base64_encode(encoded)},
-                                 {"lease", std::to_string(lease_id)}}}}})},
+            {"success", Json::array({put_record(encoded_key, replacement, lease_id)})},
         };
         const auto body = client_->post(
             "/v3/kv/txn", transaction.dump(), nullptr);
         if (!body.has_value()) return std::nullopt;
         try {
             const auto response = Json::parse(*body);
+            if (!response.is_object() || response.contains("error")) return std::nullopt;
             const auto succeeded = response.find("succeeded");
             if (succeeded == response.end() || !succeeded->is_boolean()) {
                 return std::nullopt;
             }
-            return succeeded->get<bool>();
+            const bool applied = succeeded->get<bool>();
+            const auto replies = response.find("responses");
+            if (applied) {
+                if (replies == response.end() || !confirms_single_put(*replies)) {
+                    return std::nullopt;
+                }
+                return true;
+            }
+            if (replies != response.end() && (!replies->is_array() || !replies->empty())) {
+                return std::nullopt;
+            }
+            return false;
         } catch (const Json::exception&) {
             return std::nullopt;
         }
@@ -707,6 +802,44 @@ private:
         }
     }
 
+    ConditionalCommit commit_reserved(
+        const std::string& key,
+        const std::string& grant,
+        const AdmissionReservation& reservation) {
+        StoredRecord record{
+            .state = StoredState::Reserved,
+            .grant_digest = grant,
+            .owner = reservation.owner,
+            .fencing = reservation.fencing,
+            .lease_expires_at = reservation.lease_expires_at,
+            .consume_until = reservation.consume_until,
+        };
+        const auto encoded_key = base64_encode(key);
+        const auto expected_value = base64_encode(encode_record(record).dump());
+        const auto lease = reservation.retention_lease_id;
+        record.state = StoredState::Consumed;
+        const Json conditions = Json::array({
+            {{"key", encoded_key}, {"result", "EQUAL"},
+             {"target", "VALUE"}, {"value", expected_value}},
+            {{"key", encoded_key}, {"result", "EQUAL"},
+             {"target", "LEASE"}, {"lease", std::to_string(lease)}},
+        });
+        const Json transaction{
+            {"compare", conditions},
+            {"success", Json::array({put_record(encoded_key, record, lease)})},
+            {"failure", Json::array({Json{{"requestRange", {{"key", encoded_key}}}}})},
+        };
+        const auto body = client_->post(
+            "/v3/kv/txn", transaction.dump(), nullptr);
+        if (!body) return {};
+        try {
+            return decode_conditional_commit(
+                Json::parse(*body), key, expected_value, lease);
+        } catch (const Json::exception&) {
+            return {};
+        }
+    }
+
     AdmissionMutationStatus mutate(
         const AdmissionReservation& reservation,
         Clock::time_point now,
@@ -721,18 +854,31 @@ private:
             stable_digest(reservation.grant_jti, options_.digest_key);
         const auto key = options_.key_prefix + "/" + identity;
         const auto current_time = normalized(now);
+        const bool leased = reservation.retention_lease_id > 0;
+        std::optional<LoadedRecord> loaded;
+        if (commit && leased &&
+            current_time < normalized(reservation.lease_expires_at) &&
+            current_time <= normalized(reservation.consume_until)) {
+            auto result = commit_reserved(key, grant, reservation);
+            if (result.applied) {
+                available_.store(true);
+                return AdmissionMutationStatus::Applied;
+            }
+            if (!result.conflict) return unavailable_mutation();
+            loaded = std::move(result.conflict);
+        }
         for (std::size_t attempt = 0; attempt < max_cas_attempts; ++attempt) {
-            const auto loaded = load(key);
+            if (!loaded) loaded = load(key);
             if (!loaded.has_value()) return unavailable_mutation();
-            if (!loaded->record.has_value()) {
+            if (!loaded->record.has_value() ||
+                (leased && loaded->lease_id != reservation.retention_lease_id)) {
                 available_.store(true);
                 return AdmissionMutationStatus::Lost;
             }
             auto replacement = *loaded->record;
             if (replacement.state == StoredState::Consumed) {
                 available_.store(true);
-                return commit && replacement.fencing == reservation.fencing &&
-                        replacement.grant_digest == grant
+                return commit && matches_consumed(replacement, reservation, grant)
                            ? AdmissionMutationStatus::Applied
                            : AdmissionMutationStatus::Lost;
             }
@@ -740,9 +886,7 @@ private:
                 available_.store(true);
                 return AdmissionMutationStatus::Lost;
             }
-            if (commit &&
-                (current_time >= replacement.lease_expires_at ||
-                 current_time > replacement.consume_until)) {
+            if (commit && !valid_commit_window(replacement, reservation, current_time)) {
                 available_.store(true);
                 return AdmissionMutationStatus::Lost;
             }
@@ -755,7 +899,10 @@ private:
             const auto written = compare_and_put(
                 key, *loaded, replacement, loaded->lease_id);
             if (!written.has_value()) return unavailable_mutation();
-            if (!*written) continue;
+            if (!*written) {
+                loaded.reset();
+                continue;
+            }
             available_.store(true);
             return AdmissionMutationStatus::Applied;
         }

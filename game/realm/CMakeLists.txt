@@ -2,6 +2,8 @@ add_library(realm_game_realm
     src/character_name.cpp
     src/realm_config_lua.cpp
     src/realm_frame.cpp
+    src/realm_friends.cpp
+    src/realm_presence.cpp
     src/realm_module.cpp
     src/realm_sessions.cpp
     src/realm_parties.cpp

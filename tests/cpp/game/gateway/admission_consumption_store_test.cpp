@@ -25,6 +25,8 @@ constexpr std::string_view grant_jti =
     "101112131415161718191a1b1c1d1e1f";
 constexpr std::string_view digest_key_hex =
     "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+constexpr char successful_put[] =
+    R"({"succeeded":true,"responses":[{"response_put":{"header":{"revision":"7"}}}]})";
 
 std::chrono::system_clock::time_point at(std::int64_t seconds) {
     return std::chrono::system_clock::time_point{std::chrono::seconds{seconds}};
@@ -141,6 +143,258 @@ private:
     std::vector<std::pair<std::string, std::string>> calls_;
 };
 
+Json stored_range(const Json& put, std::string revision = "7") {
+    auto entry = put;
+    entry["mod_revision"] = std::move(revision);
+    return {{"kvs", Json::array({std::move(entry)})}, {"count", "1"}};
+}
+
+Json conflicting_commit(Json range) {
+    return {{"responses", Json::array({Json{{"response_range", std::move(range)}}})}};
+}
+
+class EtcdAdmissionCommitTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        client->enqueue("{}");
+        client->enqueue(R"({"ID":"11","TTL":"6"})");
+        client->enqueue(successful_put);
+        auto attempt = request("gateway-a/attempt-1");
+        attempt.consume_until = at(105);
+        const auto first = store.reserve(attempt);
+        ASSERT_TRUE(first.reservation);
+        reservation = *first.reservation;
+        ASSERT_EQ(reservation.retention_lease_id, 11);
+        ASSERT_EQ(client->calls().size(), 3U);
+        put = Json::parse(client->calls().back().second).at("success").at(0).at("requestPut");
+    }
+
+    Json changed_put(const char* field, const Json& value) const {
+        auto record = Json::parse(base64_decode(put.at("value").get<std::string>()).value());
+        record[field] = value;
+        auto changed = put;
+        changed["value"] = base64_encode(record.dump());
+        return changed;
+    }
+
+    std::shared_ptr<ScriptedEtcdClient> client = std::make_shared<ScriptedEtcdClient>();
+    EtcdAdmissionConsumptionStore store{options(), client};
+    AdmissionReservation reservation;
+    Json put;
+};
+
+TEST_F(EtcdAdmissionCommitTest, CommitsInOneTransactionMatchingFullRecordAndLease) {
+    client->enqueue(successful_put);
+    ASSERT_EQ(store.commit(reservation, at(105)), AdmissionMutationStatus::Applied);
+    ASSERT_EQ(client->calls().size(), 4U);
+    EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+    const auto txn = Json::parse(client->calls().back().second);
+    const auto& conditions = txn.at("compare");
+    ASSERT_EQ(conditions.size(), 2U);
+    for (const auto& condition : conditions) {
+        EXPECT_EQ(condition.at("key"), put.at("key"));
+        EXPECT_EQ(condition.at("result"), "EQUAL");
+    }
+    EXPECT_EQ(conditions.at(0).at("target"), "VALUE");
+    EXPECT_EQ(conditions.at(0).at("value"), put.at("value"));
+    EXPECT_EQ(conditions.at(1).at("target"), "LEASE");
+    EXPECT_EQ(conditions.at(1).at("lease"), "11");
+    ASSERT_EQ(txn.at("success").size(), 1U);
+    EXPECT_EQ(txn.at("success").at(0).at("requestPut"), changed_put("state", "consumed"));
+    ASSERT_EQ(txn.at("failure").size(), 1U);
+    const Json expected_read{{"key", put.at("key")}};
+    EXPECT_EQ(txn.at("failure").at(0).at("requestRange"), expected_read);
+}
+
+TEST_F(EtcdAdmissionCommitTest, SameOwnerRecoversOriginalDeadlinesAndLease) {
+    client->enqueue(stored_range(put).dump());
+    const auto replay = store.reserve(request("gateway-a/attempt-1", 101));
+    ASSERT_TRUE(replay.reservation);
+    EXPECT_EQ(*replay.reservation, reservation);
+    EXPECT_EQ(replay.reservation->retention_lease_id, 11);
+    client->enqueue(successful_put);
+    EXPECT_EQ(store.commit(*replay.reservation, at(102)), AdmissionMutationStatus::Applied);
+    ASSERT_EQ(client->calls().size(), 5U);
+    EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+}
+
+TEST_F(EtcdAdmissionCommitTest, ReadsCommittedResultWhenFalseIsOmitted) {
+    const auto consumed = stored_range(changed_put("state", "consumed"));
+    client->enqueue(conflicting_commit(consumed).dump());
+    EXPECT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Applied);
+    EXPECT_TRUE(store.available());
+    ASSERT_EQ(client->calls().size(), 4U);
+    EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+    client->enqueue(consumed.dump());
+    EXPECT_EQ(store.commit(reservation, at(111)), AdmissionMutationStatus::Applied);
+    ASSERT_EQ(client->calls().size(), 5U);
+    EXPECT_EQ(client->calls().back().first, "/v3/kv/range");
+}
+
+TEST_F(EtcdAdmissionCommitTest, RejectsNegativeLeaseBeforeReadingOrWriting) {
+    reservation.retention_lease_id = -1;
+    InMemoryAdmissionConsumptionStore memory(options());
+    EXPECT_THROW(static_cast<void>(store.commit(reservation, at(101))), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(store.release(reservation, at(101))), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(memory.commit(reservation, at(101))), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(memory.release(reservation, at(101))), std::invalid_argument);
+    EXPECT_EQ(client->calls().size(), 3U);
+    EXPECT_TRUE(store.available());
+}
+
+TEST_F(EtcdAdmissionCommitTest, ConsumedReplayChecksOriginalOwnerGrantFenceAndDeadlines) {
+    const auto consumed = stored_range(changed_put("state", "consumed"));
+    const auto reject = [&](const AdmissionReservation& stale) {
+        const auto before = client->calls().size();
+        client->enqueue(conflicting_commit(consumed).dump());
+        EXPECT_EQ(store.commit(stale, at(101)), AdmissionMutationStatus::Lost);
+        EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+        client->enqueue(consumed.dump());
+        EXPECT_EQ(store.commit(stale, at(111)), AdmissionMutationStatus::Lost);
+        EXPECT_EQ(client->calls().back().first, "/v3/kv/range");
+        EXPECT_EQ(client->calls().size(), before + 2U);
+        EXPECT_TRUE(store.available());
+    };
+    auto stale = reservation;
+    stale.owner = "gateway-b/attempt-1";
+    reject(stale);
+    stale = reservation;
+    stale.grant_jti = std::string(32, 'a');
+    reject(stale);
+    stale = reservation;
+    ++stale.fencing;
+    reject(stale);
+    stale = reservation;
+    stale.lease_expires_at -= 1s;
+    reject(stale);
+    stale = reservation;
+    stale.consume_until -= 1s;
+    reject(stale);
+    stale = reservation;
+    ++stale.retention_lease_id;
+    reject(stale);
+}
+
+TEST_F(EtcdAdmissionCommitTest, LegacyConsumedReplayStillUsesGrantAndFence) {
+    const auto consumed = stored_range(changed_put("state", "consumed"));
+    auto legacy = reservation;
+    legacy.retention_lease_id = 0;
+    legacy.owner = "gateway-b/attempt-1";
+    legacy.lease_expires_at -= 1s;
+    legacy.consume_until -= 1s;
+    client->enqueue(consumed.dump());
+    EXPECT_EQ(store.commit(legacy, at(111)), AdmissionMutationStatus::Applied);
+    ++legacy.fencing;
+    client->enqueue(consumed.dump());
+    EXPECT_EQ(store.commit(legacy, at(111)), AdmissionMutationStatus::Lost);
+    EXPECT_EQ(client->calls().size(), 5U);
+}
+
+TEST_F(EtcdAdmissionCommitTest, FencesReleaseTakeoverExpiryAndChangedLease) {
+    auto replaced = put;
+    replaced["lease"] = "12";
+    for (const auto& old : {changed_put("lease_expires_at", 102), changed_put("fencing", 2),
+                            changed_put("owner", "gateway-b/attempt-1"),
+                            changed_put("consume_until", 103), replaced}) {
+        const auto before = client->calls().size();
+        client->enqueue(conflicting_commit(stored_range(old)).dump());
+        EXPECT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Lost);
+        EXPECT_TRUE(store.available());
+        ASSERT_EQ(client->calls().size(), before + 1U);
+        EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+    }
+    client->enqueue(stored_range(put).dump());
+    EXPECT_EQ(store.commit(reservation, at(106)), AdmissionMutationStatus::Lost);
+    EXPECT_EQ(client->calls().back().first, "/v3/kv/range");
+}
+
+TEST_F(EtcdAdmissionCommitTest, EquivalentLegacyEncodingUsesReturnedRevision) {
+    auto conflict = conflicting_commit(stored_range(changed_put("fencing", "1")));
+    conflict["succeeded"] = false;
+    client->enqueue(conflict.dump());
+    client->enqueue(successful_put);
+    ASSERT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Applied);
+    ASSERT_EQ(client->calls().size(), 5U);
+    EXPECT_EQ(client->calls()[3].first, "/v3/kv/txn");
+    EXPECT_EQ(client->calls()[4].first, "/v3/kv/txn");
+    const auto fallback = Json::parse(client->calls()[4].second);
+    EXPECT_EQ(fallback.at("compare").at(0).at("target"), "MOD");
+    EXPECT_EQ(fallback.at("compare").at(0).at("mod_revision"), 7);
+    EXPECT_EQ(fallback.at("success").at(0).at("requestPut"), changed_put("state", "consumed"));
+}
+
+TEST_F(EtcdAdmissionCommitTest, LegacyConditionalPutRejectsContradictoryReplies) {
+    const auto conflict = conflicting_commit(stored_range(changed_put("fencing", "1")));
+    for (const auto* response : {
+             R"({"succeeded":true})",
+             R"({"succeeded":true,"responses":[]})",
+             R"({"succeeded":true,"responses":[{"response_put":{}},{"response_put":{}}]})",
+             R"({"succeeded":true,"error":"bad"})",
+             R"({"succeeded":true,"responses":[{"response_range":{}}]})",
+             R"({"succeeded":true,"responses":[{"response_put":{"error":"bad"}}]})",
+             R"({"succeeded":false,"responses":[{"response_put":{}}]})",
+             R"({"responses":[{"response_put":{}}]})"}) {
+        SCOPED_TRACE(response);
+        const auto before = client->calls().size();
+        client->enqueue(conflict.dump());
+        client->enqueue(response);
+        EXPECT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Unavailable);
+        EXPECT_FALSE(store.available());
+        ASSERT_EQ(client->calls().size(), before + 2U);
+    }
+}
+
+TEST_F(EtcdAdmissionCommitTest, LegacyModConflictRechecksRetentionLease) {
+    client->enqueue(conflicting_commit(stored_range(changed_put("fencing", "1"))).dump());
+    client->enqueue(R"({"succeeded":false})");
+    auto replaced = put;
+    replaced["lease"] = "12";
+    client->enqueue(stored_range(replaced, "8").dump());
+    EXPECT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Lost);
+    EXPECT_TRUE(store.available());
+    ASSERT_EQ(client->calls().size(), 6U);
+    EXPECT_EQ(client->calls()[3].first, "/v3/kv/txn");
+    const auto fallback = Json::parse(client->calls()[4].second);
+    EXPECT_EQ(fallback.at("compare").at(0).at("target"), "MOD");
+    EXPECT_EQ(client->calls()[5].first, "/v3/kv/range");
+}
+
+TEST_F(EtcdAdmissionCommitTest, ReserveAndReleaseRequirePutConfirmation) {
+    client->enqueue("{}");
+    client->enqueue(R"({"ID":"12","TTL":"401"})");
+    client->enqueue(R"({"succeeded":true})");
+    EXPECT_EQ(store.reserve(request("gateway-b/attempt-1")).status,
+              AdmissionReserveStatus::Unavailable);
+    EXPECT_FALSE(store.available());
+    client->enqueue(stored_range(put).dump());
+    client->enqueue(R"({"succeeded":true})");
+    EXPECT_EQ(store.release(reservation, at(101)), AdmissionMutationStatus::Unavailable);
+    EXPECT_FALSE(store.available());
+    EXPECT_EQ(client->calls().size(), 8U);
+}
+
+TEST_F(EtcdAdmissionCommitTest, AmbiguousOrMalformedCommitNeverTriggersAnotherWrite) {
+    auto wrong = put;
+    wrong["key"] = base64_encode("/wrong/key");
+    auto contradictory = conflicting_commit(stored_range(put));
+    contradictory["succeeded"] = true;
+    const std::vector<std::optional<std::string>> replies{
+        std::nullopt, "{", "{}", R"({"succeeded":false})", R"({"succeeded":"true"})",
+        R"({"succeeded":true,"error":"bad"})", R"({"responses":[]})",
+        R"({"succeeded":true})", R"({"responses":[{"response_put":{}}]})",
+        conflicting_commit(stored_range(wrong)).dump(), contradictory.dump(),
+        conflicting_commit(stored_range(put)).dump()};
+    for (const auto& response : replies) {
+        SCOPED_TRACE(response.value_or("transport failure"));
+        const auto before = client->calls().size();
+        client->enqueue(response);
+        EXPECT_EQ(store.commit(reservation, at(101)), AdmissionMutationStatus::Unavailable);
+        EXPECT_FALSE(store.available());
+        ASSERT_EQ(client->calls().size(), before + 1U);
+        EXPECT_EQ(client->calls().back().first, "/v3/kv/txn");
+    }
+}
+
 TEST(AdmissionConsumptionOptionsTest, RejectsUnsafeConfiguration) {
     auto invalid = options();
     invalid.reservation_ttl = 0s;
@@ -242,7 +496,7 @@ TEST(EtcdAdmissionConsumptionStoreTest, UsesLinearizableRangeAndCasWithDigests) 
     auto client = std::make_shared<ScriptedEtcdClient>();
     client->enqueue(Json::object().dump());
     client->enqueue(Json{{"ID", "11"}, {"TTL", "401"}}.dump());
-    client->enqueue(Json{{"succeeded", true}}.dump());
+    client->enqueue(successful_put);
     EtcdAdmissionConsumptionStore store(options(), client);
 
     const auto reserved = store.reserve(request("gateway-a/attempt-1"));
@@ -282,10 +536,19 @@ TEST(EtcdAdmissionConsumptionStoreTest, UsesLinearizableRangeAndCasWithDigests) 
                                 {"mod_revision", "7"},
                                 {"lease", "11"}}})}}
             .dump());
-    client->enqueue(Json{{"succeeded", true}}.dump());
+    client->enqueue(successful_put);
 
+    const AdmissionReservation legacy{
+        .identity_jti = std::string{identity_jti},
+        .grant_jti = std::string{grant_jti},
+        .owner = "gateway-a/attempt-1",
+        .fencing = 1,
+        .lease_expires_at = at(110),
+        .consume_until = at(500),
+    };
+    EXPECT_EQ(*reserved.reservation, legacy);
     EXPECT_EQ(
-        store.commit(*reserved.reservation, at(101)),
+        store.commit(legacy, at(101)),
         AdmissionMutationStatus::Applied);
     ASSERT_EQ(client->calls().size(), 5U);
     const auto commit = Json::parse(client->calls()[4].second);
@@ -304,7 +567,7 @@ TEST(EtcdAdmissionConsumptionStoreTest, RetriesCasAndFencesReleasedOwner) {
     client->enqueue(Json{{"ID", "21"}, {"TTL", "401"}}.dump());
     client->enqueue(Json{{"succeeded", false}}.dump());
     client->enqueue(Json::object().dump());
-    client->enqueue(Json{{"succeeded", true}}.dump());
+    client->enqueue(successful_put);
     EtcdAdmissionConsumptionStore store(options(), client);
 
     const auto first = store.reserve(request("gateway-a/attempt-1"));
@@ -324,7 +587,7 @@ TEST(EtcdAdmissionConsumptionStoreTest, RetriesCasAndFencesReleasedOwner) {
                                 {"mod_revision", "7"},
                                 {"lease", "21"}}})}}
             .dump());
-    client->enqueue(Json{{"succeeded", true}}.dump());
+    client->enqueue(successful_put);
 
     EXPECT_EQ(
         store.release(*first.reservation, at(102)),
@@ -342,7 +605,7 @@ TEST(EtcdAdmissionConsumptionStoreTest, RetriesCasAndFencesReleasedOwner) {
                                 {"lease", "21"}}})}}
             .dump());
     client->enqueue(Json{{"ID", "22"}, {"TTL", "399"}}.dump());
-    client->enqueue(Json{{"succeeded", true}}.dump());
+    client->enqueue(successful_put);
 
     const auto replacement =
         store.reserve(request("gateway-b/attempt-1", 102));
@@ -351,16 +614,9 @@ TEST(EtcdAdmissionConsumptionStoreTest, RetriesCasAndFencesReleasedOwner) {
     EXPECT_EQ(replacement.reservation->fencing, 2U);
     ASSERT_EQ(client->calls().size(), 10U);
     const auto replaced = Json::parse(client->calls()[9].second);
-    const auto replaced_value =
-        replaced["success"][0]["requestPut"]["value"].get<std::string>();
     EXPECT_EQ(replaced["success"][0]["requestPut"]["lease"], "22");
-    client->enqueue(
-        Json{{"kvs",
-              Json::array({Json{{"key", encoded_key},
-                                {"value", replaced_value},
-                                {"mod_revision", "9"},
-                                {"lease", "22"}}})}}
-            .dump());
+    client->enqueue(conflicting_commit(stored_range(
+        replaced["success"][0]["requestPut"], "9")).dump());
 
     EXPECT_EQ(
         store.commit(*first.reservation, at(103)),

@@ -1,4 +1,5 @@
 #include "realmmesh/game/realm/realm_module.hpp"
+#include "realm_friends.hpp"
 
 #include "realmmesh/cluster/budget_publisher.hpp"
 #include "realmmesh/cluster/service_resolver.hpp"
@@ -55,15 +56,19 @@ public:
         config.chat.discovery_prefix = discovery.key_prefix;
         chat_ = std::make_unique<RealmChat>(
             *outbox_, config, context.metrics, scenes_.get());
+        if (config.friends.enabled)
+            friends_ = std::make_unique<RealmFriends>(
+                *outbox_, discovery, config.friends, context.metrics);
         sessions_ = std::make_unique<RealmSessions>(
             *training_rule_,
             *outbox_,
             config,
             &logger(),
             scenes_.get(),
-            chat_.get());
+            chat_.get(),
+            friends_.get());
         frame_ = std::make_unique<RealmFrame>(
-            config.max_events_per_frame, conn_capacity, *sessions_);
+            config.max_events_per_frame, conn_capacity, *sessions_, &context.metrics);
     }
 
     void tick(const service_host::ServiceTickContext& context) override {
@@ -109,6 +114,7 @@ private:
     std::unique_ptr<RealmOutbox> outbox_;
     std::unique_ptr<RealmScenes> scenes_;
     std::unique_ptr<RealmChat> chat_;
+    std::unique_ptr<RealmFriends> friends_;
     std::unique_ptr<RealmSessions> sessions_;
     std::unique_ptr<RealmFrame> frame_;
 };
@@ -118,6 +124,19 @@ private:
 RealmConfig load_realm_config(const service_host::LayeredConfig& config) {
     auto realm = parse_realm_config(service_host::lua_root(config));
     realm.training_rule_file = config.resolve_path(realm.training_rule_file);
+    if (realm.friends.enabled) {
+        if (!config.host().service_discovery.enabled)
+            throw std::invalid_argument("realm.friends requires service discovery");
+        for (const auto& transport : config.edge().transports) {
+            if (transport.enabled &&
+                (transport.max_payload_size < common::friend_frame_max ||
+                 transport.max_pending_output_bytes < common::friend_frame_max + 4))
+                throw std::invalid_argument("realm.friends requires a full friend response frame");
+        }
+        for (auto* path : {&realm.friends.ca_file, &realm.friends.certificate_file,
+                           &realm.friends.private_key_file})
+            *path = config.resolve_path(*path).string();
+    }
     if (realm.scene.enabled) {
         realm.scene.ca_file = config.resolve_path(realm.scene.ca_file).string();
         realm.scene.certificate_file =

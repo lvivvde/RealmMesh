@@ -182,6 +182,18 @@ protected:
         return req;
     }
 
+    static FriendRequest presence(int actor, char session, bool watch = true) {
+        auto req = request(SYNC_PRESENCE, actor);
+        auto* update = req.add_presence_updates();
+        update->set_account_id(req.account_id());
+        update->set_character_id(req.actor().character_id());
+        update->set_session_id(std::string(common::friend_presence_id_size, session));
+        update->set_watch_updates(watch);
+        req.clear_account_id();
+        req.mutable_actor()->clear_character_id();
+        return req;
+    }
+
     common::FriendClientOptions caller(std::string role = "realm") const {
         return {
             .ca_file = (tls / "ca.pem").string(),
@@ -411,6 +423,11 @@ TEST_F(FriendJourneyTest, RealmSessionBindsOnlyItsSelectedCharacterUntilDisplace
     const auto run = [&](realm::RealmSessions::FriendCall call) {
         return std::async(std::launch::async, std::move(call), std::ref(rpc.realm)).get();
     };
+    EXPECT_FALSE(prepare(presence(3, 'a'), steady_clock::now() + 4s));
+    EXPECT_FALSE(prepare(request(WATCH_UPDATES, 3), steady_clock::now() + 4s));
+    auto mixed = presence(3, 'a');
+    mixed.set_operation(LIST_FRIENDS);
+    EXPECT_FALSE(prepare(mixed, steady_clock::now() + 4s));
     auto original = request(APPLY, 3, 2);
     auto expired = prepare(original, steady_clock::now());
     ASSERT_TRUE(expired);
@@ -437,6 +454,171 @@ TEST_F(FriendJourneyTest, RealmSessionBindsOnlyItsSelectedCharacterUntilDisplace
     ASSERT_EQ(inbox.entries_size(), 1);
     EXPECT_EQ(inbox.entries(0).character().realm_id(), 1u);
     EXPECT_EQ(inbox.entries(0).character().character_id(), 13u);
+}
+
+TEST_F(FriendJourneyTest, PresenceBatchChecksEveryOwnerAndCannotCarryMutations) {
+    auto batch = presence(1, 'a');
+    EXPECT_EQ(call(batch, "friend-b", "realm2").status(), FORBIDDEN);
+    EXPECT_EQ(call(request(WATCH_UPDATES, 1)).status(), INVALID);
+    auto mixed = request(APPLY, 1, 2);
+    *mixed.add_presence_updates() = batch.presence_updates(0);
+    EXPECT_EQ(call(mixed).status(), INVALID);
+    auto invalid = batch;
+    invalid.clear_presence_updates();
+    EXPECT_EQ(call(invalid).status(), INVALID);
+    invalid = batch;
+    invalid.mutable_presence_updates(0)->set_session_id("short");
+    EXPECT_EQ(call(invalid).status(), INVALID);
+    invalid = batch;
+    invalid.mutable_presence_updates(0)->set_leaving(true);
+    EXPECT_EQ(call(invalid).status(), INVALID);
+    invalid = batch;
+    *invalid.add_presence_updates() = batch.presence_updates(0);
+    EXPECT_EQ(call(invalid).status(), INVALID);
+    invalid = batch;
+    invalid.mutable_target()->set_realm_id(1);
+    EXPECT_EQ(call(invalid).status(), INVALID);
+    *batch.add_presence_updates() = presence(3, 'b').presence_updates(0);
+    batch.mutable_presence_updates(1)->set_account_id(1);
+    EXPECT_EQ(call(batch).status(), FORBIDDEN);
+    *batch.mutable_presence_updates(1) = presence(2, 'b').presence_updates(0);
+    EXPECT_EQ(call(batch).status(), FORBIDDEN);
+    EXPECT_EQ(player_data().eval(database,
+        "print(db.friend_presence.countDocuments({}) + db.friend_mutations.countDocuments({}))"), "0");
+    *batch.mutable_presence_updates(1) = presence(3, 'b', false).presence_updates(0);
+    const auto reply = call(batch, "friend-b");
+    ASSERT_EQ(reply.status(), OK);
+    ASSERT_EQ(reply.presence_states_size(), 1);
+    EXPECT_EQ(reply.presence_states(0).session_id(), batch.presence_updates(0).session_id());
+    EXPECT_EQ(reply.presence_states(0).pending_count(), 0u);
+    EXPECT_EQ(reply.presence_states(0).requests_stamp().size(), common::friend_stamp_size);
+    EXPECT_EQ(reply.presence_states(0).friends_stamp().size(), common::friend_stamp_size);
+    for (int i = 2; i < common::friend_presence_batch; ++i)
+        *batch.add_presence_updates() = presence(1, static_cast<char>(i)).presence_updates(0);
+    EXPECT_EQ(call(batch).presence_states_size(), common::friend_presence_batch - 1);
+    *batch.add_presence_updates() = presence(4, 'z').presence_updates(0);
+    EXPECT_EQ(call(batch).status(), INVALID);
+}
+
+TEST_F(FriendJourneyTest, PresenceBatchIsolatesDamagedListsWithoutLosingLeases) {
+    ASSERT_EQ(call(request(APPLY, 2, 1)).status(), REQUEST_PENDING);
+    ASSERT_EQ(call(request(APPLY, 2, 3)).status(), REQUEST_PENDING);
+    auto batch = presence(1, 'a');
+    *batch.add_presence_updates() = presence(3, 'b').presence_updates(0);
+    *batch.add_presence_updates() = presence(1, 'c').presence_updates(0);
+    *batch.add_presence_updates() = presence(4, 'd').presence_updates(0);
+    const auto set_realm = [&](const std::string& value) {
+        return player_data().eval(database,
+            "print(db.friend_lists.updateOne({'_id.id': NumberLong('11')}, "
+            "{$set: {'requests.0.realm': " + value + "}}).modifiedCount)");
+    };
+    for (const auto* invalid : {"NumberLong('-1')", "'invalid'"}) {
+        ASSERT_EQ(set_realm(invalid), "1");
+        const auto reply = call(batch);
+        ASSERT_EQ(reply.status(), OK);
+        ASSERT_EQ(reply.presence_states_size(), batch.presence_updates_size());
+        for (int i = 0; i < batch.presence_updates_size(); ++i) {
+            const auto& state = reply.presence_states(i);
+            EXPECT_EQ(state.session_id(), batch.presence_updates(i).session_id());
+            const bool damaged = i == 0 || i == 2;
+            EXPECT_EQ(state.snapshot_unavailable(), damaged);
+            EXPECT_EQ(state.pending_count(), i == 1 ? 1u : 0u);
+            EXPECT_EQ(state.requests_stamp().size(), damaged ? 0u : common::friend_stamp_size);
+            EXPECT_EQ(state.friends_stamp().size(), damaged ? 0u : common::friend_stamp_size);
+        }
+        EXPECT_EQ(player_data().eval(database,
+            "print(db.friend_presence.countDocuments({closed:false,expires_at:{$gt:new Date()}}))"), "4");
+        EXPECT_EQ(call(request(LIST_REQUESTS, 1), "friend-b").status(), UNAVAILABLE);
+    }
+    ASSERT_EQ(set_realm("NumberLong('2')"), "1");
+    const auto restored = call(batch, "friend-b");
+    ASSERT_EQ(restored.status(), OK);
+    ASSERT_EQ(restored.presence_states_size(), 4);
+    for (int i : {0, 2}) {
+        EXPECT_FALSE(restored.presence_states(i).snapshot_unavailable());
+        EXPECT_EQ(restored.presence_states(i).pending_count(), 1u);
+        EXPECT_EQ(restored.presence_states(i).requests_stamp().size(), common::friend_stamp_size);
+        EXPECT_EQ(restored.presence_states(i).friends_stamp().size(), common::friend_stamp_size);
+    }
+}
+
+TEST_F(FriendJourneyTest, OnlyFriendsSeeLiveLeasesAcrossInstancesAndLateCloses) {
+    const auto observer = presence(2, 'c');
+    const auto first_session = presence(1, 'a', false);
+    auto leave = first_session;
+    leave.mutable_presence_updates(0)->set_leaving(true);
+    const auto friend_status = [&](Presence expected) {
+        const auto reply = call(request(LIST_FRIENDS, 2), "friend-b");
+        ASSERT_EQ(reply.status(), OK);
+        ASSERT_EQ(reply.entries_size(), 1);
+        EXPECT_EQ(reply.entries(0).presence(), expected);
+        EXPECT_TRUE(reply.presence_states().empty());
+    };
+    const auto baseline = call(observer);
+    ASSERT_EQ(baseline.presence_states_size(), 1);
+    const auto empty = baseline.presence_states(0);
+    ASSERT_EQ(call(first_session).status(), OK);
+    const auto apply = request(APPLY, 1, 2);
+    ASSERT_EQ(call(apply).status(), REQUEST_PENDING);
+    const auto inbox = call(request(LIST_REQUESTS, 2), "friend-b");
+    ASSERT_EQ(inbox.entries_size(), 1);
+    EXPECT_EQ(inbox.entries(0).presence(), PRESENCE_UNSPECIFIED);
+    const auto pending = call(observer, "friend-b");
+    ASSERT_EQ(pending.presence_states_size(), 1);
+    EXPECT_EQ(pending.presence_states(0).pending_count(), 1u);
+    EXPECT_NE(pending.presence_states(0).requests_stamp(), empty.requests_stamp());
+    EXPECT_EQ(pending.presence_states(0).friends_stamp(), empty.friends_stamp());
+    ASSERT_EQ(call(apply, "friend-b").status(), REQUEST_PENDING);
+    EXPECT_EQ(call(observer).SerializeAsString(), pending.SerializeAsString());
+    ASSERT_EQ(call(request(ACCEPT, 2, 1)).status(), FRIEND_ADDED);
+    const auto joined = call(observer);
+    ASSERT_EQ(joined.presence_states_size(), 1);
+    EXPECT_EQ(joined.presence_states(0).pending_count(), 0u);
+    EXPECT_EQ(joined.presence_states(0).requests_stamp(), empty.requests_stamp());
+    EXPECT_NE(joined.presence_states(0).friends_stamp(), empty.friends_stamp());
+    friend_status(ONLINE);
+    ASSERT_EQ(call(leave, "friend-b").status(), OK);
+    friend_status(OFFLINE);
+    ASSERT_EQ(call(first_session).status(), OK);
+    friend_status(OFFLINE);
+    const auto offline = call(observer);
+    ASSERT_EQ(offline.presence_states_size(), 1);
+    EXPECT_NE(offline.presence_states(0).friends_stamp(), joined.presence_states(0).friends_stamp());
+    ASSERT_EQ(call(presence(1, 'b', false)).status(), OK);
+    ASSERT_EQ(call(leave).status(), OK);
+    friend_status(ONLINE);
+    EXPECT_EQ(call(observer, "friend-b").SerializeAsString(), joined.SerializeAsString());
+    ASSERT_EQ(player_data().eval(database, R"(print(db.friend_presence.updateMany(
+        {closed:false}, {$set:{expires_at:new Date(0)}}).modifiedCount))"), "2");
+    friend_status(OFFLINE);
+    ASSERT_EQ(call(presence(1, 'b', false)).status(), OK);
+    friend_status(ONLINE);
+    ASSERT_EQ(call(request(BLOCK, 2, 1)).status(), OK);
+    const auto blocked = call(request(LIST_BLOCKLIST, 2), "friend-b");
+    ASSERT_EQ(blocked.entries_size(), 1);
+    EXPECT_EQ(blocked.entries(0).presence(), PRESENCE_UNSPECIFIED);
+    EXPECT_EQ(call(observer).SerializeAsString(), baseline.SerializeAsString());
+}
+
+TEST_F(FriendJourneyTest, RequestStampsNoticeReplacementAndExpiryEvenAtEqualCount) {
+    const auto observer = presence(1, 'a');
+    ASSERT_EQ(call(request(APPLY, 2, 1)).status(), REQUEST_PENDING);
+    const auto previous = call(observer);
+    ASSERT_EQ(previous.presence_states_size(), 1);
+    ASSERT_EQ(call(request(REJECT, 1, 2)).status(), OK);
+    ASSERT_EQ(call(request(APPLY, 3, 1)).status(), REQUEST_PENDING);
+    const auto next = call(observer, "friend-b");
+    ASSERT_EQ(next.presence_states_size(), 1);
+    EXPECT_EQ(previous.presence_states(0).pending_count(), 1u);
+    EXPECT_EQ(next.presence_states(0).pending_count(), 1u);
+    EXPECT_NE(previous.presence_states(0).requests_stamp(), next.presence_states(0).requests_stamp());
+    EXPECT_EQ(previous.presence_states(0).friends_stamp(), next.presence_states(0).friends_stamp());
+    ASSERT_EQ(player_data().eval(database, R"(print(db.friend_lists.updateOne(
+        {"_id.id":NumberLong('11')}, {$set:{"requests.0.since":NumberLong('1')}}).modifiedCount))"), "1");
+    const auto expired = call(observer);
+    ASSERT_EQ(expired.presence_states_size(), 1);
+    EXPECT_EQ(expired.presence_states(0).pending_count(), 0u);
+    EXPECT_NE(next.presence_states(0).requests_stamp(), expired.presence_states(0).requests_stamp());
 }
 
 TEST_F(FriendJourneyTest, ClientTracksJoinsAndRemovalWithoutCharacterAffinity) {
@@ -1622,6 +1804,8 @@ TEST_F(FriendJourneyTest, MaximumCompleteListsRoundTripThroughFriendClient) {
             if (i) EXPECT_GE(list.entries(i - 1).since_ms(), entry.since_ms());
             EXPECT_EQ(entry.expires_at_ms(),
                       operation == LIST_REQUESTS ? entry.since_ms() + 604800000 : 0);
+            EXPECT_EQ(entry.presence(),
+                      operation == LIST_FRIENDS ? OFFLINE : PRESENCE_UNSPECIFIED);
         }
     };
 

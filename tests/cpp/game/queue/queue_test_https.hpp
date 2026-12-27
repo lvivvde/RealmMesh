@@ -87,7 +87,7 @@ struct SslDeleter {
 }
 
 [[nodiscard]] inline std::optional<std::string> https_exchange(
-    std::uint16_t port, std::string_view request) {
+    std::uint16_t port, std::string_view request, bool read_until_close = false) {
     std::unique_ptr<SSL_CTX, SslContextDeleter> context(
         SSL_CTX_new(TLS_client_method()));
     if (context == nullptr) return std::nullopt;
@@ -102,6 +102,13 @@ struct SslDeleter {
 
     const Descriptor socket(::socket(AF_INET, SOCK_STREAM, 0));
     if (socket.get() < 0) return std::nullopt;
+#ifdef SO_NOSIGPIPE
+    const int no_sigpipe = 1;
+    if (::setsockopt(socket.get(), SOL_SOCKET, SO_NOSIGPIPE,
+                     &no_sigpipe, sizeof(no_sigpipe)) != 0) {
+        return std::nullopt;
+    }
+#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
@@ -116,6 +123,14 @@ struct SslDeleter {
     }
     auto response = read_response(ssl.get());
     if (response.empty()) return std::nullopt;
+    if (read_until_close) {
+        std::array<char, 4096> bytes{};
+        std::size_t received = 0;
+        while (SSL_read_ex(ssl.get(), bytes.data(), bytes.size(), &received) == 1) {
+            if (response.size() + received > 65536) return std::nullopt;
+            response.append(bytes.data(), received);
+        }
+    }
     return response;
 }
 
