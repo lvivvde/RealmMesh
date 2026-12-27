@@ -1087,23 +1087,37 @@ const r = db.runCommand({configureFailPoint:'failCommand',mode:'alwaysOn',data:{
   }
 }});
 if (!r.ok) throw new Error(JSON.stringify(r));
+const gate = db.runCommand({configureFailPoint:'waitAfterCommandFinishesExecution',
+  mode:{skip:2},data:{commands:['commitTransaction']}});
+if (!gate.ok) throw new Error(JSON.stringify(gate));
 )js"));
     auto result = std::async(std::launch::async, [&] {
         return store.create_character(42, 1, "Ranger", 3);
     });
     const auto before = mongod.eval("admin", R"js(
-const entered = db.runCommand({waitForFailPoint:'failCommand',timesEntered:2,maxTimeMS:3000});
-if (!entered.ok) throw new Error(JSON.stringify(entered));
-const r = db.runCommand({configureFailPoint:'failCommand',mode:{times:1},data:{
-  failCommands:['commitTransaction'],errorCode:112,errorLabels:['TransientTransactionError']
-}});
-if (!r.ok) throw new Error(JSON.stringify(r));
-print(Number(r.count));
+try {
+  const entered = db.runCommand({waitForFailPoint:'waitAfterCommandFinishesExecution',
+    timesEntered:1,maxTimeMS:4000});
+  if (!entered.ok) throw new Error(JSON.stringify(entered));
+  const r = db.runCommand({configureFailPoint:'failCommand',mode:{times:1},data:{
+    failCommands:['commitTransaction'],errorCode:112,errorLabels:['TransientTransactionError']
+  }});
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  print(Number(r.count));
+} finally {
+  db.runCommand({configureFailPoint:'waitAfterCommandFinishesExecution',mode:'off'});
+}
 )js");
-    EXPECT_THROW(static_cast<void>(result.get()), PlayerDataError);
+    EXPECT_EQ(std::stoi(before), 3);
+    try {
+        static_cast<void>(result.get());
+        FAIL() << "unconfirmed transaction succeeded";
+    } catch (const PlayerDataError& error) {
+        EXPECT_STREQ(error.what(), "mongodb commit outcome remains unknown");
+    }
     const auto after = mongod.eval("admin",
         "print(Number(db.runCommand({configureFailPoint:'failCommand',mode:'off'}).count))");
-    EXPECT_GT(std::stoi(after), std::stoi(before));
+    EXPECT_EQ(std::stoi(after), std::stoi(before) + 1);
     const auto roster = store.list_characters(42, 1);
     ASSERT_EQ(roster.characters.size(), 1U);
     EXPECT_EQ(roster.characters.front().name, "Ranger");
