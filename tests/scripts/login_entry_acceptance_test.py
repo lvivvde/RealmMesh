@@ -8,7 +8,7 @@ import unittest
 from copy import deepcopy
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from login_entry_fixture import Services
 from queue_etcd_observer import observe
@@ -23,6 +23,31 @@ BUILD = sys.argv.pop(1)
 
 
 class LoginEntryAcceptanceTest(unittest.TestCase):
+    def test_aborted_measurement_only_records_confirmed_remote_cleanup(self):
+        for cleaned in (True, False):
+            with self.subTest(cleaned=cleaned), tempfile.TemporaryDirectory(dir=BUILD) as folder, \
+                    patch.object(driver, "Cluster") as backend, patch.object(driver, "Services") as services, \
+                    patch.object(driver, "measure", side_effect=ValueError("gateway not ready")) as measure, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                args = driver.arguments(["--output-dir", folder])
+                cluster = backend.return_value.__enter__.return_value
+                cluster.members = [Mock(member_id="11")]
+                cluster.quorum.return_value = [{"leader": "11"}]
+                cluster.topology = {"location": "remote"}
+                services.return_value.start.return_value = {}
+
+                def close(*args):
+                    if cleaned:
+                        cluster.topology["cleanup_confirmed"] = True
+
+                backend.return_value.__exit__.side_effect = close
+                result = driver.scenario(args, 1)
+                self.assertEqual(result, {"status": "invalid", "error": "gateway not ready"})
+                measure.assert_called_once()
+                proof = json.loads((Path(folder) / "round-1/proof.json").read_text())
+                self.assertEqual(proof["topology"], cluster.topology)
+                self.assertNotIn("store", proof)
+
     def test_record_configured_build_type_without_guessing_from_directory_names(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as directory:
             build = Path(directory)

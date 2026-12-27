@@ -6,6 +6,7 @@ import secrets
 import shutil
 import subprocess
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 from queue_etcd_cluster import encoded, eventually, isolated_environment, loopback_ports, require, stop
@@ -243,6 +244,7 @@ class Services:
                   self.credential)
         self.env = service_environment(args, cluster)
         self.children = {}
+        self.sample_number = 0
 
     def launch(self, name, command, env):
         with (self.logs / (name + ".log")).open("wb") as log:
@@ -289,19 +291,28 @@ print(JSON.stringify({total:a.countDocuments({}), verified:a.countDocuments({
         for child, process in self.children.items():
             if process.poll() is not None:
                 raise RuntimeError(f"{child} exited, see {child}.log")
-        connection = http.client.HTTPConnection("127.0.0.1", self.metrics[name], timeout=2)
+        status = "none"
         try:
-            connection.request("GET", "/metrics")
-            response = connection.getresponse()
-            raw = response.read().decode()
-            require(response.status == 200 and re.search(
-                rf'^realmmesh_service_ready\{{service_name="{name}",service_instance="[^"]+"\}} 1$',
-                raw, re.MULTILINE), f"{name} not ready")
-            return raw
-        finally:
-            connection.close()
+            connection = http.client.HTTPConnection("127.0.0.1", self.metrics[name], timeout=2)
+            with closing(connection):
+                connection.request("GET", "/metrics")
+                response = connection.getresponse()
+                status = response.status
+                raw = response.read().decode()
+        except (OSError, http.client.HTTPException, UnicodeError):
+            ready = "unavailable"
+        else:
+            series = rf'^realmmesh_service_ready\{{service_name="{name}",service_instance="[^"]+"\}} '
+            values = re.findall(series + "(.*)$", raw, re.MULTILINE)
+            if status == 200 and values == ["1"]:
+                return raw
+            ready = "invalid" if values else "missing"
+            if values in (["0"], ["1"]):
+                ready = values[0]
+        raise ValueError(f"{name} /metrics sample={self.sample_number} http={status} ready={ready}")
 
     def sample(self, label=None):
+        self.sample_number += 1
         row = {}
         for service in METRICS:
             raw = self.scrape(service)

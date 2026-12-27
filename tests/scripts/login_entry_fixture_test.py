@@ -2,10 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from login_entry_fixture import (budget_lease_revision, budget_publish_failures, configure, counter,
-                                 gateway_overruns_at_entry, read_limits)
+from login_entry_fixture import (Services, budget_lease_revision, budget_publish_failures, configure,
+                                 counter, gateway_overruns_at_entry, read_limits)
 from queue_etcd_cluster import encoded
 
 
@@ -13,6 +13,36 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LoginEntryFixtureTest(unittest.TestCase):
+    @patch.dict("login_entry_fixture.METRICS", {"gateway": {}}, clear=True)
+    @patch("http.client.HTTPConnection")
+    def test_failed_scrape_reports_sample_status_and_readiness_without_raw_data(self, connect):
+        services = Services.__new__(Services)
+        services.children = {}
+        services.metrics = {"gateway": 1}
+        services.sample_number = 0
+        ready = b'realmmesh_service_ready{service_name="gateway",service_instance="private"} '
+        connection = connect.return_value
+        response = connection.getresponse.return_value
+        response.status = 200
+        response.read.return_value = ready + b"1\nframe_overrun_total 0\n"
+        self.assertEqual(services.sample(), {"gateway_overruns": 0})
+        for sample, (status, body, expected) in enumerate((
+                (200, ready + b"0", "0"), (200, b"private", "missing"),
+                (200, ready + b"private", "invalid"), (503, ready + b"1", "1"),
+                (200, ready + b"1\n" + ready + b"0", "invalid"),
+                (200, b"\xff", "unavailable"),
+                ("none", None, "unavailable")), 2):
+            response.status = status
+            response.read.return_value = body
+            connection.getresponse.side_effect = TimeoutError("private") if body is None else None
+            with self.subTest(sample=sample):
+                with self.assertRaises(ValueError) as error:
+                    services.sample()
+                self.assertEqual(str(error.exception),
+                                 f"gateway /metrics sample={sample} http={status} ready={expected}")
+                self.assertEqual(connection.request.call_count, sample)
+                self.assertEqual(connection.close.call_count, sample)
+
     def test_overruns_up_to_last_observed_entry_exclude_baseline_and_session_hold(self):
         with tempfile.TemporaryDirectory() as directory:
             logs = Path(directory)

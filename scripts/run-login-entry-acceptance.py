@@ -305,17 +305,19 @@ def scenario(args, number):
                                 "worker": digest(ROOT / "tests/scripts/queue_etcd_node.py")}
     save(logs / "plan.json", plan)
     result = {"status": "invalid"}
+    proof = None
     try:
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(
                 prefix="entry-", dir=args.output_dir)))
             cluster = stack.enter_context(Cluster(args.etcd, args.members, root, logs, args.tls,
                                                   args.voters, args.ssh_config))
+            proof = {"run_id": plan["run_id"], "topology": cluster.topology}
             membership = cluster.quorum(cluster.members)
+            proof["bootstrap"] = membership
             leader = next(m for m in cluster.members if m.member_id == membership[0]["leader"])
             services = Services(args, cluster, leader, stack)
-            proof = {"run_id": plan["run_id"], "topology": cluster.topology,
-                     "bootstrap": membership, **services.start()}
+            proof.update(services.start())
             save(logs / "proof.json", proof)
             print(f"Login {case} running {args.robots} robots", flush=True)
             proof.update(measure(services, plan))
@@ -333,6 +335,8 @@ def scenario(args, number):
         print(f"Login {case} invalid ({error})", file=sys.stderr, flush=True)
     finally:
         save(logs / "result.json", result)
+        if result["status"] == "invalid" and proof and proof["topology"].get("cleanup_confirmed"):
+            save(logs / "proof.json", proof)
     return result
 
 
