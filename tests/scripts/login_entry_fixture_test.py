@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from login_entry_fixture import (Services, budget_lease_revision, budget_publish_failures, configure,
-                                 counter, gateway_overruns_at_entry, read_limits)
+                                 counter, gateway_overruns_at_entry, read_limits, verifier_pressure)
 from queue_etcd_cluster import encoded
 
 
@@ -112,6 +112,16 @@ class LoginEntryFixtureTest(unittest.TestCase):
             self.assertEqual(read_limits(config), read_limits(ROOT / "configs"))
             self.assertIn("https://127.0.0.1:11300", (config / "services/queue.lua").read_text())
             self.assertIn("https://127.0.0.1:11300", (config / "common/discovery.lua").read_text())
+
+    def test_verifier_busy_delta_preserves_reports_from_before_the_metric(self):
+        before = "verify_busy_total 3\n"
+        after = "verify_busy_total 7\n"
+        self.assertEqual(verifier_pressure(before, after), {"verify_busy": 4})
+        self.assertEqual(verifier_pressure(before, before), {"verify_busy": 0})
+        self.assertEqual(verifier_pressure("", ""), {})
+        for first, last in (("", after), (before, ""), (after, before), (before, after + after)):
+            with self.subTest(first=first, last=last), self.assertRaises(ValueError):
+                verifier_pressure(first, last)
 
     def test_metrics_are_exact_and_cannot_mask_missing_or_duplicate_series(self):
         raw = "test 2\ntest_count 5\ntest_bucket{le=\"4\"} 3\n"

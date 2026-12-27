@@ -35,7 +35,10 @@ LoginVerify 是登录链路第一站(无状态 HTTPS JSON 服务,#41):校验账�
 Token。验签(Argon2 + 账号源查询)不在 poll 线程执行:`LoginVerifyDispatcher` 把
 `POST /v1/login/verify` 交给有界工作者(`verify_workers`/`verify_capacity`),
 `HttpServer` 挂起该响应、工作者完成后由属主线程补发;满额即回 `503` + `Retry-After`
-(code `1005`,客户端退避后重验),`/healthz` 与 JWKS 仍在 loop 线程即时应答(#98,ADR-0007 补记)。Queue 负责取号与放行(#42),放行时另外签发与身份绑定的 Admission Grant。
+(code `1005`,客户端退避后重验),`/healthz` 与 JWKS 仍在 loop 线程即时应答(#98,ADR-0007 补记)。
+`verify_busy_total` 记录分发时没有交给验证工作者、直接生成忙碌响应的请求次数。
+`verify_requests_total` 只统计进入验证处理器的请求。账号校验拒绝和后端故障另计。
+Queue 负责取号与放行(#42),放行时另外签发与身份绑定的 Admission Grant。
 Queue 在返回 `202` 前确认发号映射和递增后的队列快照已共同提交。同一未过期身份重试恢复原号。映射随身份过期租约回收，轮询仍不建立逐客户端会话状态。
 客户端带身份 Token 与 Admission Grant attach 到 Gateway,Gateway 从权威玩家数据源重新
 检查账号准入状态后，下发只绑定账号与 Realm 的直连票据与候选端点；Realm 单次兑换票据

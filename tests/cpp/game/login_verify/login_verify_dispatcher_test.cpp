@@ -4,6 +4,7 @@
 #include "realmmesh/game/common/identity_token.hpp"
 #include "realmmesh/game/common/json.hpp"
 #include "realmmesh/game/login_verify/login_verify_handler.hpp"
+#include "realmmesh/observability/metrics_registry.hpp"
 
 #include <gtest/gtest.h>
 
@@ -135,6 +136,28 @@ TEST_F(LoginVerifyDispatcherTest, FullCapacityAnswersServiceUnavailableWithRetry
     EXPECT_TRUE(std::holds_alternative<network::HttpDeferred>(
         dispatcher.dispatch(verify_request(), 4)));
     ASSERT_EQ(wait_for_completions(dispatcher, 1).size(), 1U);
+}
+
+TEST_F(LoginVerifyDispatcherTest, BusyResponsesAreCountedSeparatelyFromVerificationRequests) {
+    observability::MetricsRegistry metrics;
+    LoginVerifyHandler handler(
+        store_, codec_, [] { return std::chrono::system_clock::now(); },
+        identity_token_issuer, identity_token_ttl, &metrics);
+    LoginVerifyDispatcher dispatcher(handler, {.workers = 1, .capacity = 1});
+    EXPECT_NE(metrics.render().find("verify_busy_total 0\n"), std::string::npos);
+    ASSERT_TRUE(std::holds_alternative<network::HttpDeferred>(
+        dispatcher.dispatch(verify_request(), 1)));
+    for (const auto token : {2U, 3U}) {
+        const auto result = dispatcher.dispatch(verify_request(), token);
+        EXPECT_EQ(std::get<network::Http1Response>(result).status, 503);
+    }
+    const auto health = dispatcher.dispatch(request("GET", "/healthz"), 4);
+    EXPECT_EQ(std::get<network::Http1Response>(health).status, 200);
+    store_.release();
+    ASSERT_EQ(wait_for_completions(dispatcher, 1).size(), 1U);
+    const auto text = metrics.render();
+    EXPECT_NE(text.find("verify_requests_total 1\n"), std::string::npos);
+    EXPECT_NE(text.find("verify_busy_total 2\n"), std::string::npos);
 }
 
 TEST_F(LoginVerifyDispatcherTest, WrongMethodOnVerifyRouteAnswersImmediately) {

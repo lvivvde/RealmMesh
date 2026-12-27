@@ -267,8 +267,10 @@ Realm Session 只有两个阶段，单向推进：**选角**（`ListCharacters` 
 
 Login Verifier 的 HTTPS 错误体为 `{code, message, retry_after_seconds?}`：`1000` 请求非法、
 `1001` 凭据无效、`1002` 封禁、`1003` 白名单外、`1004` 账号源暂不可用（`503`）、`1005`
-验签工作者满额（`503`，带 `Retry-After` 头与 `retry_after_seconds`）。客户端对 `1005`
-按 `retry_after_seconds`（上限 5 秒，不越过登录总窗口）退避后重验，其余验签失败终止回 idle。
+验签工作者满额（`503`，带 `Retry-After` 头与 `retry_after_seconds`）。服务端只在生成
+`1005` 时增加 `verify_busy_total`。参考客户端收到验证接口的 HTTP `503` 后按
+`retry_after_seconds` 退避，缺省 1 秒，最短 1 秒、最长 5 秒。若等待后仍有登录时间则重验。
+其他验证失败终止并回到 idle。
 
 Queue Scheduler 对 `POST /v1/queue/tickets` 返回 `202` 前，必须共同确认身份映射和
 队列快照。重试同一未过期身份可取回原号与签发时间。等待期间身份已过期时，出队

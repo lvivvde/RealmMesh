@@ -298,6 +298,7 @@ class LoginEntryAcceptanceTest(unittest.TestCase):
             self.assertGreaterEqual(result["heartbeats"], 12)
             self.assertEqual(result["peak_active"], 6)
             self.assertGreater(result["frames"]["realm"]["ticks"], 0)
+            self.assertEqual(result["verify_busy"], 0)
             self.assertEqual(result["fetch_failures"], 0)
             self.assertEqual(result["budget_publish_failures"], {"realm": 0, "gateway": 0})
             self.assertEqual(result, json.loads((logs / "result.json").read_text()))

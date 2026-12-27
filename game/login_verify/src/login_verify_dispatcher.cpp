@@ -1,29 +1,8 @@
 #include "realmmesh/game/login_verify/login_verify_dispatcher.hpp"
 
-#include "realmmesh/game/common/json.hpp"
-
-#include <cstdint>
-#include <string>
 #include <utility>
 
 namespace realm::game::login_verify {
-namespace {
-
-[[nodiscard]] network::Http1Response verifier_busy_response() {
-    network::Http1Response response;
-    response.status = 503;
-    response.headers.emplace_back("Content-Type", "application/json");
-    response.headers.emplace_back(
-        "Retry-After", std::to_string(verifier_busy_retry_after.count()));
-    response.body = common::JsonCodec::encode(
-        {{"code", static_cast<std::int64_t>(error_verifier_busy)},
-         {"message", common::JsonValue(std::string("verifier busy"))},
-         {"retry_after_seconds",
-          static_cast<std::int64_t>(verifier_busy_retry_after.count())}});
-    return response;
-}
-
-}
 
 LoginVerifyDispatcher::LoginVerifyDispatcher(
     const LoginVerifyHandler& handler, Limits limits)
@@ -47,7 +26,7 @@ network::HttpHandlerResult LoginVerifyDispatcher::dispatch(
             }
         });
     if (submitted != concurrency::WorkSubmitResult::Submitted) {
-        return verifier_busy_response();
+        return handler_->busy_response(verifier_busy_retry_after);
     }
     return network::HttpDeferred{};
 }

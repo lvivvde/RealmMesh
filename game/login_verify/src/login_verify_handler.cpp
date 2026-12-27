@@ -89,11 +89,29 @@ LoginVerifyHandler::LoginVerifyHandler(
       clock_(std::move(clock)),
       issuer_(issuer),
       ttl_(ttl),
-      metrics_(metrics) {}
+      metrics_(metrics) {
+    if (metrics_ != nullptr) {
+        metrics_->counter_add("verify_busy_total", 0.0);
+    }
+}
 
 bool LoginVerifyHandler::is_verification(
     std::string_view method, std::string_view target) {
     return method == "POST" && request_path(target) == "/v1/login/verify";
+}
+
+network::Http1Response LoginVerifyHandler::busy_response(
+    std::chrono::seconds retry_after) const {
+    if (metrics_ != nullptr) {
+        metrics_->counter_add("verify_busy_total");
+    }
+    auto response = json_response(
+        503,
+        {{"code", static_cast<std::int64_t>(error_verifier_busy)},
+         {"message", JsonValue(std::string("verifier busy"))},
+         {"retry_after_seconds", static_cast<std::int64_t>(retry_after.count())}});
+    response.headers.emplace_back("Retry-After", std::to_string(retry_after.count()));
+    return response;
 }
 
 network::Http1Response LoginVerifyHandler::handle(

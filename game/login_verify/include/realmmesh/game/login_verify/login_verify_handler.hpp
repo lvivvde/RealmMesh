@@ -41,6 +41,9 @@ public:
     [[nodiscard]] static bool is_verification(
         std::string_view method, std::string_view target);
 
+    [[nodiscard]] network::Http1Response busy_response(
+        std::chrono::seconds retry_after) const;
+
     [[nodiscard]] network::Http1Response handle(
         std::string_view method,
         std::string_view target,

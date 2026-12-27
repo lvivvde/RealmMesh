@@ -108,13 +108,25 @@ def gateway_overruns_at_entry(logs, timeline):
                 if row["entries"] == timeline[-1]["entries"]) - values[0]
 
 
+def verifier_pressure(before, after):
+    name = "verify_busy_total"
+    if not any(line.startswith(name + " ") for raw in (before, after) for line in raw.splitlines()):
+        return {}
+    busy = counter(after, name) - counter(before, name)
+    require(busy >= 0, "verifier busy counter regressed")
+    return {"verify_busy": busy}
+
+
 def frame_metrics(logs, first, last):
     frames = {}
+    pressure = {}
     for name in SERVICES:
         before, after = ((logs / f"{name}.{label}").read_text() for label in ("before", "after"))
         for raw, row in ((before, first), (after, last)):
             require(all(row[key] == value for key, value in sample_counters(name, raw).items()),
                     f"{name} metric snapshot and timeline disagree")
+        if name == "login_verify":
+            pressure = verifier_pressure(before, after)
         frames[name] = {
             key: counter(after, series) - counter(before, series)
             for key, series in (("ticks", "frame_work_duration_seconds_count"),
@@ -126,7 +138,7 @@ def frame_metrics(logs, first, last):
     failures = sum(int(value) for status, value in re.findall(
         r'^edge_fetch_result_total\{result="([^"]+)"\} ([0-9]+)$', gateway, re.MULTILINE)
                    if status != "succeeded")
-    return {"frames": frames, "fetch_failures": failures,
+    return {**pressure, "frames": frames, "fetch_failures": failures,
             "source_closures": counter(gateway,
                 'edge_credential_ingress_rejected_total{reason="sustained_abuse"}'),
             "store_unavailable": counter(gateway,

@@ -122,6 +122,8 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 
 从启用 `check_budget_leases` 的轮次起，服务退出前还会在一次只读事务中检查 Gateway 和 Realm 各自的实例键与额度键均有租约且两者一致。现版使用单笔事务续约。为兼容既有夹具，结束检查最多等待五秒取得一致的快照。`proof.json` 的 `budget_lease_revision` 不得早于最终存储快照。复核还会检查两个服务的启动、停止事件并分别重算 `budget_publish_failures`，因此须保留 `gateway.log` 和 `realm.log`。即使全员都已完成，非零失败次数也需要排查。
 
+先核对 `verify_busy`。这个字段是 Login Verifier 的 `verify_busy_total` 在 `login_verify.before` 与 `login_verify.after` 两次采样间的增量。工作者未接收请求时返回错误码 `1005` 并记录一次。该请求不会进入 `verify_requests_total`，也没有执行账号核验。客户端的 `phases.verify.by_kind.verify_rejected` 包含多种拒绝，不能与服务端计数相加。旧报告的两份快照均无该指标时不生成 `verify_busy` 字段，缺一份、重复或计数回退时复核失败。
+
 连续可重试的 Attach 失败在没有服务端建议时，客户端默认按 200、400、800、1600 毫秒退避，之后维持 1600 毫秒。建议同时看 `phases.attach.failures`、`throttled`、`source_closures` 和末次观测到入场的时间。客户端记录一次失败时，网关也可能已记录限流或关闭，不能将这些计数相加作为失败人数。
 
 一个账号重新登录后可以用新的身份 Token 再次取号。当前容量验收要求验证和发号总数都不超过账号数。若同一账号在 Admission Grant 到期后重新登录，重复验证成功可能使总数超过账号数。脚本将超出总数的轮次判为 `invalid`。保留该轮并从分片核对验证、取号与 Handoff 的成功次数，再与服务端及各副本的映射总数比较。[实测中的一次重新取号](../research/queue-vm-entry-2026-12-26.md#同一账号重新取号)给出了复核例子。
@@ -130,7 +132,7 @@ cmake --build build/entry-release --parallel 3 --target realm_mesh realm_mesh_lo
 
 压测客户端在调用返回时也检查截止时间，超时后才收到的有效心跳仍记为失败。若慢连接占满本片所有收尾槽直到截止，未能发出的最终探测仍计入客户端心跳失败 `realm_timeout` 和 `unexpected_disconnects`。这类失败会影响完成数，但不能据此判定实际掉线。请对照该片的心跳分型、Realm 已认证心跳数和在线人数时间线，另查压测机的 CPU 占用。
 
-客户端每个分片的异常断线数不能超过失败账号数，已经跳过的账号不会进入 Realm。分片内全部账号都跳过时，各阶段尝试数必须为零。没有任何账号进入 Realm的分片不能报告心跳尝试。服务端记录的入场数不能超过客户端的 Realm 尝试数。即使有账号未完成，服务端心跳计数也须落在客户端成功次数与尝试次数之间，给响应丢失留下余量。`proof.json` 还须提供 Login Verifier、Queue、Gateway、Realm 和隔离 MongoDB 的 CPU 秒数，每一项都必须是有限非负数。
+客户端每个分片的异常断线数不能超过失败账号数，已经跳过的账号不会进入 Realm。分片内全部账号都跳过时，各阶段尝试数必须为零。若分片中没有账号进入 Realm，心跳尝试数也必须为零。服务端记录的入场数不能超过客户端的 Realm 尝试数。即使有账号未完成，服务端心跳计数也须落在客户端成功次数与尝试次数之间，给响应丢失留下余量。`proof.json` 还须提供 Login Verifier、Queue、Gateway、Realm 和隔离 MongoDB 的 CPU 秒数，每一项都必须是有限非负数。
 
 `complete` 要求全部账号完成、已消费凭证与移交数一致、心跳和会话计数相符、最终无未完成会话且存储证明有效。出现过失败尝试仍须查看分阶段统计。`incomplete` 表示证据完整但存在失败或跳过，`invalid` 表示证据缺失、冲突、采样中断或服务失败。结果的退出码依次为 0、1、2。小规模结果不能证明跨物理机或[云端百万登录](m5-preparation.md)容量。
 

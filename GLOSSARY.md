@@ -81,7 +81,7 @@ _Avoid_: backup channel、secondary transport、failover
 ### Access
 
 **Login Verifier**:
-登录链路的第一站:无状态、可水平扩展,只回答账号是否有效(有效、封禁、白名单),通过后签发身份 Token。
+登录链路的第一站。无状态、可水平扩展，只回答账号是否有效（有效、封禁、白名单），通过后签发身份 Token。验证工作者满额时直接提示稍后重试，此时尚未核验账号。
 _Avoid_: 登录服(登录由验票与排队两段承担)、鉴权服(鉴权在本仓库专指票据兑换)、auth server
 
 **Identity Token**:
