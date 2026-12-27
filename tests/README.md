@@ -186,7 +186,7 @@ Native 夹具按实际编译输入（两个源码、普通头与存在时的生�
 
 `RealmSessionHoldTest.*` 用受控会话验证迟到回包、慢探测、常规心跳跨过保持窗口、工作线程启动失败以及最终探测抛错后的回收。正常登录和保持用例还须核对真实会话及心跳计数。
 
-`LoginChainTest.GrantExpiry*` 和 `LoginChainTest.LoginDeadline*` 检查拨号和退避后是否还允许 Attach 或重新验证。等待写入时过期的身份由 `QueueServiceTest.ExpiresWaitingRequestsBeforeTheyReachStorage` 检查状态码、重试提示和实际入库批次。
+`LoginChainTest.GrantExpiry*` 和 `LoginChainTest.LoginDeadline*` 检查拨号和退避后是否还允许 Attach 或重新验证。Grant 剩余 1 秒时，10 秒的本地退避会在 Grant 到期时结束，服务端建议的 2 秒仍需等完。两种情形都不能超过登录总时限。等待写入时过期的身份由 `QueueServiceTest.ExpiresWaitingRequestsBeforeTheyReachStorage` 检查状态码、重试提示和实际入库批次。
 
 `EtcdAdmissionCommitTest.*` 对照原预留、换租约、旧编码、多次提交和存储回复不明确的路径。执行 `python3 -B tests/scripts/login_entry_acceptance_test.py build/dev-ninja -k gateway_commits` 可单跑四服务回环。第一名玩家核对消费键读取、预留与提交三次访问，另有一次租约授予。第二名玩家由夹具在 etcd 重复同一笔提交，以真实冲突响应替代首次成功回复，检查修改版本未变且仍完成入场。探活不计入消费键访问。
 

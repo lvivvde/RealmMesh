@@ -85,7 +85,7 @@ flowchart LR
 | handoff 与 EnterRealm 签发（#45） | 已实现 |
 | 业务服 EnterRealm 兑换与直连入场（#46） | 已实现 |
 | 指标、告警与仪表盘（#47），含 Realm 与 Scene 帧耗时及超帧次数（#170）、L1 定向压测与 `realm_mesh_loadgen`（#48） | 已实现 |
-| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳。客户端对连续可重试的 Attach 失败逐次延长等待。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 与 512 账号的重试对照，以及 1024、2048、4096 账号分别保持 120、60、30 秒，单列共同在线时长。 |
+| [实际入场压测](docs/operations/login-entry-acceptance.md) | 四个服务使用隔离 MongoDB、实际准入额度和可选的跨虚拟机 etcd。分片支持错峰起跑和并发收尾心跳。连续可重试的 Attach 失败触发逐次退避，本地等待最多持续到 Admission Grant 到期。[实测](docs/research/queue-vm-entry-2026-12-26.md#实际入场)覆盖 250 与 512 账号的重试对照，以及 1024、2048、4096 账号分别保持 120、60、30 秒，单列共同在线时长。 |
 | [云端百万登录的本地准备](docs/operations/m5-preparation.md)（#94） | 可离线划分账号、冻结输入、核对含 Realm Session 保持的分片报告。云端验收待专项批准。 |
 | 客户端状态机与自适应轮询（#49） | 已实现 |
 | 退役旧 Login 链路（#50） | 已实现 |

@@ -312,8 +312,8 @@ LoginChain::Action LoginChain::connect_gateway_and_handoff(
 
         if (suggested_delay > std::chrono::seconds::zero()) {
             wait_for(std::min(suggested_delay, std::chrono::seconds{5}), deadline);
-        } else if (!restart_login && within_admission_grant_window(Clock::now())) {
-            wait_for(retry_delay, deadline);
+        } else if (!restart_login) {
+            wait_for(retry_delay, std::min(deadline, admitted_at_ + admission_grant_ttl_));
         }
         if (restart_login) {
             failure_ = ChainFailure::TicketRejected;

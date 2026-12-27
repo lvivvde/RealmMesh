@@ -585,10 +585,35 @@ TEST(LoginChainTest, GrantExpiryDuringBackoffRestartsAfterTheSuggestedDelay) {
     transport.me_results = {admitted_with("grant-1", 1s), admitted_with("grant-2")};
     transport.attach_results = {
         PortStatus::error(ChainFailure::AttachRejected, "网关限流", false,
-                          PortFailureCategory::Protocol, PortRecovery::Retry, 1s),
+                          PortFailureCategory::Protocol, PortRecovery::Retry, 2s),
         PortStatus::success()};
 
     LoginChain chain(transport, fast_config());
+    const auto started = Clock::now();
+    const auto result = run_full(chain, "alice", "secret", few_seconds_from_now());
+
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_GE(Clock::now() - started, 2s);
+    EXPECT_EQ(transport.verify_calls, 2);
+    EXPECT_EQ(transport.ticket_calls, 2);
+    EXPECT_EQ(transport.gateway_calls, 2);
+    EXPECT_EQ(transport.attach_calls, 2);
+    EXPECT_EQ(transport.last_identity_token, "identity-2");
+    EXPECT_EQ(transport.last_admission_grant, "grant-2");
+}
+
+TEST(LoginChainTest, GrantExpiryCutsShortLocalAttachBackoff) {
+    using namespace std::chrono_literals;
+    ScriptedTransport transport;
+    transport.verify_results = {verified("identity-1"), verified("identity-2")};
+    transport.me_results = {admitted_with("grant-1", 1s), admitted_with("grant-2")};
+    transport.attach_results = {
+        failure_of(ChainFailure::AttachRejected, "临时拒绝"),
+        PortStatus::success()};
+    auto config = fast_config();
+    config.gateway_retry_delay = 10s;
+
+    LoginChain chain(transport, config);
     const auto started = Clock::now();
     const auto result = run_full(chain, "alice", "secret", few_seconds_from_now());
 

@@ -73,7 +73,7 @@ Gateway 以两阶段方式消费 Admission Grant。etcd 预留成功后，Gatewa
 
 Queue 的 `released_number` 代表放行水位。Gateway 的 `edge_handoffs_total` 只在 Handoff 命令成功入队时增加，发送队列满后重试不会重复计数。Realm 在兑换票据并建立会话后增加 `realm_entries_total`，收到有效的已认证心跳请求时增加 `realm_heartbeats_total`。帧尾 `realm_sessions_active` 读取在线账号数，排除被顶替的旧会话。
 
-`game::client::LoginChain` 在一次连接 Gateway 并等待 Handoff 的过程中，单独跟踪连续的可重试 Attach 失败。默认本地等待从 200 毫秒逐次加倍至 1600 毫秒。服务端建议优先，拨号失败、Attach 成功或重新进入这一阶段时重置本地等待。登录总时限与 Admission Grant 的有效窗口仍由客户端逐次检查。
+`game::client::LoginChain` 在一次连接 Gateway 并等待 Handoff 的过程中，单独跟踪连续的可重试 Attach 失败。默认本地等待从 200 毫秒逐次加倍至 1600 毫秒。拨号失败、Attach 成功或重新进入这一阶段时重置本地等待。Admission Grant 到期会结束本地等待，若仍有登录时间就重新验证身份。服务端建议优先，等待上限为 5 秒。两种等待都受登录总时限约束。
 
 [入场专项](operations/login-entry-acceptance.md)启动四个独立服务和隔离 MongoDB，使用实际发布的 Admission Budget。每个压测分片用互不重叠的账号运行 `game::client::LoginChain`，保持 Realm Session 并发送心跳。保持窗口结束后，主线程和已结束登录的工作线程共同执行最后一次探测，最多同时探测本片登录槽数个会话，统一在窗口结束后三秒截止。验收脚本按同一时钟采样四个进程，结合分片结果、放行批次、号牌映射和消费记录对账。峰值取 Realm 同时在线采样的最大值。
 
